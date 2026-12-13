@@ -726,6 +726,71 @@ ULONG MwR68VpRawStatus(MW_ADAPTER *A)
     return Rd(H->R68Vop, R68_VP_INT_RAW(0));
 }
 
+/* Of 256 pixels spread over Bytes at Va, how many are not black (alpha
+ * byte ignored). */
+static ULONG Lit(const UCHAR *Va, SIZE_T Bytes)
+{
+    ULONG n = 0;
+    SIZE_T step = (Bytes / 256) & ~(SIZE_T)3;
+
+    if (Va == NULL || step == 0)
+        return 0xFFFFFFFFu;
+    for (ULONG i = 0; i < 256; i++)
+        if (*(const volatile ULONG *)(Va + i * step) & 0xFFFFFFu)
+            n++;
+    return n;
+}
+
+static void Rb(MW_ADAPTER *A, PCWSTR Prefix, PCWSTR Name, ULONG V)
+{
+    WCHAR name[48];
+
+    (void)RtlStringCchPrintfW(name, ARRAYSIZE(name), L"%ws_%ws", Prefix, Name);
+    MwLog(A, name, V);
+}
+
+/* hpd.c Periodic (Chk1 3 s after a mode set, then with every Per): what
+ * the VOP2 runs now, read back, to tell a window or overlay problem from
+ * a framebuffer that holds nothing. Prefix_ OvlPort, OvlLayer, IfEn,
+ * OtpWinEn (0x50, which mainline sets to 1 on the RK3566), Vp0Ctrl and
+ * PanelVpCtrl (DSP_CTRL), Hdmi* and Panel* (HDMI's window and Esmart0:
+ * REGION0_CTRL, YRGB_MST, VIR, ACT_INFO, DSP_INFO, DSP_ST, SCL_CTRL,
+ * SCL_FACTOR), Esm1Ctrl (Esmart1's REGION0_CTRL), and FwFbLit/ResLit
+ * (of 256 pixels of the panel's and HDMI's framebuffers, how many are not
+ * black). */
+void MwR68Readback(MW_ADAPTER *A, PCWSTR Prefix)
+{
+    static const struct { PCWSTR Name; ULONG Off; } win[] = {
+        { L"Ctrl", R68_WIN_REGION0_CTRL }, { L"Mst", R68_WIN_YRGB_MST }, { L"Vir", R68_WIN_VIR },
+        { L"Act", R68_WIN_ACT_INFO },     { L"Dsp", R68_WIN_DSP_INFO }, { L"St", R68_WIN_DSP_ST },
+        { L"SclCtrl", R68_WIN_SCL_CTRL }, { L"SclFac", 0x34u },
+    };
+    MW_HDMI *H = &A->Hdmi;
+    WCHAR name[48];
+    ULONG i;
+
+    if (!H->R68 || !MwR68Powered(A))
+        return;
+    Rb(A, Prefix, L"OvlPort", Rd(H->R68Vop, R68_OVL_PORT_SEL));
+    Rb(A, Prefix, L"OvlLayer", Rd(H->R68Vop, R68_OVL_LAYER_SEL));
+    Rb(A, Prefix, L"IfEn", Rd(H->R68Vop, R68_DSP_IF_EN));
+    Rb(A, Prefix, L"OtpWinEn", Rd(H->R68Vop, 0x50u));
+    Rb(A, Prefix, L"Vp0Ctrl", Rd(H->R68Vop, R68_VP(0) + R68_VP_DSP_CTRL));
+    if (H->R68Dsi)
+        Rb(A, Prefix, L"PanelVpCtrl", Rd(H->R68Vop, R68_VP(H->R68PanelVp) + R68_VP_DSP_CTRL));
+    for (i = 0; i < ARRAYSIZE(win); i++) {
+        (void)RtlStringCchPrintfW(name, ARRAYSIZE(name), L"%ws_Hdmi%ws", Prefix, win[i].Name);
+        MwLog(A, name, Rd(H->R68Vop, R68_ESMART(H->R68HdmiEsmart) + win[i].Off));
+        if (H->R68Dsi) {
+            (void)RtlStringCchPrintfW(name, ARRAYSIZE(name), L"%ws_Panel%ws", Prefix, win[i].Name);
+            MwLog(A, name, Rd(H->R68Vop, R68_ESMART(R68_WIN_ESMART0) + win[i].Off));
+        }
+    }
+    Rb(A, Prefix, L"Esm1Ctrl", Rd(H->R68Vop, R68_ESMART(1) + R68_WIN_REGION0_CTRL));
+    Rb(A, Prefix, L"FwFbLit", Lit(H->FwFbVa, H->FwFb.Pitch * H->FwFb.Height));
+    Rb(A, Prefix, L"ResLit", Lit(H->ResVa, H->ResBytes));
+}
+
 /* hpd.c: the panel's timing at start. */
 BOOLEAN MwR68PanelTiming(MW_ADAPTER *A, MW_TIMING *T)
 {

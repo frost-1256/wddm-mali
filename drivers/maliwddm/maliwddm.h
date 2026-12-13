@@ -1048,6 +1048,7 @@ void MwR68PanelWindow(MW_ADAPTER *A, BOOLEAN On);
 ULONG MwR68VpRawStatus(MW_ADAPTER *A);
 int MwR68Win(MW_ADAPTER *A, ULONG Target, MW_DUAL_WIN *W);
 BOOLEAN MwR68PanelTiming(MW_ADAPTER *A, MW_TIMING *T);
+void MwR68Readback(MW_ADAPTER *A, PCWSTR Prefix);
 
 /* hpd.c: hot-plug as Windows sees it */
 void MwHpdSettings(MW_ADAPTER *A);

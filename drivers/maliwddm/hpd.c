@@ -514,6 +514,7 @@ static void Periodic(MW_ADAPTER *A)
     if (H->CheckStage == 1 && now >= H->MsetTick + 3000ull * 10000) {
         Snapshot(A, L"Chk1");
         MwLog(A, L"Chk1_VpRaw", MwHdmiVpRawStatus(A));
+        MwR68Readback(A, L"Chk1Rb");
         H->CheckStage = 2;
     }
     if (!H->BlackLogged && H->BlackTick != 0) {
@@ -532,6 +533,7 @@ static void Periodic(MW_ADAPTER *A)
         MwLog(A, L"Per_Sup2Path", (ULONG)H->Sup2Path);
         if (H->Extend)
             DualSnapshot(A);
+        MwR68Readback(A, L"PerRb");
         MwLog(A, L"Per_N", ++H->PerN);
         H->NextPer = now + (now - H->MsetTick < 120000ull * 10000 ? 5000ull : 30000ull) * 10000;
     }
