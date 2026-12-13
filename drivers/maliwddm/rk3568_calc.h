@@ -96,6 +96,12 @@
 #define R68_LAYER_ESMART1       6u
 #define R68_LAYER_SMART1        7u
 
+/* R68_ESMART(i)'s i for the windows used: Esmart0 (the firmware's) and
+ * Smart0 (HDMI next to a panel). Smart windows have Esmart's registers
+ * (rk3568_vop_smart_regs). */
+#define R68_WIN_ESMART0         0u
+#define R68_WIN_SMART0          2u
+
 /* What drives a display interface in DSP_IF_EN: the port (0..2), or
  * R68_NO_VP when the interface is off. */
 #define R68_NO_VP               0xFu
@@ -135,12 +141,18 @@ MW_HC_INLINE mwh_u32 MwR68IfPolHdmi(mwh_u32 IfPol, const MW_TIMING *T)
  * The firmware (edk2-rockchip DisplayDxe, Vop2SetMode) scans out through
  * Esmart0 and gives every window and layer to the one port it uses: VP0
  * for HDMI, the panel's port (VP1 on the TaishanPi 1M) for DSI. Next to a
- * lit panel HDMI gets Esmart1 alone on VP0 and the panel keeps Esmart0 on
- * its port, which the panel's timing and clock never leave:
+ * lit panel HDMI gets Smart0 alone on VP0 and the panel keeps Esmart0 on
+ * its port, which the panel's timing and clock never leave.
+ *
+ * Not Esmart1: on the RK3566 Cluster1, Esmart1 and Smart1 have no fetch of
+ * their own, they mirror Cluster0, Esmart0 and Smart0 (mainline
+ * rockchip_drm_vop2.c vop2_is_mirror_win, soc_id 3566). Esmart1 next to
+ * the panel's Esmart0 gave garbage on HDMI and a black panel (board,
+ * 2026-12-13). Smart0 fetches on its own on both SoCs.
  *
  *   MIX_VP0   every window on VP0, VP0 all six layers (the firmware's HDMI)
  *   MIX_VP1   every window on VP1, VP1 all six layers (the firmware's DSI)
- *   MIX_DUAL  Esmart1 on VP0 as its one layer (layer 0); the rest on VP1,
+ *   MIX_DUAL  Smart0 on VP0 as its one layer (layer 0); the rest on VP1,
  *             layers 1 to 5, Esmart0 at the bottom (layer 1)
  *
  * PORT_SEL's low 12 bits are each port's last layer (8: none), as
@@ -159,9 +171,9 @@ MW_HC_INLINE void MwR68Mixer(unsigned Mix, mwh_u32 *PortSel, mwh_u32 *LayerSel)
 {
     switch (Mix) {
     case MW_R68_MIX_DUAL:
-        /* Esmart1's field (27:26) left at 0, VP0. */
-        *PortSel = (MwR68SelAll(1) & ~(3u << 26)) | 8u << 8 | 5u << 4 | 0u;
-        *LayerSel = R68_LAYER_ESMART1 | R68_LAYER_ESMART0 << 4 | R68_LAYER_SMART0 << 8 | R68_LAYER_SMART1 << 12 |
+        /* Smart0's field (29:28) left at 0, VP0. */
+        *PortSel = (MwR68SelAll(1) & ~(3u << 28)) | 8u << 8 | 5u << 4 | 0u;
+        *LayerSel = R68_LAYER_SMART0 | R68_LAYER_ESMART0 << 4 | R68_LAYER_ESMART1 << 8 | R68_LAYER_SMART1 << 12 |
                     R68_LAYER_CLUSTER0 << 16 | R68_LAYER_CLUSTER1 << 20;
         break;
     case MW_R68_MIX_VP1:
@@ -178,7 +190,7 @@ MW_HC_INLINE void MwR68Mixer(unsigned Mix, mwh_u32 *PortSel, mwh_u32 *LayerSel)
 }
 
 /* The window a target is shown through (hpd.c DualBind), as MwDualWin is
- * for the RK3576: HDMI on VP0 through HdmiEsmart (Esmart1 next to a panel,
+ * for the RK3576: HDMI on VP0 through HdmiEsmart (Smart0 next to a panel,
  * Esmart0 on an HDMI boot), the panel through Esmart0 on its own port. */
 MW_HC_INLINE int MwR68DualWin(unsigned Target, int Dsi, unsigned PanelVp, unsigned HdmiEsmart, MW_DUAL_WIN *W)
 {

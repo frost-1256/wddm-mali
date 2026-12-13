@@ -48,7 +48,7 @@ int main(void)
     MwR68Mixer(MW_R68_MIX_VP0, &ps, &ls);
     CHECK(ps == 0x00000885u && ls == 0x00107632u, "VP0 0x%08x 0x%08x", ps, ls);
     MwR68Mixer(MW_R68_MIX_DUAL, &ps, &ls);
-    CHECK(ps == 0x51050850u && ls == 0x00107326u, "dual 0x%08x 0x%08x", ps, ls);
+    CHECK(ps == 0x45050850u && ls == 0x00107623u, "dual 0x%08x 0x%08x", ps, ls);
     /* Each layer selects a different window, in both. */
     for (unsigned mix = 0; mix < 3; mix++) {
         unsigned seen = 0;
@@ -119,13 +119,14 @@ int main(void)
     }
 
     /* Windows. */
-    CHECK(MwR68DualWin(MW_DUAL_PANEL, 1, 1, 1, &w) && w.Mst == 0x1814 && w.CfgDone == 0x28002, "panel win");
-    CHECK(MwR68DualWin(MW_DUAL_HDMI, 1, 1, 1, &w) && w.Mst == 0x1A14 && w.CfgDone == 0x18001, "hdmi win");
+    CHECK(MwR68DualWin(MW_DUAL_PANEL, 1, 1, R68_WIN_SMART0, &w) && w.Mst == 0x1814 && w.CfgDone == 0x28002, "panel win");
+    CHECK(MwR68DualWin(MW_DUAL_HDMI, 1, 1, R68_WIN_SMART0, &w) && w.Mst == 0x1C14 && w.CfgDone == 0x18001,
+          "hdmi win next to the panel: Smart0");
     CHECK(MwR68DualWin(0, 0, R68_NO_VP, 0, &w) && w.Mst == 0x1814 && w.CfgDone == 0x18001, "hdmi boot win");
     CHECK(!MwR68DualWin(1, 0, R68_NO_VP, 0, &w), "no second target on an HDMI boot");
-    n = MwR68WinWrites(1, 0x12340000u, 7680, 1920, 1080, 1, wr);
-    CHECK(n == 8 && wr[0].Off == 0x1A00 && wr[1].Val == 1920 && wr[2].Val == 0x12340000u && wr[3].Val == 0x0437077fu &&
-              wr[7].Off == 0x1A10 && wr[7].Val == 1, "win writes");
+    n = MwR68WinWrites(R68_WIN_SMART0, 0x12340000u, 7680, 1920, 1080, 1, wr);
+    CHECK(n == 8 && wr[0].Off == 0x1C00 && wr[1].Val == 1920 && wr[2].Val == 0x12340000u && wr[3].Val == 0x0437077fu &&
+              wr[7].Off == 0x1C10 && wr[7].Val == 1, "win writes");
     CHECK(MwR68WinWrites(0, 0, 1920, 480, 800, 0, wr) == 7 && wr[0].Off == 0x181C, "panel win writes");
 
     /* The frame composer at 1080p60. */

@@ -10,7 +10,8 @@
  *   - a DSI panel on VP1 (TaishanPi 1M: DSI1, VPLL, Esmart0, every window
  *     on VP1). The panel's timing, clock and DSI host are never touched:
  *     its window is only pointed at a framebuffer, switched off and on.
- *     HDMI gets VP0 with Esmart1, on the HPLL, next to it (MIX_DUAL).
+ *     HDMI gets VP0 with Smart0, on the HPLL, next to it (MIX_DUAL;
+ *     Esmart1 only mirrors Esmart0 on the RK3566, rk3568_calc.h).
  *   - HDMI on VP0 through Esmart0 (MIX_VP0). Mode sets reprogram VP0 and
  *     the controller and keep the overlay.
  *
@@ -235,11 +236,11 @@ BOOLEAN MwR68Settings(MW_ADAPTER *A)
     if (dsiVp != R68_NO_VP && dsiVp != 0) {
         H->R68Dsi = TRUE;
         H->R68PanelVp = dsiVp;
-        H->R68HdmiEsmart = 1;
+        H->R68HdmiEsmart = R68_WIN_SMART0;
     } else if (dsiVp == R68_NO_VP && hdmiVp == 0) {
         H->R68Dsi = FALSE;
         H->R68PanelVp = R68_NO_VP;
-        H->R68HdmiEsmart = 0;
+        H->R68HdmiEsmart = R68_WIN_ESMART0;
     } else {
         MwLog(A, L"R68_Unknown", ifen);
         MwR68Unmap(A);
