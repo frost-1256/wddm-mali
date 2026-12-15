@@ -447,6 +447,19 @@ static int cs_exec(struct sim *s, u32 g, u32 c, u64 ins, u64 pc)
                 continue;
             if (!reg_ok(s, b48 + i, 0))
                 return -1;
+            if (s->cfg.flush2_ignored && !s->cfg.fault_store) {
+                struct sim_xlat x;
+
+                if (sim_translate_as(s, cs->as, va + 4 * i, 1, 0, &x) == 0 && s->nheld < SIM_HELD_STORES) {
+                    s->held[s->nheld].as = cs->as;
+                    s->held[s->nheld].va = va + 4 * i;
+                    s->held[s->nheld].val = cs->regs[b48 + i];
+                    s->nheld++;
+                    if (b48 + i < 32)
+                        cs->pending_store |= 1u << (b48 + i);
+                    continue;
+                }
+            }
             if (s->cfg.fault_store || gpu_rw(s, cs->as, va + 4 * i, &cs->regs[b48 + i], 4, 1)) {
                 s->as[cs->as].fault_status = 0xc3;
                 s->as[cs->as].fault_addr = va + 4 * i;
@@ -579,7 +592,8 @@ static void cs_process(struct sim *s, u32 g, u32 c)
             cs->pending_store = 0;
         }
         cs->state = req & 7;
-        nack = (nack & ~7u) | (req & 7);
+        if (!(s->cfg.cs_no_start_ack && (req & 7) == 1))
+            nack = (nack & ~7u) | (req & 7);
     }
     /* Idle notification config is mirrored. */
     nack = (nack & ~0xf00u) | (req & 0xf00u);
@@ -856,12 +870,12 @@ static u32 plat_rd(void *ctx, u32 off)
     switch (off) {
     case GPU_ID: return s->cfg.gpu_id;
     case GPU_L2_FEATURES: return 0x07120306;
-    case GPU_CORE_FEATURES: return 0x4;
+    case GPU_CORE_FEATURES: return 0;       /* the RK3588 G610 variant */
     case GPU_TILER_FEATURES: return 0x809;
     case GPU_MEM_FEATURES: return 0x301;
     case GPU_MMU_FEATURES: return s->cfg.mmu_features;
     case GPU_AS_PRESENT: return 0xff;
-    case GPU_CSF_ID: return 0x40a00000;
+    case GPU_CSF_ID: return 0x040a0412;     /* TSPI 4M, M1 board run 2026-12-15 */
     case GPU_INT_RAWSTAT: return s->gpu_raw;
     case GPU_INT_MASK: return s->gpu_mask;
     case GPU_INT_STAT: return s->gpu_raw & s->gpu_mask;
@@ -909,6 +923,9 @@ static void plat_wr(void *ctx, u32 off, u32 v)
             reset_done(s);
         } else if ((v & 0xff) == 4) {
             s->flushes++;
+            for (u32 i = 0; i < s->nheld; i++)
+                gpu_rw(s, s->held[i].as, s->held[i].va, &s->held[i].val, 4, 1);
+            s->nheld = 0;
             s->gpu_raw |= GPU_IRQ_CLEAN_CACHES_COMPLETED;
         } else {
             sim_err(s, "unknown GPU_CMD");

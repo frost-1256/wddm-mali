@@ -627,6 +627,8 @@ static void t_no_sync_irq(struct sim_cfg *c) { c->no_sync_irq = 1; }
 static void t_no_susp(struct sim_cfg *c) { c->csg_no_suspend_ack = 1; }
 static void t_no_term(struct sim_cfg *c) { c->csg_no_terminate_ack = 1; }
 static void t_protm(struct sim_cfg *c) { c->csg_suspend_size = 0x23000; c->csg_protm_suspend_size = 0x3000; }
+static void t_no_cs_ack(struct sim_cfg *c) { c->cs_no_start_ack = 1; }
+static void t_flush2(struct sim_cfg *c) { c->flush2_ignored = 1; }
 
 static void test_m2_failures(void)
 {
@@ -648,6 +650,9 @@ static void test_m2_failures(void)
           G610_STEP_M2_TERMINATE, "CsgTerminated", 0 },
         { "interface 4.1.0 (endpoint_req2)", t_v41, G610_RESULT_OK, G610_RESULT_OK, 0, "FillOk", 1 },
         { "big suspend, protm suspend buffer", t_protm, G610_RESULT_OK, G610_RESULT_OK, 0, "FillOk", 1 },
+        { "CS START never acked, stream runs", t_no_cs_ack, G610_RESULT_OK, G610_RESULT_OK, 0, "CsStarted", 0 },
+        { "FLUSH_CACHE2 leaves the fill in L2", t_flush2, G610_RESULT_OK, G610_RESULT_FAILED,
+          G610_STEP_M2_FILL, "FillBadWordsAfterKmdFlush", 0 },
         { "M1 failed: M2 not started", t_noack, G610_RESULT_FAILED, G610_RESULT_FAILED, 0, NULL, 0 },
     };
 
@@ -684,6 +689,14 @@ static void test_m2_failures(void)
         }
         if (fc->tweak == t_v41)
             CHECK_EQ(s.csg[0].ep_req, 0xf0010404);
+        if (fc->tweak == t_no_cs_ack)
+            CHECK_EQ(logged("SyncSeqno"), 3);
+        if (fc->tweak == t_flush2) {
+            CHECK_EQ(logged("FillBadWords"), 64);
+            CHECK_EQ(logged("FillWord0"), 0xdeadc0de);
+            CHECK_EQ(logged("FillWord0AfterKmdFlush"), 0xc5f0005a);
+            CHECK_EQ(logged("FillOk"), 0);
+        }
         if (fc->tweak == t_protm) {
             struct sim_xlat x;
 

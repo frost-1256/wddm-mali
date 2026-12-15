@@ -34,6 +34,8 @@ struct sim_cfg {
     int no_sync_irq;            /* SYNC_UPDATE is never signalled (memory still updated) */
     u32 csg_suspend_size;       /* 0: 0x1000 */
     u32 csg_protm_suspend_size;
+    int cs_no_start_ack;        /* a stream starts but its CS_ACK state never follows */
+    int flush2_ignored;         /* stores stay in the "L2" until a GPU_CMD flush; FLUSH_CACHE2 does nothing */
 };
 
 /* An MMU address space as the hardware latches it. */
@@ -76,6 +78,14 @@ struct sim_csg {
     struct sim_cs cs[SIM_STREAMS];
 };
 
+/* Stores held back by flush2_ignored, written at the next GPU_CMD flush. */
+#define SIM_HELD_STORES 256
+struct sim_held_store {
+    u32 as;
+    u64 va;
+    u32 val;
+};
+
 struct sim_mem {
     u64 pa;
     void *va;
@@ -95,6 +105,8 @@ struct sim {
     struct sim_as as[8];
     struct sim_csg csg[SIM_GROUPS];
     u32 flushes;                /* GPU_CMD cache flushes */
+    struct sim_held_store held[SIM_HELD_STORES];
+    u32 nheld;
     u32 user_doorbells, stray_doorbells;
     u32 sync_irqs;
     int freed_while_as_live;
