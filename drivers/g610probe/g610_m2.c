@@ -591,15 +591,19 @@ static int do_start(struct g610_m2 *m)
     LOG(d, "CsgStarted", 1);
     LOG(d, "CsgStatusEpCurrent", m->csg_out[CSG_OUT_STATUS_EP_CURRENT]);
 
-    /* The stream's own START is acknowledged with the group's doorbell. */
+    /*
+     * The stream's own START is acknowledged with the group's doorbell.
+     * panthor never waits for it, so a late ack is only reported: the NOP
+     * stream decides whether the stream runs.
+     */
     end = NOW(d) + ACK_TIMEOUT_MS * 1000ull;
     while ((m->cs_out[CS_OUT_ACK] & CS_STATE_MASK) != CS_STATE_START) {
         (void)process_events(m);
         if (NOW(d) >= end) {
             LOG(d, "CsStarted", 0);
             log_cs_state(m);
-            m2_fail(m, "m2: CS START not acknowledged in 100 ms");
-            return -1;
+            MSG(d, "m2: CS START not acknowledged in 100 ms; trying the NOP stream anyway");
+            return 0;
         }
         (void)wait_irq(m, 1);
     }
@@ -623,7 +627,7 @@ static int submit(struct g610_m2 *m, const u64 *instrs, u32 n)
         ring[((m->insert / 8) + i) % (G610_M2_RING_SIZE / 8)] = i < n ? instrs[i] : g610_cs_nop();
     d->p->barrier(d->p->ctx);
     m->insert += bytes;
-    m->rb_in[RB_IN_EXTRACT] = extract;
+    /* Only INSERT: EXTRACT is the firmware's, copied in at cs_prog() time as panthor does. */
     m->rb_in[RB_IN_INSERT] = m->insert;
     d->p->barrier(d->p->ctx);
     WR(d, CSF_DOORBELL(G610_M2_DOORBELL), 1);
@@ -797,6 +801,19 @@ static int do_fill(struct g610_m2 *m)
         LOG(d, "FillFirstBad", first_bad);
     LOG(d, "RingExtract", m->rb_out[RB_OUT_EXTRACT]);
     if (bad || f[64] != G610_M2_CANARY) {
+        /*
+         * Tell "the stores never happened" from "they sit in the GPU's L2":
+         * flush from the KMD side and look again. Still a failure, since
+         * the stream's own FLUSH_CACHE2 should have done it.
+         */
+        u32 bad2 = 0;
+
+        if (!gpu_flush(d)) {
+            for (i = 0; i < G610_M2_FILL_WORDS; i++)
+                bad2 += f[i] != fill_value(i);
+            LOG(d, "FillBadWordsAfterKmdFlush", bad2);
+            LOG(d, "FillWord0AfterKmdFlush", f[0]);
+        }
         LOG(d, "FillOk", 0);
         m2_fail(m, "m2: the filled buffer does not hold the stored values");
         return -1;

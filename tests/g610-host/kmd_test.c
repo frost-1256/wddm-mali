@@ -433,7 +433,7 @@ static void test_query(void)
         memcpy(w, BODY(&m, off, u8), 112);
         free(m.p);
         CHECK_EQ(w[0], 0xa8670005);             /* gpu_id */
-        CHECK_EQ(w[2], 0x40a00000);             /* csf_id */
+        CHECK_EQ(w[2], 0x040a0412);             /* csf_id, as the TSPI 4M reads it */
         CHECK_EQ(w[3], 0x07120306);             /* l2_features */
         CHECK_EQ(w[6], 0x2830);                 /* mmu_features */
         CHECK_EQ(w[8], 2048);                   /* max_threads */

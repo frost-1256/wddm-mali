@@ -71,23 +71,16 @@ Under `...\RKCP7410\<instance>\Device Parameters`:
 The same lines also go to `DbgPrint`, under the IHV driver filter at error
 level.
 
-Expected on a good run, going by Linux panthor on this board
-(`edge-7.3.8-dmesg.txt`). These values have not been seen under Windows yet.
+M1 as seen on the TaishanPi 4M (2026-12-15, the M1-only build):
 
 ```
-GpuId          0xa8670005     (arch 10.8, "Mali-G610 id 0xa867 ... status 0x5")
-MmuFeatures    0x2830         (48-bit VA, 40-bit PA)
-ShaderPresent  0x50005, L2Present 0x1, TilerPresent 0x1
-FwSections     7, FwSkippedProt 1 (the protected-mode section)
-McuBootIrq     1
-GlbVersion     0x1050000      (interface 1.5.0)
-GroupNum, CsgStreamNum   whatever the firmware reports (at least 3 and 8)
-PingAcked      1, PingIrq 1, GpuIrq 1
-Result         1
+Result 1, Step 12, PingAcked 1
+GpuId 0xa8670005 (arch 10.8), ShaderPresent 0x50005, L2Features 0x7120306
+MmuFeatures 0x2830, AsPresent 0xff, CsfId 0x40a0412
 ```
 
 Expected from M2 (worked out from panthor and the simulator, not seen on
-hardware):
+hardware). `CsStarted` 0 is only a note: the NOP stream decides.
 
 ```
 CsgStarted 1, CsStarted 1, CsgStartIrq 1
@@ -118,6 +111,9 @@ How to read a failure:
 - `M2FailStep` 16/17 with no fault and `RingExtract` 0: the stream never ran
   (doorbell 1, `CS_CONFIG`). `RingExtract` equal to `RingInsert` with
   `SyncSeqno` short: the stream ran but `SYNC_ADD64` did not land.
+- `M2FailStep` 17 with `FillBadWords` 64: the fill did not reach memory.
+  `FillBadWordsAfterKmdFlush` 0 means the stores sat in the GPU's L2 and the
+  stream's `FLUSH_CACHE2` did not write them back; 64 means they never ran.
 - `M2Result` 3: the streams completed but a CSG interrupt was missing.
 
 ## Firmware licence

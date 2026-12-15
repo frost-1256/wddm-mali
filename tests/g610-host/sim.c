@@ -1046,6 +1046,19 @@ static int cs_exec(struct sim *s, u32 g, u32 c, u64 ins, u64 pc)
                 return -1;
             if (opc == 21) {
                 v = R(s, cs, b48 + i);
+                if (s->cfg.flush2_ignored && !s->cfg.fault_store && s->nheld < SIM_HELD_STORES) {
+                    struct sim_xlat x;
+
+                    /* Held in the "L2" until a GPU_CMD flush; FLUSH_CACHE2 leaves it there. */
+                    if (sim_translate_as(s, cs->as, a, 1, 0, &x) == 0) {
+                        s->held[s->nheld].as = cs->as;
+                        s->held[s->nheld].va = a;
+                        s->held[s->nheld].val = v;
+                        s->nheld++;
+                        cs->st_slot[b48 + i] = (u8)(cs->sb_other + 1);
+                        continue;
+                    }
+                }
                 if (s->cfg.fault_store || gpu_rw(s, cs->as, a, &v, 4, 1)) {
                     cs_xlat_fault(s, g, c, a);
                     return -1;
@@ -1394,7 +1407,8 @@ static void cs_process(struct sim *s, u32 g, u32 c)
             memset(cs->st_slot, 0, sizeof(cs->st_slot));
         }
         cs->state = req & 7;
-        nack = (nack & ~7u) | (req & 7);
+        if (!(s->cfg.cs_no_start_ack && (req & 7) == 1))
+            nack = (nack & ~7u) | (req & 7);
     }
     /* Idle notification config is mirrored. */
     nack = (nack & ~0xf00u) | (req & 0xf00u);
@@ -1695,7 +1709,7 @@ static u32 plat_rd(void *ctx, u32 off)
     case GPU_MEM_FEATURES: return 0x301;
     case GPU_MMU_FEATURES: return s->cfg.mmu_features;
     case GPU_AS_PRESENT: return 0xff;
-    case GPU_CSF_ID: return 0x40a00000;
+    case GPU_CSF_ID: return 0x040a0412;     /* TSPI 4M, M1 board run 2026-12-15 */
     case GPU_INT_RAWSTAT: return s->gpu_raw;
     case GPU_INT_MASK: return s->gpu_mask;
     case GPU_INT_STAT: return s->gpu_raw & s->gpu_mask;
@@ -1759,6 +1773,9 @@ static void plat_wr(void *ctx, u32 off, u32 v)
             s->flush_id++;
             if (s->flush_page)
                 *s->flush_page = s->flush_id;
+            for (u32 i = 0; i < s->nheld; i++)
+                gpu_rw(s, s->held[i].as, s->held[i].va, &s->held[i].val, 4, 1);
+            s->nheld = 0;
             s->gpu_raw |= GPU_IRQ_CLEAN_CACHES_COMPLETED;
         } else {
             sim_err(s, "unknown GPU_CMD");
