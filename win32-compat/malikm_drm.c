@@ -37,6 +37,11 @@
 #include "xf86drm.h"
 #include "sys/mman.h"
 
+/* The Panthor uAPI (Mali-G610), malikm_panthor.c at the end of this file. */
+static int pt_on(int fd);
+static int pt_ioctl(int fd, unsigned long request, void *arg);
+static int pt_get_cap(int fd, uint64_t capability, uint64_t *value);
+
 /* The maliwddm backend, below. */
 static int wddm_on(void);
 static int wddm_init(void);
@@ -50,6 +55,7 @@ crt_errno(int e)
    case MK_ETIMEDOUT: return ETIMEDOUT;
    case MK_ETIME:     return ETIME;
    case MK_ENOSYS:    return ENOSYS;
+   case MK_ECANCELED: return ECANCELED;
    default:           return e;
    }
 }
@@ -91,9 +97,83 @@ placeholder_fd(void)
    return fd;
 }
 
+/* MALIKM_LOOP=path\to\malicsf_loop.dll: the kernel driver for the G610
+ * (drivers/malicsf), built for user mode on a simulated GPU
+ * (tests/g610-host/loop.c), in place of \\.\MaliG52. Its requests take the
+ * same marshalled buffers. A test harness only. */
+static struct {
+   int tried;
+   int (*open)(void **file);
+   int (*ioctl)(void *file, unsigned long code, void *buf, unsigned long len, unsigned long *got);
+} loop;
+
+static int
+loop_on(void)
+{
+   if (!loop.tried) {
+      const char *p = getenv("MALIKM_LOOP");
+      loop.tried = 1;
+      if (p && *p) {
+         HMODULE m = LoadLibraryA(p);
+         if (m) {
+            loop.open = (int (*)(void **))(void (*)(void))GetProcAddress(m, "malicsf_loop_open");
+            loop.ioctl = (int (*)(void *, unsigned long, void *, unsigned long, unsigned long *))
+               (void (*)(void))GetProcAddress(m, "malicsf_loop_ioctl");
+         }
+         if (!loop.open || !loop.ioctl) {
+            fprintf(stderr, "malikm: MALIKM_LOOP=%s does not load (error %lu)\n", p, (unsigned long)GetLastError());
+            loop.open = NULL;
+            loop.ioctl = NULL;
+         }
+      }
+   }
+   return loop.ioctl != NULL;
+}
+
+/* DeviceIoControl on the device, or on the loop. */
+static BOOL
+dev_ioctl(HANDLE h, DWORD code, void *buf, DWORD len, DWORD *got)
+{
+   if (loop_on()) {
+      unsigned long g = 0;
+      if (loop.ioctl(h, code, buf, len, &g)) {
+         SetLastError(ERROR_INVALID_PARAMETER);
+         return FALSE;
+      }
+      *got = g;
+      return TRUE;
+   }
+   return DeviceIoControl(h, code, buf, len, buf, len, got, NULL);
+}
+
 int
 malikm_open(void)
 {
+   if (loop_on()) {
+      void *file = NULL;
+      int fd;
+      if (loop.open(&file)) {
+         fprintf(stderr, "malikm: the MALIKM_LOOP driver did not come up\n");
+         errno = ENODEV;
+         return -1;
+      }
+      fd = placeholder_fd();
+      if (fd < 0)
+         return -1;
+      AcquireSRWLockExclusive(&dev_lock);
+      for (int i = 0; i < MAX_DEV_FDS; i++) {
+         if (dev_fds[i].h == NULL) {
+            dev_fds[i].fd = fd;
+            dev_fds[i].h = file;
+            break;
+         }
+      }
+      if (dev_handle == INVALID_HANDLE_VALUE)
+         dev_handle = file;
+      ReleaseSRWLockExclusive(&dev_lock);
+      fprintf(stderr, "malikm: MALIKM_LOOP device opened as fd %d\n", fd);
+      return fd;
+   }
    HANDLE h = CreateFileW(MALIKM_USER_PATH, GENERIC_READ | GENERIC_WRITE,
                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
    if (h == INVALID_HANDLE_VALUE) {
@@ -194,7 +274,7 @@ call(int fd, DWORD code, void *buf, DWORD len)
       errno = EBADF;
       return -1;
    }
-   if (!DeviceIoControl(h, code, buf, len, buf, len, &got, NULL)) {
+   if (!dev_ioctl(h, code, buf, len, &got)) {
       DWORD err = GetLastError();
       if (trace_on())
          fprintf(stderr, "malikm: ioctl 0x%lx nr 0x%x len %lu: DeviceIoControl failed, error %lu\n",
@@ -321,6 +401,10 @@ drmIoctl(int fd, unsigned long request, void *arg)
       return -1;
    }
 
+   /* A Panthor device (Mali-G610): its own numbers and arrays. */
+   if (pt_on(fd))
+      return pt_ioctl(fd, request, arg);
+
    switch (nr) {
    case MALIKM_NR_PANFROST_SUBMIT: {
       const struct drm_panfrost_submit *s = arg;
@@ -420,7 +504,7 @@ drmGetVersion(int fd)
    else if (wddm_on())
       wddm_ioctl(fd, IOCTL_MALIKM_VERSION, &v, sizeof(v));
    else if (h == INVALID_HANDLE_VALUE ||
-            !DeviceIoControl(h, IOCTL_MALIKM_VERSION, &v, sizeof(v), &v, sizeof(v), &got, NULL) ||
+            !dev_ioctl(h, IOCTL_MALIKM_VERSION, &v, sizeof(v), &got) ||
             got < sizeof(v)) {
       if (trace_on())
          fprintf(stderr, "malikm: VERSION failed (fd %d, error %lu)\n", fd, (unsigned long)GetLastError());
@@ -561,10 +645,25 @@ drmSyncobjFDToHandle(int fd, int obj_fd, uint32_t *handle)
    return -1;
 }
 
+/* Timeline syncobjs: Panthor devices only. */
 int
 drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned num_handles,
                        int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled)
 {
+   if (pt_on(fd)) {
+      struct drm_syncobj_timeline_wait w = {
+         .handles = (uintptr_t)handles,
+         .points = (uintptr_t)points,
+         .timeout_nsec = timeout_nsec,
+         .count_handles = num_handles,
+         .flags = flags,
+      };
+      if (drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &w) < 0)
+         return -errno;
+      if (first_signaled)
+         *first_signaled = w.first_signaled;
+      return 0;
+   }
    (void)fd; (void)handles; (void)points; (void)num_handles;
    (void)timeout_nsec; (void)flags; (void)first_signaled;
    errno = ENOSYS;
@@ -575,6 +674,16 @@ int
 drmSyncobjTransfer(int fd, uint32_t dst_handle, uint64_t dst_point,
                    uint32_t src_handle, uint64_t src_point, uint32_t flags)
 {
+   if (pt_on(fd)) {
+      struct drm_syncobj_transfer t = {
+         .src_handle = src_handle,
+         .dst_handle = dst_handle,
+         .src_point = src_point,
+         .dst_point = dst_point,
+         .flags = flags,
+      };
+      return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &t);
+   }
    (void)fd; (void)dst_handle; (void)dst_point; (void)src_handle; (void)src_point; (void)flags;
    errno = ENOSYS;
    return -1;
@@ -583,6 +692,14 @@ drmSyncobjTransfer(int fd, uint32_t dst_handle, uint64_t dst_point,
 int
 drmSyncobjTimelineSignal(int fd, const uint32_t *handles, uint64_t *points, uint32_t handle_count)
 {
+   if (pt_on(fd)) {
+      struct drm_syncobj_timeline_array a = {
+         .handles = (uintptr_t)handles,
+         .points = (uintptr_t)points,
+         .count_handles = handle_count,
+      };
+      return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &a);
+   }
    (void)fd; (void)handles; (void)points; (void)handle_count;
    errno = ENOSYS;
    return -1;
@@ -592,6 +709,15 @@ int
 drmSyncobjQuery2(int fd, uint32_t *handles, uint64_t *points, uint32_t handle_count,
                  uint32_t flags)
 {
+   if (pt_on(fd)) {
+      struct drm_syncobj_timeline_array a = {
+         .handles = (uintptr_t)handles,
+         .points = (uintptr_t)points,
+         .count_handles = handle_count,
+         .flags = flags,
+      };
+      return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_QUERY, &a);
+   }
    (void)fd; (void)handles; (void)points; (void)handle_count; (void)flags;
    errno = ENOSYS;
    return -1;
@@ -603,7 +729,9 @@ drmSyncobjQuery2(int fd, uint32_t *handles, uint64_t *points, uint32_t handle_co
 int
 drmGetCap(int fd, uint64_t capability, uint64_t *value)
 {
-   (void)fd;
+   /* A Panthor device answers for itself, timelines and KMD VAs included. */
+   if (pt_on(fd))
+      return pt_get_cap(fd, capability, value);
    switch (capability) {
    case DRM_CAP_SYNCOBJ:
       *value = 1;
@@ -3665,6 +3793,11 @@ fake_drm(uint32_t nr, uint8_t *b, uint32_t size)
    }
 }
 
+/* The emulated G610 (MALIKM_FAKE_GPU=g610), in malikm_panthor.c. */
+static int pt_fake_g610(void);
+static int pt_fake_drm(uint32_t nr, uint8_t *b, uint32_t size);
+static int pt_fake_map(MALIKM_MAP *m);
+
 static void
 fake_ioctl(DWORD code, void *buf, DWORD len)
 {
@@ -3679,6 +3812,14 @@ fake_ioctl(DWORD code, void *buf, DWORD len)
    case IOCTL_MALIKM_VERSION: {
       MALIKM_VERSION *v = buf;
       memset(v, 0, sizeof(*v));
+      if (pt_fake_g610()) {
+         /* Panthor 1.7: BO labels, the user MMIO offset, BO_SYNC and
+          * BO_QUERY_INFO; not 1.9's sparse maps. */
+         v->Major = 1;
+         v->Minor = 7;
+         strcpy(v->Name, "panthor");
+         break;
+      }
       v->Major = MALIKM_DRM_MAJOR;
       v->Minor = MALIKM_DRM_MINOR;
       strcpy(v->Name, "panfrost");
@@ -3686,6 +3827,10 @@ fake_ioctl(DWORD code, void *buf, DWORD len)
    }
    case IOCTL_MALIKM_MAP: {
       MALIKM_MAP *m = (MALIKM_MAP *)(h + 1);
+      if (pt_fake_g610()) {
+         h->Result = pt_fake_map(m);
+         break;
+      }
       struct fake_bo *bo = fake_bo(MALIKM_MMAP_HANDLE(m->Offset));
       h->Result = bo && m->Size <= bo->size ? 0 : -MK_EINVAL;
       if (bo)
@@ -3696,8 +3841,11 @@ fake_ioctl(DWORD code, void *buf, DWORD len)
       h->Result = 0;
       break;
    case IOCTL_MALIKM_DRM:
-      h->Result = sstate ? sync_layer(0, h->Nr, (uint8_t *)(h + 1), h->Size)
-                         : fake_drm(h->Nr, (uint8_t *)(h + 1), h->Size);
+      if (pt_fake_g610())
+         h->Result = pt_fake_drm(h->Nr, (uint8_t *)(h + 1), h->Size);
+      else
+         h->Result = sstate ? sync_layer(0, h->Nr, (uint8_t *)(h + 1), h->Size)
+                            : fake_drm(h->Nr, (uint8_t *)(h + 1), h->Size);
       break;
    default:
       h->Result = -MK_ENOSYS;
@@ -3991,3 +4139,6 @@ sync_layer(int w, uint32_t nr, uint8_t *b, uint32_t size)
       return w ? wddm_drm(nr, b, size) : fake_drm(nr, b, size);
    }
 }
+
+/* ---- Panthor (Mali-G610) ---- */
+#include "malikm_panthor.c"
