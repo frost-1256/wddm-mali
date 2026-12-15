@@ -55,9 +55,9 @@ void sim_reset(void)
 
 /* RK3576: the values above, read on the board (docs/results/m3). RK3566:
  * the Mali-G52 1-Core-2EE of mainline's rk356x node (810028668c6d), one
- * shader core and one L2. Its GPU_ID has not been read on a board; the
- * G52 product 0x7402 (Mesa's "G52 r1") with r1p0 is assumed, and every
- * other register as the RK3576's. */
+ * shader core and one L2. Its GPU_ID is 0x7402 r1p0 (Mesa's "G52 r1"),
+ * as Panfrost read it on the TaishanPi 1M (2026-12-13); every other
+ * register is taken as the RK3576's. */
 void sim_reset_soc(ULONG soc)
 {
     sim_reset();

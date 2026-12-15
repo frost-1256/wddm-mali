@@ -61,8 +61,9 @@ On the RK3566 (TaishanPi 1M, `RKCP6402`): Windows 11 23H2 or later and the
 firmware v2.3-tspi1m.2 or later; see [RK3566.md](docs/RK3566.md).
 
 The driver is in the driver package of
-[woa-rockchip 0.5.0](https://github.com/gahingwoo/woa-rockchip/releases/tag/0.5.0)
-(`rk3576-drivers-arm64-0.5.0.zip`, `install.cmd /online <board>`). Edge and
+[woa-rockchip](https://github.com/gahingwoo/woa-rockchip/releases) 0.5.0 or
+later (0.7.0 or later for the RK3566 / TaishanPi 1M):
+`rk3576-drivers-arm64-<version>.zip`, `install.cmd /online <board>`. Edge and
 Chrome need no extra switch. CI's `wddm-mali-g52-driver-arm64` artifact is
 the newest untested build; the steps are in
 [INSTALL.txt](drivers/maliwddm/INSTALL.txt). No Visual C++ runtime is

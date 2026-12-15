@@ -11,7 +11,11 @@ static const MK_SOC_OPP Rk3576Opp[] = {
     { 700, 725000 }, { 800, 775000 }, { 900, 825000 }, { 950, 850000 },
 };
 
-/* rk3566.dtsi gpu_opp_table: opp-microvolt <min target max>, the lowest. */
+/* rk3566.dtsi gpu_opp_table: opp-microvolt <min target max>, the lowest.
+ * Not used for scaling: the firmware sets the clock through SCMI, at most
+ * 600 MHz, and the driver never changes it. Only the top (800 MHz) is
+ * used, as the reported maximum (MkSocMaxHz). Points above 600 MHz are
+ * not used yet (docs/RK3566.md). */
 static const MK_SOC_OPP Rk3566Opp[] = {
     { 200, 850000 }, { 300, 850000 }, { 400, 850000 },
     { 600, 900000 }, { 700, 950000 }, { 800, 1000000 },
@@ -41,8 +45,8 @@ const MK_SOC MkSocTable[] = {
         0xFDD90000ULL, 0x98, 1u << 0, { 0x60, 0x68 }, { 1u << 1, 1u << 1 },
         /* Panfrost matches a G52 as (GPU_ID >> 16) & 0xf00f == 0x7002
          * (panfrost_gpu.c, GPU_MODEL(g52, 0x7002)): 0x7402 is Mesa's
-         * "G52 r1", 0x7212 its "G52". The RK3566's own value has not
-         * been read on a board yet. */
+         * "G52 r1", 0x7212 its "G52". The RK3566 reads 0x7402 r1p0
+         * (Panfrost under Linux on the TaishanPi 1M, 2026-12-13). */
         0xF00F, 0x7002,
         MK_SOC_CAP_RK3568_DISPLAY,
         0xFE660000ULL,                  /* UART2, the debug console */

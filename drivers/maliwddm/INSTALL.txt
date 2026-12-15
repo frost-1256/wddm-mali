@@ -34,7 +34,8 @@ Where it has run
   edk2-rk3576 firmware (which powers the GPU and describes it in ACPI as
   ACPI\RKCP7402). Without that firmware there is no device for the INF to
   bind. The INF also binds ACPI\RKCP6402, the RK3566 of the TaishanPi 1M
-  with edk2-rockchip in ACPI mode; not board-tested (docs/RK3566.md).
+  with edk2-rockchip in ACPI mode, board-tested under Windows 11 22631
+  (docs/RK3566.md).
 
 Requirements
 
