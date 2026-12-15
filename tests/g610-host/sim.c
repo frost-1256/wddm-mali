@@ -1649,6 +1649,10 @@ static void as_wr(struct sim *s, u32 as, u32 r, u32 v)
         sim_err(s, "write to an AS register the sim does not know");
         return;
     }
+    /* On CSF GPUs MMU_INT bits 16 to 31 are REQ_COMPLETE, one per AS, not
+     * bus faults (panthor_mmu_fault_mask()): every command raises one. */
+    if (v == AS_COMMAND_UPDATE || v == AS_COMMAND_LOCK || v == AS_COMMAND_UNLOCK)
+        s->mmu_raw |= 1u << (as + 16);
     switch (v) {
     case AS_COMMAND_UPDATE:
         if (a->locked)
@@ -1883,7 +1887,7 @@ u32 sim_take_mmu(struct sim *s, u32 *status, u64 *addr)
     *status = 0;
     *addr = 0;
     for (u32 i = 0; i < 8; i++)
-        if (st & (1u << i | 1u << (i + 16))) {
+        if (st & (1u << i)) {           /* as CsfMmuIsr(): bits 16 to 31 are REQ_COMPLETE */
             *status = s->as[i].fault_status;
             *addr = s->as[i].fault_addr;
             break;

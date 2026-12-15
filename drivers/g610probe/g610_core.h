@@ -416,7 +416,12 @@ u32 g610_conv_timeout(u32 timer_hz, u32 timeout_us);
 #define AS_COMMAND_LOCK         2u
 #define AS_COMMAND_UNLOCK       3u
 #define AS_LOCK_REGION_MIN_SIZE (1ull << 15)
-#define MMU_IRQ_AS(as)          ((1u << (as)) | (1u << ((as) + 16)))    /* page fault, bus fault */
+/* MMU_INT: bit as is that AS's page fault. On CSF GPUs bits 16 to 31 are
+ * REQ_COMPLETE (an AS command finished), not bus faults: panthor masks them
+ * off (panthor_mmu_fault_mask()) and so must we, or every UPDATE, LOCK and
+ * UNLOCK reads as a fault with FAULTSTATUS 0. */
+#define MMU_IRQ_AS(as)          (1u << (as))
+#define MMU_IRQ_FAULTS          0xffffu
 
 /* Command stream group input (struct panthor_fw_csg_input_iface), u32 indices. */
 #define CSG_IN_REQ              (0x00 / 4)

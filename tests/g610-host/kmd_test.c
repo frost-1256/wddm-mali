@@ -1118,6 +1118,47 @@ static void test_heap(void)
     stop(&hc.t);
 }
 
+/* The first board run: Mesa's csf_init_context() creates its group, then
+ * its tiler heap with the driconf defaults (2 MiB chunks, 5 initial, 64
+ * max, 65535 in flight). The AS UPDATE that GROUP_CREATE issues raises
+ * MMU_INT bit 17, REQ_COMPLETE; taken for a bus fault it made the VM
+ * unusable and TILER_HEAP_CREATE answered -EINVAL. */
+static void test_mesa_context(void)
+{
+    struct tctx t;
+    struct csf_heap_create_args a;
+    struct csf_vm_get_state_args vs;
+    struct csf_group_get_state_args gs;
+    u32 vm, g;
+
+    puts("== malicsf: Mesa's context: GROUP_CREATE, then TILER_HEAP_CREATE with the driconf defaults");
+    CHECK_EQ(start(&t, good_cfg()), 0);
+    vm = vm_create(&t, NULL);
+    g = group_create(&t, vm, 3, NULL);
+    CHECK(g != 0);
+    CHECK(t.h.sim.mmu_raw & t.h.sim.mmu_mask ? 0 : 1);
+    memset(&a, 0, sizeof(a));
+    a.vm_id = vm;
+    a.initial_chunk_count = 5;
+    a.chunk_size = 2 * 1024 * 1024;
+    a.max_chunks = 64;
+    a.target_in_flight = 65535;
+    CHECK_EQ(drm(&t, MALIKM_NR_PANTHOR_TILER_HEAP_CREATE, &a, sizeof(a)), 0);
+    CHECK(a.tiler_heap_ctx_gpu_va != 0);
+    CHECK(a.first_heap_chunk_gpu_va != 0);
+    memset(&vs, 0, sizeof(vs));
+    vs.vm_id = vm;
+    CHECK_EQ(drm(&t, MALIKM_NR_PANTHOR_VM_GET_STATE, &vs, sizeof(vs)), 0);
+    CHECK_EQ(vs.state, 0);
+    memset(&gs, 0, sizeof(gs));
+    gs.group_handle = g;
+    CHECK_EQ(drm(&t, MALIKM_NR_PANTHOR_GROUP_GET_STATE, &gs, sizeof(gs)), 0);
+    CHECK_EQ(gs.state, 0);
+    CHECK_EQ(t.h.dev.mmu_faults, 0);
+    CHECK_EQ(t.h.dev.groups_killed, 0);
+    stop(&t);
+}
+
 static void test_faults(void)
 {
     struct tctx t;
@@ -1351,6 +1392,7 @@ int main(int argc, char **argv)
     test_vm_bo();
     test_submit();
     test_heap();
+    test_mesa_context();
     test_faults();
     test_limits();
     test_fini_open();

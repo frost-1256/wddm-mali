@@ -1365,9 +1365,9 @@ void csf_service(struct csf_dev *d)
     if (!d->up)
         return;
     (void)d->os->p.wait_job_irq(CTX(d), 0, 0);  /* what the ISR saw; the interfaces say more */
-    bits = d->os->take_mmu_irq(CTX(d), &status, &addr);
+    bits = d->os->take_mmu_irq(CTX(d), &status, &addr) & MMU_IRQ_FAULTS;
     for (i = 1; bits && i < 8; i++)
-        if ((bits & (MMU_AS_FAULT(i) | MMU_AS_BUS_FAULT(i))) && d->as_owner[i]) {
+        if ((bits & MMU_AS_FAULT(i)) && d->as_owner[i]) {
             d->mmu_faults++;
             csf_log(d, "CsfMmuFaultAs", i);
             csf_log(d, "CsfMmuFaultStatus", status);

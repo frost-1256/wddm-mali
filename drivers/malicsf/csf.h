@@ -491,8 +491,7 @@ struct csf_syncobj_transfer { u32 src_handle, dst_handle; u64 src_point, dst_poi
 #define CSF_UNPRESERVED_REGS            4u
 #define CS_OP_CALL                      32
 
-#define MMU_AS_FAULT(as)                (1u << (as))
-#define MMU_AS_BUS_FAULT(as)            (1u << ((as) + 16))
+#define MMU_AS_FAULT(as)                MMU_IRQ_AS(as)  /* bits 16 to 31 are REQ_COMPLETE */
 
 
 #endif

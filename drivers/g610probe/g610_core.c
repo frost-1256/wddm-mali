@@ -781,7 +781,7 @@ static int do_as(struct g610_dev *d)
     LOG(d, "As0Memattr", memattr);
     LOG(d, "As0Transcfg", transcfg);
     WR(d, MMU_INT_CLEAR, 0xffffffffu);
-    WR(d, MMU_INT_MASK, 1u | (1u << 16));       /* AS0 page fault and bus fault */
+    WR(d, MMU_INT_MASK, MMU_IRQ_AS(0));         /* AS0 page fault; bit 16 is REQ_COMPLETE */
     if (as_wait_ready(d)) {
         fail(d, "AS0 busy before UPDATE");
         return -1;

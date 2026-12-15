@@ -538,6 +538,7 @@ BOOLEAN CsfMmuIsr(WDFINTERRUPT Interrupt, ULONG MessageID)
     st = PlatRd(c, MMU_INT_STAT);
     if (!st)
         return FALSE;
+    /* Only bits 0 to 15 are faults; 16 to 31 are REQ_COMPLETE. */
     for (as = 0; as < 8; as++)
         if (st & MMU_IRQ_AS(as)) {
             c->MmuFaultStatus = (LONG)PlatRd(c, AS_BASE(as) + AS_FAULTSTATUS);
