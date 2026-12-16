@@ -47,8 +47,9 @@ pt_fake_g610(void)
    return g;
 }
 
-/* 1 if the device behind Fd speaks Panthor. maliwddm (WDDM, G52) never
- * does yet. A malikm-style device answers MALIKM_VERSION. */
+/* 1 if the device behind Fd speaks Panthor: maliwddm on a CSF Mali (the
+ * G610, pt_wddm below), or a malikm-style device whose MALIKM_VERSION
+ * names "panthor" (malicsf). */
 static int
 pt_on(int fd)
 {
@@ -57,7 +58,9 @@ pt_on(int fd)
    int k = 0;
    if (fake_on()) {
       k = pt_fake_g610();
-   } else if (!wddm_on()) {
+   } else if (wddm_on()) {
+      k = pt_wddm();
+   } else {
       MALIKM_VERSION v = {0};
       DWORD got = 0;
       HANDLE h = fd_handle(fd);
@@ -1123,5 +1126,749 @@ pt_fake_map(MALIKM_MAP *m)
    if (!bo || (bo->flags & DRM_PANTHOR_BO_NO_MMAP) || m->Size > bo->size)
       return -MK_EINVAL;
    m->Address = (uint64_t)(uintptr_t)bo->cpu;
+   return 0;
+}
+
+/* ---- Panthor over maliwddm (the Mali-G610's WDDM driver) ----
+ *
+ * Milestone M4, docs/G610-M4.md. The KMD has one GPU VM for every process
+ * (WDDM 2.0 physical mode, as on the G52) and one group with one queue;
+ * dxgkrnl orders the submissions. So, from Panthor's calls:
+ *
+ *   BO_CREATE        an allocation, as Panfrost's CREATE_BO on maliwddm
+ *                    (shared surfaces and primaries included); its VA is
+ *                    fixed by the KMD when it is created
+ *   VM_BIND          nothing to do: a map answers the allocation's VA
+ *                    (mesa-patches/0089's KMD-assigned VAs); a map at any
+ *                    other VA is refused; unmaps are no-ops
+ *   VM_CREATE        one VM, here; VM_GET_STATE asks the KMD
+ *   GROUP_CREATE     a number here (one queue per group, as gallium makes
+ *                    them); GROUP_GET_STATE says TIMEDOUT for a group made
+ *                    before the last TDR
+ *   GROUP_SUBMIT     one render of MW_CSF_COMMANDs, every live buffer in the
+ *                    allocation list (as Panfrost's on maliwddm)
+ *   DEV_QUERY, TILER_HEAP_CREATE/DESTROY
+ *                    MW_ESCAPE_CSF, carried as IOCTL_MALIKM_DRM carries them
+ *   syncobjs         kept here: a point signals when the render it was
+ *                    attached to completes (wseq, as the G52's binary
+ *                    syncobjs); waits within a device are met by the queue's
+ *                    order, a wait on another device's point waits for it
+ *   LATEST_FLUSH_ID  a page of zeros: the KMD reads the register itself
+ *
+ * Under wddm_lock, with the device current (wddm_ioctl).
+ */
+
+/* The adapter is a CSF Mali (MW_ESCAPE_GPU_INFO's GPU_PROD_ID). */
+static int
+pt_wddm(void)
+{
+   return wddm_on() && !fake_on() && (wgpu.Valid & 1) &&
+          MW_GPU_ARCH_MAJOR((uint32_t)wgpu.Value[0]) >= MW_GPU_ARCH_CSF;
+}
+
+struct ptw_point {
+   uint64_t point, seq;
+};
+
+struct ptw_so {
+   uint8_t used;
+   uint8_t bin;                /* binary payload: 0 none, 1 signalled, 2 pending on bseq */
+   uint8_t dev;                /* the device whose wseq bseq and the points count in */
+   uint64_t bseq;
+   uint64_t done;              /* timeline: every point up to this has signalled */
+   uint32_t npend, cap;
+   struct ptw_point *pend;     /* timeline points not known done, ascending */
+};
+
+#define PTW_GROUPS 256
+
+static struct ptw_so *ptw_sos;
+static uint32_t ptw_so_cap;
+static struct {
+   uint8_t used;
+   uint32_t gen;               /* the KMD's reset generation when it was made */
+} ptw_groups[PTW_GROUPS];
+static void *ptw_flush_page;
+
+static struct ptw_so *
+ptw_so(uint32_t h)
+{
+   return h && h <= ptw_so_cap && ptw_sos[h - 1].used ? &ptw_sos[h - 1] : NULL;
+}
+
+/* Is submission seq of device dev done? No waiting. */
+static int
+ptw_seq_done(unsigned dev, uint64_t seq)
+{
+   struct wdev *was = wactive;
+   int r;
+
+   if (!seq)
+      return 1;
+   if (dev == (unsigned)(wactive - wdevs))
+      return s_done(1, seq);
+   wselect(&wdevs[dev]);
+   r = s_done(1, seq);
+   wselect(was);
+   return r;
+}
+
+static void
+ptw_refresh(struct ptw_so *o)
+{
+   uint32_t k = 0;
+
+   while (k < o->npend && ptw_seq_done(o->dev, o->pend[k].seq)) {
+      if (o->pend[k].point > o->done)
+         o->done = o->pend[k].point;
+      k++;
+   }
+   if (k) {
+      memmove(o->pend, o->pend + k, (o->npend - k) * sizeof(o->pend[0]));
+      o->npend -= k;
+   }
+}
+
+static int
+ptw_ready(struct ptw_so *o, uint64_t point)
+{
+   if (!point)
+      return o->bin == 1 || (o->bin == 2 && ptw_seq_done(o->dev, o->bseq));
+   ptw_refresh(o);
+   return point <= o->done;
+}
+
+/* Has anything been submitted that will signal (o, point)? */
+static int
+ptw_submitted(const struct ptw_so *o, uint64_t point)
+{
+   if (!point)
+      return o->bin != 0;
+   return point <= o->done || (o->npend && o->pend[o->npend - 1].point >= point);
+}
+
+/* The submission (o, point) waits for, 0 if none is known. */
+static uint64_t
+ptw_seq_of(const struct ptw_so *o, uint64_t point)
+{
+   if (!point)
+      return o->bin == 2 ? o->bseq : 0;
+   for (uint32_t k = 0; k < o->npend; k++)
+      if (o->pend[k].point >= point)
+         return o->pend[k].seq;
+   return 0;
+}
+
+/* (o, point) signals when submission seq of the current device is done; 0:
+ * signalled now. */
+static int
+ptw_attach(struct ptw_so *o, uint64_t point, uint64_t seq)
+{
+   unsigned dev = (unsigned)(wactive - wdevs);
+
+   if (seq && o->dev != dev && (o->bin == 2 || o->npend)) {
+      /* Points of two devices in one syncobj: the older ones first. */
+      ptw_refresh(o);
+   }
+   o->dev = (uint8_t)dev;
+   if (!point) {
+      o->bin = seq ? 2 : 1;
+      o->bseq = seq;
+      return 0;
+   }
+   if (!seq) {
+      if (point > o->done)
+         o->done = point;
+      return 0;
+   }
+   if (o->npend && o->pend[o->npend - 1].point >= point) {
+      /* Not a new point: the later submission covers it. */
+      if (o->pend[o->npend - 1].seq < seq)
+         o->pend[o->npend - 1].seq = seq;
+      return 0;
+   }
+   if (o->npend == o->cap) {
+      uint32_t cap = o->cap ? o->cap * 2 : 8;
+      struct ptw_point *n = realloc(o->pend, cap * sizeof(*n));
+      if (!n)
+         return -MK_ENOMEM;
+      o->pend = n;
+      o->cap = cap;
+   }
+   o->pend[o->npend].point = point;
+   o->pend[o->npend].seq = seq;
+   o->npend++;
+   return 0;
+}
+
+/* Wait until (o, point) is submitted (only if wait_submit) and signalled. */
+static int
+ptw_wait_one(struct ptw_so *o, uint64_t point, int wait_submit, ULONGLONG end, int infinite)
+{
+   for (;;) {
+      if (ptw_ready(o, point))
+         return 0;
+      if (ptw_submitted(o, point)) {
+         /* Its device's renders are in order: all of them done is enough. */
+         int r = s_idle(1, o->dev);
+         if (r < 0)
+            return r;
+         ptw_refresh(o);
+         if (ptw_ready(o, point))
+            return 0;
+         continue;
+      }
+      if (!wait_submit)
+         return -MK_EINVAL;
+      if (!infinite && GetTickCount64() >= end)
+         return -MK_ETIME;
+      s_pause(1);
+   }
+}
+
+static int
+ptw_wait(const uint32_t *hs, const uint64_t *pts, uint32_t n, int64_t timeout, uint32_t flags,
+         uint32_t *first)
+{
+   const int all = (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
+   const int submit = (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) != 0;
+   const int avail = (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE) != 0;
+   const int infinite = timeout == MALIKM_TIMEOUT_INFINITE;
+   const ULONGLONG end = GetTickCount64() + (infinite ? 0 : (ULONGLONG)((timeout + 999999) / 1000000));
+
+   if (!n)
+      return -MK_EINVAL;
+   for (;;) {
+      uint32_t ready = 0, firsti = UINT32_MAX;
+      for (uint32_t i = 0; i < n; i++) {
+         struct ptw_so *o = ptw_so(hs[i]);
+         uint64_t p = pts ? pts[i] : 0;
+         if (!o)
+            return -MK_EINVAL;
+         if (avail ? ptw_submitted(o, p) : ptw_ready(o, p)) {
+            ready++;
+            if (firsti == UINT32_MAX)
+               firsti = i;
+         } else if (!ptw_submitted(o, p) && !submit && !avail) {
+            return -MK_EINVAL;
+         }
+      }
+      if (all ? ready == n : ready > 0) {
+         if (first)
+            *first = firsti;
+         return 0;
+      }
+      if (timeout == 0)
+         return -MK_ETIME;
+      /* Submitted points: wait for their devices; then look again. */
+      int waited = 0;
+      for (uint32_t i = 0; i < n; i++) {
+         struct ptw_so *o = ptw_so(hs[i]);
+         uint64_t p = pts ? pts[i] : 0;
+         if (!avail && ptw_submitted(o, p) && !ptw_ready(o, p)) {
+            int r = ptw_wait_one(o, p, 0, end, infinite);
+            if (r < 0)
+               return r;
+            waited = 1;
+            if (!all)
+               break;
+         }
+      }
+      if (waited)
+         continue;
+      if (!infinite && GetTickCount64() >= end)
+         return -MK_ETIME;
+      s_pause(1);
+   }
+}
+
+static int
+ptw_so_new(int signalled, uint32_t *handle)
+{
+   uint32_t i;
+
+   for (i = 0; i < ptw_so_cap && ptw_sos[i].used; i++)
+      ;
+   if (i == ptw_so_cap) {
+      uint32_t cap = ptw_so_cap ? ptw_so_cap * 2 : 64;
+      struct ptw_so *n = realloc(ptw_sos, cap * sizeof(*n));
+      if (!n)
+         return -MK_ENOMEM;
+      memset(n + ptw_so_cap, 0, (cap - ptw_so_cap) * sizeof(*n));
+      ptw_sos = n;
+      ptw_so_cap = cap;
+   }
+   memset(&ptw_sos[i], 0, sizeof(ptw_sos[i]));
+   ptw_sos[i].used = 1;
+   ptw_sos[i].bin = signalled ? 1 : 0;
+   ptw_sos[i].dev = (uint8_t)(wactive - wdevs);
+   *handle = i + 1;
+   return 0;
+}
+
+/* The signal operations of a submission or a bind: their points signal
+ * with submission seq (0: now). */
+static int
+ptw_signal_ops(uint8_t *b, uint32_t len, const struct drm_panthor_obj_array *a, uint64_t seq)
+{
+   if (!a->count)
+      return 0;
+   if (a->stride < sizeof(struct drm_panthor_sync_op) || !a->array || a->array > len ||
+       (uint64_t)a->count * a->stride > len - a->array)
+      return -MK_EINVAL;
+   for (uint32_t k = 0; k < a->count; k++) {
+      const struct drm_panthor_sync_op *s = (const void *)(b + a->array + (size_t)k * a->stride);
+      struct ptw_so *o = ptw_so(s->handle);
+      uint64_t p = (s->flags & DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_MASK) ==
+                   DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ ? s->timeline_value : 0;
+      if (!(s->flags & DRM_PANTHOR_SYNC_OP_SIGNAL))
+         continue;
+      if (!o)
+         return -MK_EINVAL;
+      int r = ptw_attach(o, p, seq);
+      if (r)
+         return r;
+   }
+   return 0;
+}
+
+/* The wait operations of a submission: a point of another device that is
+ * not done yet is waited for on the CPU (the KMD's queue orders one
+ * device's renders, not two devices'). */
+static int
+ptw_wait_ops(uint8_t *b, uint32_t len, const struct drm_panthor_obj_array *a)
+{
+   unsigned dev = (unsigned)(wactive - wdevs);
+
+   if (!a->count)
+      return 0;
+   if (a->stride < sizeof(struct drm_panthor_sync_op) || !a->array || a->array > len ||
+       (uint64_t)a->count * a->stride > len - a->array)
+      return -MK_EINVAL;
+   for (uint32_t k = 0; k < a->count; k++) {
+      const struct drm_panthor_sync_op *s = (const void *)(b + a->array + (size_t)k * a->stride);
+      struct ptw_so *o;
+      uint64_t p;
+      if (s->flags & DRM_PANTHOR_SYNC_OP_SIGNAL)
+         continue;
+      o = ptw_so(s->handle);
+      if (!o)
+         return -MK_EINVAL;
+      p = (s->flags & DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_MASK) ==
+          DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ ? s->timeline_value : 0;
+      if (o->dev != dev && ptw_submitted(o, p) && !ptw_ready(o, p)) {
+         int r = ptw_wait_one(o, p, 0, 0, 1);
+         if (r < 0)
+            return r;
+      }
+   }
+   return 0;
+}
+
+/* MW_ESCAPE_CSF: Op, and for OP_DRM the message (struct and arrays). */
+static int
+ptw_escape(uint32_t op, uint32_t nr, uint8_t *b, uint32_t len, MW_ESCAPE_CSF_DATA *out)
+{
+   size_t total = sizeof(MW_ESCAPE_CSF_DATA) + len;
+   uint8_t *m = calloc(1, total);
+   MW_ESCAPE_CSF_DATA *d = (MW_ESCAPE_CSF_DATA *)m;
+   int r;
+
+   if (!m)
+      return -MK_ENOMEM;
+   d->Code = MW_ESCAPE_CSF;
+   d->Op = op;
+   d->Nr = nr;
+   d->Size = len;
+   if (len)
+      memcpy(m + sizeof(*d), b, len);
+   if (w_escape(m, (UINT)total) < 0) {
+      free(m);
+      return -MK_EIO;
+   }
+   r = d->Result;
+   if (len)
+      memcpy(b, m + sizeof(*d), len);
+   if (out)
+      *out = *d;
+   free(m);
+   return r;
+}
+
+/* Up to MW_MAX_CSF_COMMANDS streams in one render; every live buffer in the
+ * allocation list but the runtime's resources, as Panfrost's submissions on
+ * maliwddm (wsubmit): a stream names no buffers, and at WDDM 1.3 VidMm pages
+ * in only what the list names. */
+static int
+ptw_render(const MW_CSF_COMMAND *cmds, uint32_t n)
+{
+   static uint64_t mark;
+   uint32_t nalloc = 0;
+   NTSTATUS st;
+
+   if ((size_t)n * sizeof(MW_CSF_COMMAND) > wcmd_size)
+      return -MK_E2BIG;
+   mark++;
+   for (uint32_t i = 0; i < wbo_cap && nalloc < walloc_size; i++) {
+      struct wbo *bo = &wbo[i];
+      if (!bo->h || bo->released || bo->primary || bo->rt_resource || bo->listed == mark)
+         continue;
+      bo->listed = mark;
+      memset(&walloc[nalloc], 0, sizeof(walloc[nalloc]));
+      walloc[nalloc].hAllocation = bo->h;
+      walloc[nalloc].WriteOperation = 1;
+      nalloc++;
+   }
+   memcpy(wcmd, cmds, n * sizeof(MW_CSF_COMMAND));
+   st = w_render((UINT)(n * sizeof(MW_CSF_COMMAND)), nalloc);
+   if (st < 0) {
+      if (trace_on())
+         fprintf(stderr, "malikm-wddm: panthor render failed 0x%08lx\n", (unsigned long)st);
+      return -MK_EIO;
+   }
+   wseq++;
+   for (uint32_t i = 0; i < wbo_cap; i++)
+      if (wbo[i].h && wbo[i].listed == mark)
+         wbo[i].used = wseq;
+   if (ddi.on && !ddi.last_unsignalled)
+      wring_push(wseq, ddi.last_event);
+   return 0;
+}
+
+#define PTW_ARRAY_OK(len, a, elem) \
+   (!(a)->count || ((a)->stride >= sizeof(elem) && (a)->array && (a)->array <= (len) && \
+                    (uint64_t)(a)->count * (a)->stride <= (len) - (a)->array))
+
+static int
+pt_wddm_drm(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
+{
+   if (len < size)
+      return -MK_EINVAL;
+   switch (nr) {
+   case MALIKM_NR_GET_CAP: {
+      struct drm_get_cap *a = (void *)b;
+      switch (a->capability) {
+      case DRM_CAP_SYNCOBJ:
+      case DRM_CAP_SYNCOBJ_TIMELINE:
+      case MALIKM_CAP_PANTHOR_KMD_VA:
+         a->value = 1;
+         return 0;
+      default:
+         return -MK_EINVAL;
+      }
+   }
+   case MALIKM_NR_PANTHOR_DEV_QUERY:
+   case MALIKM_NR_PANTHOR_TILER_HEAP_CREATE:
+   case MALIKM_NR_PANTHOR_TILER_HEAP_DESTROY:
+   case MALIKM_NR_PANTHOR_VM_GET_STATE:
+      return ptw_escape(MW_CSF_OP_DRM, nr, b, len, NULL);
+   case MALIKM_NR_PANTHOR_VM_CREATE: {
+      struct drm_panthor_vm_create *a = (void *)b;
+      if (a->flags)
+         return -MK_EINVAL;
+      a->id = 1;
+      /* What Mesa may hand out itself; with KMD VAs it hands out nothing. */
+      a->user_va_range = 0x100000000ull;
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_VM_DESTROY:
+      return ((struct drm_panthor_vm_destroy *)b)->id == 1 ? 0 : -MK_EINVAL;
+   case MALIKM_NR_PANTHOR_VM_BIND: {
+      struct drm_panthor_vm_bind *a = (void *)b;
+      if (a->vm_id != 1 || !PTW_ARRAY_OK(len, &a->ops, struct drm_panthor_vm_bind_op))
+         return -MK_EINVAL;
+      for (uint32_t i = 0; i < a->ops.count; i++) {
+         struct drm_panthor_vm_bind_op *op = (void *)(b + a->ops.array + (size_t)i * a->ops.stride);
+         uint32_t type = op->flags & DRM_PANTHOR_VM_BIND_OP_TYPE_MASK;
+         if (type == DRM_PANTHOR_VM_BIND_OP_TYPE_MAP) {
+            struct wbo *bo = wddm_bo(op->bo_handle);
+            if (!bo || op->bo_offset > bo->size || op->size > bo->size - op->bo_offset)
+               return -MK_EINVAL;
+            if (op->flags & MALIKM_PANTHOR_VM_BIND_OP_MAP_KMD_VA) {
+               op->va = bo->va + op->bo_offset;
+            } else if (op->va != bo->va + op->bo_offset) {
+               static volatile LONG said = 0;
+               if (InterlockedIncrement(&said) <= 8)
+                  DebugPrintf("panthor-wddm: a map at VA 0x%llx, not the allocation's 0x%llx: refused\n",
+                              (unsigned long long)op->va, (unsigned long long)(bo->va + op->bo_offset));
+               return -MK_EINVAL;
+            }
+         } else if (type != DRM_PANTHOR_VM_BIND_OP_TYPE_UNMAP &&
+                    type != DRM_PANTHOR_VM_BIND_OP_TYPE_SYNC_ONLY) {
+            return -MK_EINVAL;
+         }
+      }
+      /* Done at once, after everything this device submitted (the waits
+       * are met by the queue's order). */
+      for (uint32_t i = 0; i < a->ops.count; i++) {
+         struct drm_panthor_vm_bind_op *op = (void *)(b + a->ops.array + (size_t)i * a->ops.stride);
+         int r = ptw_signal_ops(b, len, &op->syncs, wseq);
+         if (r)
+            return r;
+      }
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_BO_CREATE: {
+      struct drm_panthor_bo_create *a = (void *)b;
+      struct drm_panfrost_create_bo pf = {0};
+      uint64_t sz = (a->size + 4095) & ~4095ull;
+      int r;
+      if (!a->size || sz > 0xFFFFF000ull)
+         return -MK_EINVAL;
+      /* Executable or not is a matter of the bind; the KMD maps every
+       * allocation executable on a CSF Mali. */
+      pf.size = (uint32_t)sz;
+      pf.flags = 0;
+      r = wddm_drm(MALIKM_NR_PANFROST_CREATE_BO, (uint8_t *)&pf, sizeof(pf));
+      if (r)
+         return r;
+      a->handle = pf.handle;
+      a->size = sz;
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_BO_MMAP_OFFSET: {
+      struct drm_panthor_bo_mmap_offset *a = (void *)b;
+      if (!wddm_bo(a->handle))
+         return -MK_ENOENT;
+      a->offset = MALIKM_MMAP_OFFSET(a->handle);
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_BO_QUERY_INFO: {
+      struct drm_panthor_bo_query_info *a = (void *)b;
+      if (!wddm_bo(a->handle))
+         return -MK_ENOENT;
+      a->extra_flags = 0;
+      a->create_flags = 0;
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_BO_SYNC:
+   case MALIKM_NR_PANTHOR_BO_SET_LABEL:
+   case MALIKM_NR_PANTHOR_SET_USER_MMIO_OFFSET:
+      /* Allocations are write-combined for the CPU: nothing to clean. */
+      return 0;
+   case MALIKM_NR_GEM_CLOSE:
+      return wddm_drm(nr, b, size);
+   case MALIKM_NR_PANTHOR_GROUP_CREATE: {
+      struct drm_panthor_group_create *a = (void *)b;
+      MW_ESCAPE_CSF_DATA info = {0};
+      uint32_t i;
+      if (a->vm_id != 1 || a->queues.count != 1)
+         return -MK_EINVAL;
+      for (i = 0; i < PTW_GROUPS && ptw_groups[i].used; i++)
+         ;
+      if (i == PTW_GROUPS)
+         return -MK_ENOSPC;
+      (void)ptw_escape(MW_CSF_OP_INFO, 0, NULL, 0, &info);
+      ptw_groups[i].used = 1;
+      ptw_groups[i].gen = info.ResetGen;
+      a->group_handle = i + 1;
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_GROUP_DESTROY: {
+      uint32_t h = ((struct drm_panthor_group_destroy *)b)->group_handle;
+      if (!h || h > PTW_GROUPS || !ptw_groups[h - 1].used)
+         return -MK_EINVAL;
+      ptw_groups[h - 1].used = 0;
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_GROUP_GET_STATE: {
+      struct drm_panthor_group_get_state *a = (void *)b;
+      MW_ESCAPE_CSF_DATA info = {0};
+      if (!a->group_handle || a->group_handle > PTW_GROUPS || !ptw_groups[a->group_handle - 1].used)
+         return -MK_EINVAL;
+      (void)ptw_escape(MW_CSF_OP_INFO, 0, NULL, 0, &info);
+      a->state = info.ResetGen != ptw_groups[a->group_handle - 1].gen || (info.State & MW_CSF_STATE_HUNG)
+                    ? DRM_PANTHOR_GROUP_STATE_TIMEDOUT : 0;
+      a->fatal_queues = 0;
+      return 0;
+   }
+   case MALIKM_NR_PANTHOR_GROUP_SUBMIT: {
+      struct drm_panthor_group_submit *a = (void *)b;
+      MW_CSF_COMMAND cmds[MW_MAX_CSF_COMMANDS];
+      uint32_t n = 0;
+      int r;
+      if (!a->group_handle || a->group_handle > PTW_GROUPS || !ptw_groups[a->group_handle - 1].used ||
+          !PTW_ARRAY_OK(len, &a->queue_submits, struct drm_panthor_queue_submit))
+         return -MK_EINVAL;
+      for (uint32_t i = 0; i < a->queue_submits.count; i++) {
+         const struct drm_panthor_queue_submit *qs =
+            (const void *)(b + a->queue_submits.array + (size_t)i * a->queue_submits.stride);
+         if (qs->queue_index != 0 || (qs->stream_size == 0) != (qs->stream_addr == 0) ||
+             (qs->stream_addr & 63) || (qs->stream_size & 7))
+            return -MK_EINVAL;
+         r = ptw_wait_ops(b, len, &qs->syncs);
+         if (r)
+            return r;
+      }
+      for (uint32_t i = 0; i < a->queue_submits.count; i++) {
+         const struct drm_panthor_queue_submit *qs =
+            (const void *)(b + a->queue_submits.array + (size_t)i * a->queue_submits.stride);
+         if (!qs->stream_size)
+            continue;
+         memset(&cmds[n], 0, sizeof(cmds[n]));
+         cmds[n].Type = MW_CMD_CSF;
+         cmds[n].StreamAddr = qs->stream_addr;
+         cmds[n].StreamSize = qs->stream_size;
+         cmds[n].LatestFlush = qs->latest_flush;
+         if (++n == MW_MAX_CSF_COMMANDS) {
+            r = ptw_render(cmds, n);
+            if (r)
+               return r;
+            n = 0;
+         }
+      }
+      if (n) {
+         r = ptw_render(cmds, n);
+         if (r)
+            return r;
+      }
+      /* Each signal goes with the last render made, or with what was
+       * already submitted for a submission with no stream. */
+      for (uint32_t i = 0; i < a->queue_submits.count; i++) {
+         const struct drm_panthor_queue_submit *qs =
+            (const void *)(b + a->queue_submits.array + (size_t)i * a->queue_submits.stride);
+         r = ptw_signal_ops(b, len, &qs->syncs, wseq);
+         if (r)
+            return r;
+      }
+      return 0;
+   }
+   case MALIKM_NR_SYNCOBJ_CREATE: {
+      struct drm_syncobj_create *a = (void *)b;
+      return ptw_so_new((a->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0, &a->handle);
+   }
+   case MALIKM_NR_SYNCOBJ_DESTROY: {
+      struct ptw_so *o = ptw_so(((struct drm_syncobj_destroy *)b)->handle);
+      if (!o)
+         return -MK_EINVAL;
+      free(o->pend);
+      memset(o, 0, sizeof(*o));
+      return 0;
+   }
+   case MALIKM_NR_SYNCOBJ_RESET:
+   case MALIKM_NR_SYNCOBJ_SIGNAL: {
+      struct drm_syncobj_array *a = (void *)b;
+      if ((uint64_t)a->count_handles * 4 > len || (a->count_handles && a->handles > len - (uint64_t)a->count_handles * 4))
+         return -MK_EINVAL;
+      const uint32_t *hs = (const uint32_t *)(b + a->handles);
+      for (uint32_t i = 0; i < a->count_handles; i++)
+         if (!ptw_so(hs[i]))
+            return -MK_EINVAL;
+      for (uint32_t i = 0; i < a->count_handles; i++) {
+         struct ptw_so *o = ptw_so(hs[i]);
+         o->bin = nr == MALIKM_NR_SYNCOBJ_SIGNAL ? 1 : 0;
+         o->bseq = 0;
+      }
+      return 0;
+   }
+   case MALIKM_NR_SYNCOBJ_TIMELINE_SIGNAL: {
+      struct drm_syncobj_timeline_array *a = (void *)b;
+      if ((uint64_t)a->count_handles * 12 > len ||
+          (a->count_handles && (a->handles > len - (uint64_t)a->count_handles * 4 ||
+                                a->points > len - (uint64_t)a->count_handles * 8)))
+         return -MK_EINVAL;
+      const uint32_t *hs = (const uint32_t *)(b + a->handles);
+      const uint64_t *ps = (const uint64_t *)(b + a->points);
+      for (uint32_t i = 0; i < a->count_handles; i++)
+         if (!ptw_so(hs[i]))
+            return -MK_EINVAL;
+      for (uint32_t i = 0; i < a->count_handles; i++)
+         (void)ptw_attach(ptw_so(hs[i]), ps[i], 0);
+      return 0;
+   }
+   case MALIKM_NR_SYNCOBJ_WAIT: {
+      struct drm_syncobj_wait *a = (void *)b;
+      if ((uint64_t)a->count_handles * 4 > len || (a->count_handles && a->handles > len - (uint64_t)a->count_handles * 4))
+         return -MK_EINVAL;
+      return ptw_wait((const uint32_t *)(b + a->handles), NULL, a->count_handles, a->timeout_nsec, a->flags,
+                      &a->first_signaled);
+   }
+   case MALIKM_NR_SYNCOBJ_TIMELINE_WAIT: {
+      struct drm_syncobj_timeline_wait *a = (void *)b;
+      if ((uint64_t)a->count_handles * 12 > len ||
+          (a->count_handles && (a->handles > len - (uint64_t)a->count_handles * 4 ||
+                                a->points > len - (uint64_t)a->count_handles * 8)))
+         return -MK_EINVAL;
+      return ptw_wait((const uint32_t *)(b + a->handles), (const uint64_t *)(b + a->points), a->count_handles,
+                      a->timeout_nsec, a->flags, &a->first_signaled);
+   }
+   case MALIKM_NR_SYNCOBJ_QUERY: {
+      struct drm_syncobj_timeline_array *a = (void *)b;
+      if ((uint64_t)a->count_handles * 12 > len ||
+          (a->count_handles && (a->handles > len - (uint64_t)a->count_handles * 4 ||
+                                a->points > len - (uint64_t)a->count_handles * 8)))
+         return -MK_EINVAL;
+      const uint32_t *hs = (const uint32_t *)(b + a->handles);
+      uint64_t *ps = (uint64_t *)(b + a->points);
+      for (uint32_t i = 0; i < a->count_handles; i++) {
+         struct ptw_so *o = ptw_so(hs[i]);
+         if (!o)
+            return -MK_EINVAL;
+         ptw_refresh(o);
+         ps[i] = (a->flags & DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED) && o->npend ? o->pend[o->npend - 1].point
+                                                                                 : o->done;
+      }
+      return 0;
+   }
+   case MALIKM_NR_SYNCOBJ_TRANSFER: {
+      struct drm_syncobj_transfer *a = (void *)b;
+      struct ptw_so *src = ptw_so(a->src_handle), *dst = ptw_so(a->dst_handle);
+      uint64_t seq;
+      if (!src || !dst)
+         return -MK_EINVAL;
+      if (ptw_ready(src, a->src_point)) {
+         seq = 0;
+      } else if (ptw_submitted(src, a->src_point)) {
+         seq = ptw_seq_of(src, a->src_point);
+         if (src->dev != (unsigned)(wactive - wdevs)) {
+            /* Kept in the other device's count: wait for it instead. */
+            int r = ptw_wait_one(src, a->src_point, 0, 0, 1);
+            if (r < 0)
+               return r;
+            seq = 0;
+         }
+      } else if (a->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) {
+         int r = ptw_wait_one(src, a->src_point, 1, 0, 1);
+         if (r < 0)
+            return r;
+         seq = 0;
+      } else {
+         return -MK_EINVAL;
+      }
+      return ptw_attach(dst, a->dst_point, seq);
+   }
+   case MALIKM_NR_SYNCOBJ_EXPORT_SEQ: {
+      MALIKM_SYNCOBJ_SEQ *q = (void *)b;
+      struct ptw_so *o = ptw_so(q->Handle);
+      if (!o || o->bin == 0)
+         return -MK_EINVAL;   /* no fence to export, as on Linux */
+      q->Seq = o->bin == 2 && !ptw_seq_done(o->dev, o->bseq) ? o->bseq : 0;
+      return 0;
+   }
+   case MALIKM_NR_SYNCOBJ_IMPORT_SEQ: {
+      MALIKM_SYNCOBJ_SEQ *q = (void *)b;
+      struct ptw_so *o = ptw_so(q->Handle);
+      if (!o)
+         return -MK_EINVAL;
+      return ptw_attach(o, 0, q->Seq == MALIKM_SEQ_LATEST ? wseq : q->Seq);
+   }
+   default:
+      return -MK_ENOSYS;
+   }
+}
+
+/* IOCTL_MALIKM_MAP of offset 0, the LATEST_FLUSH_ID page: zeros. A flush ID
+ * of 0 never lets a flush be skipped, and the KMD uses its own reading. */
+static int
+pt_wddm_map(MALIKM_MAP *m)
+{
+   if (m->Offset != MALIKM_MMAP_USER_MMIO || m->Size > 4096)
+      return -MK_EINVAL;
+   if (!ptw_flush_page) {
+      ptw_flush_page = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+      if (!ptw_flush_page)
+         return -MK_ENOMEM;
+   }
+   m->Address = (uint64_t)(uintptr_t)ptw_flush_page;
    return 0;
 }

@@ -42,6 +42,11 @@ static int pt_on(int fd);
 static int pt_ioctl(int fd, unsigned long request, void *arg);
 static int pt_get_cap(int fd, uint64_t capability, uint64_t *value);
 
+/* Panthor over maliwddm (the G610's WDDM driver), malikm_panthor.c. */
+static int pt_wddm(void);
+static int pt_wddm_drm(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len);
+static int pt_wddm_map(MALIKM_MAP *m);
+
 /* The maliwddm backend, below. */
 static int wddm_on(void);
 static int wddm_init(void);
@@ -3566,7 +3571,6 @@ static void
 wddm_ioctl(int fd, DWORD code, void *buf, DWORD len)
 {
    MALIKM_DRM_HEADER *h = buf;
-   (void)len;
 
    /* One lock for the whole process: a thread waiting for the GPU inside
     * it holds up every other thread's allocations, maps and submissions. */
@@ -3584,6 +3588,13 @@ wddm_ioctl(int fd, DWORD code, void *buf, DWORD len)
    case IOCTL_MALIKM_VERSION: {
       MALIKM_VERSION *v = buf;
       memset(v, 0, sizeof(*v));
+      if (pt_wddm()) {
+         /* A CSF Mali: Mesa takes its Panthor backend. */
+         v->Major = 1;
+         v->Minor = 7;
+         strcpy(v->Name, "panthor");
+         break;
+      }
       v->Major = MALIKM_DRM_MAJOR;
       v->Minor = MALIKM_DRM_MINOR;
       strcpy(v->Name, "panfrost");
@@ -3594,6 +3605,10 @@ wddm_ioctl(int fd, DWORD code, void *buf, DWORD len)
        * IgnoreSync: the GPU may still use the BO; ordering is Panfrost's. */
       MALIKM_MAP *m = (MALIKM_MAP *)(h + 1);
       struct wbo *bo = wddm_bo(MALIKM_MMAP_HANDLE(m->Offset));
+      if (MALIKM_MMAP_HANDLE(m->Offset) == 0 && pt_wddm()) {
+         h->Result = pt_wddm_map(m);
+         break;
+      }
       h->Result = -MK_EINVAL;
       if (bo && !bo->released && m->Size <= bo->size) {
          if (!bo->cpu) {
@@ -3613,8 +3628,12 @@ wddm_ioctl(int fd, DWORD code, void *buf, DWORD len)
       h->Result = 0;   /* the Lock stays until GEM_CLOSE */
       break;
    case IOCTL_MALIKM_DRM:
-      h->Result = sstate ? sync_layer(1, h->Nr, (uint8_t *)(h + 1), h->Size)
-                         : wddm_drm(h->Nr, (uint8_t *)(h + 1), h->Size);
+      if (pt_wddm())
+         h->Result = pt_wddm_drm(h->Nr, (uint8_t *)(h + 1), h->Size,
+                                 len >= sizeof(*h) ? (uint32_t)(len - sizeof(*h)) : 0);
+      else
+         h->Result = sstate ? sync_layer(1, h->Nr, (uint8_t *)(h + 1), h->Size)
+                            : wddm_drm(h->Nr, (uint8_t *)(h + 1), h->Size);
       break;
    default:
       h->Result = -MK_ENOSYS;
