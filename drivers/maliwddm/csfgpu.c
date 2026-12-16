@@ -789,7 +789,7 @@ static VOID Tracer(PVOID Ctx)
         BOOLEAN stop = c->StopTracer != 0;
 
         for (;;) {
-            MW_TRACE_ENT e;
+            MW_TRACE_ENT e = {0};
             KIRQL irql;
             BOOLEAN got = FALSE;
 
