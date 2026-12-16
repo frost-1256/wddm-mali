@@ -32,8 +32,11 @@ other.
   incrementally.
 - `LATEST_FLUSH_ID`: the register page is mapped into the process.
 - Faults: a CS fault fails its job and the group goes on. A fatal CS error,
-  an MMU fault or a job running past 5 s ends the group (`GROUP_GET_STATE`).
-  There is no GPU reset.
+  an MMU fault or a job running past 5 s ends the group (`GROUP_GET_STATE`),
+  as in panthor; Mesa then makes a new one. There is no GPU reset.
+- Slow jobs: a job the CS has not fetched 100 ms after it went into the
+  ring gets its doorbell rung again (`CsfDoorbellRetries`). A job running
+  past 1 s, and one that times out, get a report (below).
 
 The core (`csf_*.c`) has no WDK calls. `device.c` is the Windows side.
 
@@ -60,6 +63,17 @@ g610probe's. `CsfCsgSlots`, `CsfCsRegs` and `CsfMcuVaStart` come from the
 firmware. `CsfGroupsKilled`, `CsfCsFault*`, `CsfMmuFault*` and
 `CsfJobsTimedOut` show up when something fails. `Disable`=1 (DWORD) keeps
 the driver off the GPU.
+
+Slow and timed-out jobs: `CsfDoorbellRetries`, `CsfSlowJobs`, and three
+sets of values named `CsfRetry*` (the first doorbell retry), `CsfSlow*`
+(the last job past 1 s) and `CsfTo*` (the last timed-out job). In each:
+`CmdPtr` and `Instr` (where the stream stands and the instruction there),
+`Blocked`, `StatusWait`, `Scoreboards`, `ReqResource`; `RbOutExtract`
+against `RingEnd` (the ring offset just past the job, which starts 128
+bytes before it) and `Insert`; `Seqno` against `SyncSeqno`;
+`ShaderReady`, `ShaderPwrTrans`, `GpuStatus`. `PwroffTimerUs` (DWORD, microseconds) changes how long idle
+shader cores stay powered; 0 or absent is panthor's 10 ms. It takes effect
+when the driver starts.
 
 Then run Mesa against it: the D3D11 triangle with `GALLIUM_DRIVER=panfrost`
 and the UMD from the `mesa-d3d10umd-panfrost-arm64` artifact.

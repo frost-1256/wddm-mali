@@ -189,6 +189,8 @@ struct csf_job {
     struct csf_fence **deps;
     u64 start_us;               /* when it went into the ring */
     u64 ring_end;               /* INSERT after its instructions */
+    u8 slow;                    /* the slow-job report was made */
+    u8 rerung;                  /* looked at for an unanswered doorbell */
 };
 
 #define CSF_RING_JOB_INSTRS     16      /* panthor's sequence, padded to two 64-byte lines */
@@ -298,6 +300,8 @@ struct csf_dev {
     u32 jobs_submitted, jobs_done, jobs_failed, jobs_timed_out;
     u32 sync_updates, oom_events, oom_grown, oom_refused, cs_faults, cs_fatals, mmu_faults;
     u32 groups_killed;
+    u32 slow_jobs;              /* jobs still running after CSF_SLOW_JOB_US */
+    u32 doorbell_retries;       /* jobs the CS had not fetched after CSF_UNFETCHED_US: rung again */
 };
 
 /* ---------------------------------------------------------------- */
@@ -341,6 +345,7 @@ struct csf_vm *csf_vm_get(struct csf_file *f, u32 id);
 void csf_vm_put(struct csf_dev *d, struct csf_vm *vm);
 int csf_vm_kmap(struct csf_dev *d, struct csf_vm *vm, struct csf_mem *m, u32 flags, u64 *va);
 void csf_vm_kunmap(struct csf_dev *d, struct csf_vm *vm, u64 va, u64 size);
+int csf_vm_peek64(struct csf_vm *vm, u64 va, u64 *v);
 int csf_vm_as_get(struct csf_dev *d, struct csf_vm *vm);
 void csf_vm_as_put(struct csf_dev *d, struct csf_vm *vm);
 void csf_vm_fault(struct csf_dev *d, struct csf_vm *vm);
@@ -481,8 +486,14 @@ struct csf_syncobj_transfer { u32 src_handle, dst_handle; u64 src_point, dst_poi
 #define GPU_THREAD_MAX_BARRIER_SIZE     0xa8
 #define GPU_THREAD_FEATURES             0xac
 #define GPU_TEXTURE_FEATURES(n)         (0xb0 + (n) * 4)
+#define GPU_SHADER_READY                0x140
+#define GPU_TILER_READY                 0x150
+#define GPU_SHADER_PWRTRANS             0x200
 
 /* CS interface fields past g610_core.h's. */
+#define CS_OUT_STATUS_REQ_RESOURCE      (0x4c / 4)
+#define CS_OUT_STATUS_WAIT_SYNC_PTR     (0x50 / 4)  /* u64 */
+#define CS_OUT_STATUS_WAIT_SYNC_VALUE   (0x58 / 4)
 #define CS_OUT_HEAP_VT_START            (0xc0 / 4)
 #define CS_OUT_HEAP_VT_END              (0xc4 / 4)
 #define CS_OUT_HEAP_FRAG_END            (0xcc / 4)

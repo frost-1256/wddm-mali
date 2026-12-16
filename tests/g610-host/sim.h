@@ -52,6 +52,7 @@ struct sim_cfg {
     int fault_opcode;           /* opcode + 1 that raises a CS_FAULT (recoverable) instead; 0 none */
     int cs_no_start_ack;        /* a stream starts but its CS_ACK state never follows */
     int flush2_ignored;         /* stores stay in the "L2" until a GPU_CMD flush; FLUSH_CACHE2 does nothing */
+    u32 drop_user_doorbells;    /* this many user doorbells are lost (the ring is not looked at) */
 };
 
 /* An MMU address space as the hardware latches it. */
@@ -178,7 +179,7 @@ struct sim {
     volatile u32 *flush_page;   /* the user MMIO page as a process would map it */
     struct sim_held_store held[SIM_HELD_STORES];
     u32 nheld;
-    u32 user_doorbells, stray_doorbells;
+    u32 user_doorbells, stray_doorbells, dropped_doorbells;
     u32 sync_irqs;
     int freed_while_as_live;
     u32 mcu_status;

@@ -1396,6 +1396,7 @@ static void cs_process(struct sim *s, u32 g, u32 c)
             if (cs->doorbell == 0 || cs->doorbell > 24)
                 sim_err(s, "CS doorbell 0 (the global one) or past the MMIO window");
             cs->extract = mcu_rd64(s, (u32)cs->ring_out);
+            mcu_wr64(s, CS_OUT_VA(g, c) + O_CSO_CMD_PTR, cs->ring_base + (cs->extract & (size - 1)));
             cs->dead = 0;
             cs->error = 0;
             cs->blocked = SIM_BLOCK_NONE;
@@ -1421,6 +1422,7 @@ static void csg_process(struct sim *s, u32 g)
 {
     struct sim_csg *cg = &s->csg[g];
     u32 req = 0, ack = 0, nack, mask = 0, db_req = 0, db_ack = 0, c;
+    int started = 0;
     struct sim_xlat x;
 
     if (s->cfg.csg_no_ack)
@@ -1432,6 +1434,8 @@ static void csg_process(struct sim *s, u32 g)
     if ((req & 7) != (ack & 7)) {
         u32 st = req & 7, cfg = 0;
         u64 susp;
+
+        started = st == 1 || st == 3;
 
         switch (st) {
         case 1:                                 /* START */
@@ -1515,8 +1519,11 @@ static void csg_process(struct sim *s, u32 g)
     for (c = 0; c < SIM_STREAMS; c++)
         if ((db_req ^ db_ack) & (1u << c))
             cs_process(s, g, c);
-    /* After a RESUME, streams with work pending go on. */
-    for (c = 0; c < SIM_STREAMS; c++)
+    /* After a START or RESUME, streams with work pending go on. Otherwise
+     * the firmware looks at a stream's ring only for its doorbell (the
+     * user page, or its CSG_DOORBELL_REQ bit above), not for any doorbell
+     * of the group. */
+    for (c = 0; started && c < SIM_STREAMS; c++)
         if (cg->running && cg->cs[c].state == 1)
             cs_run(s, g, c);
 }
@@ -1569,6 +1576,12 @@ static void user_doorbell(struct sim *s, u32 n)
     s->user_doorbells++;
     if (!s->mcu_booted)
         return;
+    if (s->cfg.drop_user_doorbells) {
+        /* Lost: the write landed, the firmware never looked at the ring. */
+        s->cfg.drop_user_doorbells--;
+        s->dropped_doorbells++;
+        return;
+    }
     for (g = 0; g < SIM_GROUPS; g++)
         for (c = 0; c < SIM_STREAMS; c++)
             if (s->csg[g].cs[c].state == 1 && s->csg[g].cs[c].doorbell == n) {
