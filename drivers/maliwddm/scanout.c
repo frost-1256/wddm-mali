@@ -162,6 +162,62 @@ static BOOLEAN WaitStatus(MW_ADAPTER *A, ULONG Mask, ULONG Want)
     return FALSE;
 }
 
+/*
+ * The RK3588 (TaishanPi 4M, docs/G610-M6.md): the VOP2 at 0xFDD90000 with
+ * vop_mmu at +0x7E00 and +0x7F00 ("rockchip,rk3588-iommu", the v2 format of
+ * the RK3568's), DRAM from 0 as on the RK3566. The firmware shows its
+ * framebuffer on the primary plane of the port it drives (edk2-rk3588
+ * Vop2Dxe: Esmart<n> on VP<n>; on the 4M, HDMI1, Esmart2 on VP2). Which
+ * window that is, and its port, are read here: the Esmart window that is
+ * on and reads the framebuffer, and its port from OVL_PORT_SEL (mainline
+ * rockchip_vop2_reg.c: RK3568_OVL_PORT_SEL 0x604, Esmart0..3 in bits
+ * 25:24, 27:26, 29:28, 31:30). Reads only, as the VOP peek already does on
+ * this SoC. FALSE when no such window is found: every flip stays a copy.
+ */
+#define R88_VOP_PA              0xFDD90000u
+#define R88_VOP_SIZE            0x8000u
+#define R88_ESMART_BASE(n)      (0x1800u + (n) * 0x200u)
+#define R88_WIN_CTRL0           0x00u
+#define R88_WIN_YRGB_MST        0x14u
+#define R88_WIN_VIR             0x1Cu
+#define R88_OVL_PORT_SEL        0x604u
+
+static BOOLEAN R88Window(MW_ADAPTER *A)
+{
+    PHYSICAL_ADDRESS pa;
+    PUCHAR v;
+    ULONG fbLo = A->Fb.PhysicAddress.LowPart, sel, win = 4, vp;
+
+    A->VopPa = R88_VOP_PA;
+    A->VopMapSize = R88_VOP_SIZE;
+    A->VopMmu0 = 0x7E00u;
+    A->VopMmu1 = 0x7F00u;
+    pa.QuadPart = R88_VOP_PA;
+    v = (PUCHAR)MmMapIoSpaceEx(pa, R88_VOP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (v == NULL)
+        return FALSE;
+    for (ULONG n = 0; n < 4 && win == 4; n++) {
+        ULONG ctrl = READ_REGISTER_ULONG((PULONG)(v + R88_ESMART_BASE(n) + R88_WIN_CTRL0));
+        ULONG mst = READ_REGISTER_ULONG((PULONG)(v + R88_ESMART_BASE(n) + R88_WIN_YRGB_MST));
+        if ((ctrl & 1) && mst == fbLo)
+            win = n;
+    }
+    sel = READ_REGISTER_ULONG((PULONG)(v + R88_OVL_PORT_SEL));
+    MmUnmapIoSpace(v, R88_VOP_SIZE);
+    MwLog(A, L"ScanR88Window", win);
+    MwLog(A, L"ScanR88PortSel", sel);
+    if (win == 4) {
+        MwLog(A, L"ScanOutSoc", 0);
+        return FALSE;
+    }
+    vp = (sel >> (24 + 2 * win)) & 3;
+    MwLog(A, L"ScanR88Vp", vp);
+    A->Win0Mst = R88_ESMART_BASE(win) + R88_WIN_YRGB_MST;
+    A->Win0Vir = R88_ESMART_BASE(win) + R88_WIN_VIR;
+    A->Win0Cfg = MwCfgDone(vp);
+    return TRUE;
+}
+
 /* Tables only; no register is touched. PASSIVE_LEVEL, after the
  * framebuffer is known. */
 void MwScanStart(MW_ADAPTER *A)
@@ -176,7 +232,9 @@ void MwScanStart(MW_ADAPTER *A)
 
     A->ScanReady = FALSE;
     A->Win0Mst = VOP_ESMART0_YRGB_MST;
+    A->Win0Vir = MW_ESMART0_VIR;
     A->Win0Cfg = 0x00018001;
+    A->ScanR88 = A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588 && MwSetting(A, L"Rk3588Scan", 1) != 0;
     A->VopPa = 0x27D00000u;
     A->VopMapSize = 0x8000u;
     A->VopMmu0 = 0x7E00u;
@@ -199,10 +257,12 @@ void MwScanStart(MW_ADAPTER *A)
     /* The RK3576's VOP2 only (malisoc.h). Elsewhere ScanReady stays FALSE:
      * every flip is copied into the firmware's framebuffer (command.c),
      * no smaller source modes, and nothing in this file runs. */
-    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !A->Hdmi.R68) {
+    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !A->Hdmi.R68 && !A->ScanR88) {
         MwLog(A, L"ScanOutSoc", 0);
         return;
     }
+    if (A->ScanR88 && !R88Window(A))
+        return;
     /* RK3566: the VOP2 IOMMU only with Rk356xIommu 1. Without it (the
      * default) the VOP2 reads physical addresses as the firmware left it:
      * the panel the firmware's framebuffer, HDMI the reserved one, both
@@ -213,12 +273,12 @@ void MwScanStart(MW_ADAPTER *A)
         MwLog(A, L"ScanOutIommu", 0);
         return;
     }
-    if (A->Hdmi.R68) {
+    if (A->Hdmi.R68 || A->ScanR88) {
         /* Translation already on (a start after a stop that could not turn
          * it off): its tables were the last start's. Not used. */
         PHYSICAL_ADDRESS mp;
         PUCHAR v;
-        mp.QuadPart = R68_VOP_PA + R68_VOP_MMU0;
+        mp.QuadPart = (LONGLONG)VOP_PA + VOP_MMU0;
         v = (PUCHAR)MmMapIoSpaceEx(mp, 0x200, PAGE_READWRITE | PAGE_NOCACHE);
         if (v != NULL) {
             ULONG s0 = READ_REGISTER_ULONG((PULONG)(v + VMMU_STATUS));
@@ -230,7 +290,7 @@ void MwScanStart(MW_ADAPTER *A)
         }
     }
     {
-        ULONG64 dram = A->Hdmi.R68 ? 0 : 0x40000000ull;
+        ULONG64 dram = (A->Hdmi.R68 || A->ScanR88) ? 0 : 0x40000000ull;
         if (A->FbVa == NULL || A->FbSize == 0 || fb < dram || fb + A->FbSize > 0x100000000ull)
             return;
         if (res != 0 && (res < dram || res + A->Hdmi.ResBytes > 0x100000000ull))
@@ -259,14 +319,14 @@ void MwScanStart(MW_ADAPTER *A)
     {
         ULONG64 idPa[2 + MW_R68_WINS], idEnd[2 + MW_R68_WINS];
         ULONG ids = 0;
-        if (A->Hdmi.R68) {
+        if (A->Hdmi.R68 || A->ScanR88) {
             idPa[ids] = fb & ~0xFFFull;
             idEnd[ids++] = fb + A->FbSize + 0x10000;
             if (res != 0) {
                 idPa[ids] = res;
                 idEnd[ids++] = res + A->Hdmi.ResBytes + 0x10000;
             }
-            for (ULONG i = 0; i < A->Hdmi.R68Wins; i++) {
+            for (ULONG i = 0; A->Hdmi.R68 && i < A->Hdmi.R68Wins; i++) {
                 idPa[ids] = A->Hdmi.R68WinPa[i];
                 idEnd[ids++] = (ULONG64)A->Hdmi.R68WinPa[i] + A->Hdmi.R68WinBytes[i] + 0x10000;
             }
@@ -335,8 +395,10 @@ void MwScanStart(MW_ADAPTER *A)
     A->WinVir = A->Fb.Pitch / 4;
     MwLog(A, L"ScanSlotBytes", A->ScanSlotBytes);
     /* On from the start unless the setting says 0 (m5test scan 4, or
-     * reg add ... /v ScanOut /d 0). */
-    A->ScanSetting = MwSetting(A, L"ScanOut", 1) != 0;
+     * reg add ... /v ScanOut /d 0). On the RK3588 off until a board run
+     * has shown it: m5test scan 1 turns it on while running, scan 5 for
+     * every start. */
+    A->ScanSetting = MwSetting(A, L"ScanOut", A->ScanR88 ? 0 : 1) != 0;
     MwLog(A, L"ScanOutSetting", A->ScanSetting);
     if (A->ScanSetting) {
         MW_ESCAPE_SCANOUT_DATA d = {0};
@@ -357,7 +419,7 @@ void MwScanToFb(MW_ADAPTER *A)
         return;
     if (!A->Hdmi.Switch && A->WinVir != A->Fb.Pitch / 4) {
         A->WinVir = A->Fb.Pitch / 4;
-        W(A, MW_ESMART0_VIR, A->WinVir);
+        W(A, A->Win0Vir, A->WinVir);
     }
     /* Source 0's window: Esmart0 on VP0 unless HdmiExtend has the panel,
      * source 0's, on VP2. */
@@ -495,7 +557,7 @@ void MwScanCheck(MW_ADAPTER *A)
     BOOLEAN fault = FALSE;
     ULONG addr = 0;
 
-    if (A->Hdmi.R68) {
+    if (A->Hdmi.R68 || A->ScanR88) {
         R68FaultCheck(A);
         return;
     }
@@ -586,7 +648,7 @@ BOOLEAN MwScanFlip(MW_ADAPTER *A, MW_ALLOCATION *P)
         ULONG vir = (P->Pitch ? P->Pitch : P->Width * 4) / 4;
         if (vir != A->WinVir) {
             A->WinVir = vir;
-            W(A, MW_ESMART0_VIR, vir);
+            W(A, A->Win0Vir, vir);
         }
         if (A->Scaled)
             A->SclFlips++;
@@ -699,7 +761,7 @@ BOOLEAN MwScanScale(MW_ADAPTER *A, UINT Width, UINT Height, UINT How)
 
     if (native)
         How = MW_SCL_IDENTITY;
-    if (!A->ScanReady || A->VopVa == NULL || A->Hdmi.Switch)
+    if (!A->ScanReady || A->VopVa == NULL || A->Hdmi.Switch || A->ScanR88)
         return native;
     if (native && !A->Scaled)
         return TRUE;
@@ -740,7 +802,7 @@ void MwScanNativeWindow(MW_ADAPTER *A)
 {
     MW_SCL_WIN win;
 
-    if (!A->ScanReady || A->VopVa == NULL || A->Hdmi.Switch || !A->Scaled)
+    if (!A->ScanReady || A->VopVa == NULL || A->Hdmi.Switch || !A->Scaled || A->ScanR88)
         return;
     if (!MwSclWindow(A->Fb.Width, A->Fb.Height, A->Fb.Width, A->Fb.Height, MW_SCL_IDENTITY, &win))
         return;
@@ -846,7 +908,7 @@ NTSTATUS MwScanSet(MW_ADAPTER *A, MW_ESCAPE_SCANOUT_DATA *D)
             W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_ENABLE_PAGING);
             A->ScanPaging = WaitStatus(A, VMMU_STATUS_PAGING, VMMU_STATUS_PAGING);
             /* RK3566: what each instance took, to compare with ScanDte. */
-            if (A->Hdmi.R68) {
+            if (A->Hdmi.R68 || A->ScanR88) {
                 MwLog(A, L"ScanDte", dte);
                 MwLog(A, L"ScanDte0", R(A, VOP_MMU0 + VMMU_DTE_ADDR));
                 MwLog(A, L"ScanDte1", R(A, VOP_MMU1 + VMMU_DTE_ADDR));

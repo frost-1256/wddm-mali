@@ -584,6 +584,8 @@ struct _MW_ADAPTER {
      * Esmart0 on VP0 always, unless HdmiExtend has the panel on VP2 and
      * source 0 is the panel's (Esmart1). */
     ULONG Win0Mst, Win0Cfg;
+    ULONG Win0Vir;              /* the window's VIR register (Esmart0's but on the RK3588) */
+    BOOLEAN ScanR88;            /* RK3588: the VOP2 at 0xFDD90000, the firmware's window (scanout.c) */
     BOOLEAN ScanReady, ScanPaging;
     volatile BOOLEAN ScanShowing;
     volatile LONG ScanOn;
