@@ -417,6 +417,57 @@ static void test_back_to_back(void)
     stop(&t);
 }
 
+/* m5test csf probe's core: where the GPU writes a VA, against what the page
+ * tables and maliwddm's list say. */
+static void test_probe(void)
+{
+    struct wctx t;
+    struct alloc a, b;
+    struct csf_wddm_probe p;
+    u32 i;
+
+    puts("== csf_wddm: the write probe: PTE, maliwddm's page, a GPU store read back by the CPU");
+    CHECK_EQ(start(&t, good_cfg()), 0);
+    CHECK_EQ(alloc_map(&t, &a, VA_DATA, 0x2000), 0);
+    CHECK_EQ(csf_wddm_probe(&t.w, VA_DATA + 0x1040, 0x5eed1234, &p), 0);
+    CHECK_EQ(p.pte & 0xfffffffff000ull, a.mem.pa[1]);
+    CHECK_EQ(p.rec_pa, a.mem.pa[1] + 0x40);
+    for (i = 0; i < 10 && !csf_wddm_probe_done(&t.w, &p); i++)
+        poll_for(&t, 1, 100);
+    CHECK_EQ(p.done, 1);
+    CHECK_EQ(p.control, ~0x5eed1234u);
+    CHECK_EQ(((u32 *)a.mem.kva)[0x1040 / 4], 0x5eed1234);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+
+    /* VidMm moved it: unmapped, then mapped at the same VA on other pages.
+     * The next store lands in the new pages, not the old. */
+    CHECK_EQ(alloc_map(&t, &b, VA_DATA + 0x10000, 0x2000), 0);
+    csf_wddm_unmap(&t.w, VA_DATA + 0x10000);
+    csf_wddm_unmap(&t.w, VA_DATA);
+    CHECK_EQ(csf_wddm_map(&t.w, VA_DATA, b.mem.pa, 2, 0), 0);
+    CHECK_EQ(csf_wddm_probe(&t.w, VA_DATA + 0x1040, 0x0badf00d, &p), 0);
+    CHECK_EQ(p.rec_pa, b.mem.pa[1] + 0x40);
+    for (i = 0; i < 10 && !csf_wddm_probe_done(&t.w, &p); i++)
+        poll_for(&t, 1, 100);
+    CHECK_EQ(p.done, 1);
+    CHECK_EQ(((u32 *)b.mem.kva)[0x1040 / 4], 0x0badf00d);
+    CHECK_EQ(((u32 *)a.mem.kva)[0x1040 / 4], 0x5eed1234);
+
+    /* Not mapped: no job, no fault. */
+    CHECK_EQ(csf_wddm_probe(&t.w, VA_DATA + 0x20000, 1, &p), -MK_EFAULT);
+    CHECK_EQ(p.pte, 0);
+    CHECK_EQ(t.h.dev.mmu_faults, 0);
+    /* Fences submitted after a probe complete after it. */
+    CHECK_EQ(csf_wddm_probe(&t.w, VA_DATA, 2, &p), 0);
+    CHECK_EQ(csf_wddm_submit(&t.w, 7, NULL, 0), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 7);
+    CHECK_EQ(((u32 *)b.mem.kva)[0], 2);
+    csf_wddm_unmap(&t.w, VA_DATA);
+    t.h.os.mem_free(&t.h, &a.mem);
+    t.h.os.mem_free(&t.h, &b.mem);
+    stop(&t);
+}
+
 static void test_mmu_fault(void)
 {
     struct wctx t;
@@ -534,6 +585,7 @@ int main(int argc, char **argv)
     test_bringup_and_jobs();
     test_tdr();
     test_back_to_back();
+    test_probe();
     test_mmu_fault();
     test_escape();
     free(fw);

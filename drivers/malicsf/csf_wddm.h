@@ -80,11 +80,22 @@ struct csf_wddm {
     struct csf_wddm_heap heaps[CSF_HEAP_MAX];
     struct csf_mem hang;        /* csf_wddm_hang's stream, until the reset */
     u64 hang_va;
+    struct csf_mem probe;       /* csf_wddm_probe's stream and control word */
+    u64 probe_va, probe_seqno;
+    u32 probe_value;
 
     /* Counters. */
     u32 reset_gen, resets_group, resets_full, reset_failures;
     u32 submits, jobs, completions, refused, hung_seen;
-    u32 cs_faults_seen, mmu_faults_seen, hangs;
+    u32 cs_faults_seen, mmu_faults_seen, hangs, probes;
+};
+
+/* csf_wddm_probe's answer. */
+struct csf_wddm_probe {
+    u64 pte;                    /* the level 3 entry for va (0: not mapped) */
+    u64 rec_pa;                 /* the page maliwddm gave for va, with va's offset (0: none) */
+    u32 control;                /* the job's store into its own buffer: ~value once it ran */
+    int done;                   /* the job has completed */
 };
 
 /* csf_init with the firmware, then the file, the VM and the group. 0 or a
@@ -128,6 +139,15 @@ s32 csf_wddm_drm(struct csf_wddm *w, const void *owner, u32 nr, u8 *b, usize len
  * fence after it waits until dxgkrnl's TDR resets the group. 0 or a
  * negative errno. */
 int csf_wddm_hang(struct csf_wddm *w);
+
+/* Where does the GPU write va? (docs/G610-M4.md, m5test csf probe) The
+ * page table entry and maliwddm's page for va now, and a job on the queue
+ * that stores value at va and ~value in a buffer of its own (the control).
+ * csf_wddm_probe_done says when it has run (then flush the GPU's caches and
+ * read va's page from the CPU). 0 or a negative errno; -MK_EFAULT (and no
+ * job) when va has no page table entry. */
+int csf_wddm_probe(struct csf_wddm *w, u64 va, u32 value, struct csf_wddm_probe *out);
+int csf_wddm_probe_done(struct csf_wddm *w, struct csf_wddm_probe *out);
 
 /* The device is gone: its heaps go too. */
 void csf_wddm_owner_gone(struct csf_wddm *w, const void *owner);

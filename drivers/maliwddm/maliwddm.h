@@ -906,6 +906,7 @@ void MwPtPublish(MW_ADAPTER *A);
 void MwVopPeek(MW_ADAPTER *A);
 void MwVopPeekStart(MW_ADAPTER *A);
 void MwPtPublishHook(void *Owner);
+NTSTATUS MwCsfProbePrimary(MW_ADAPTER *A, MW_CSF_PROBE_DATA *D);
 NTSTATUS MwRet(MW_ADAPTER *A, PCWSTR Name, NTSTATUS St);
 void MwEnter(MW_ADAPTER *A, PCWSTR Name);
 

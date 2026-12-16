@@ -597,6 +597,39 @@ static void Work(MW_CSF *c)
     }
 }
 
+void MwCsfProbe(MW_CSF *c, ULONG64 Va, ULONG Value, MW_CSF_PROBE_OUT *Out)
+{
+    struct csf_wddm_probe p;
+    LARGE_INTEGER ms;
+
+    RtlZeroMemory(Out, sizeof(*Out));
+    OsLock(c);
+    Out->Result = csf_wddm_probe(&c->W, Va, Value, &p);
+    OsUnlock(c);
+    Out->Pte = p.pte;
+    Out->RecPa = p.rec_pa;
+    Log(c, L"CsfProbeResult", (ULONG)Out->Result);
+    if (Out->Result != 0)
+        return;
+    KeSetEvent(&c->WorkEvent, IO_NO_INCREMENT, FALSE);
+    ms.QuadPart = -10LL * 1000;
+    for (ULONG i = 0; i < 500; i++) {
+        BOOLEAN done;
+
+        OsLock(c);
+        csf_service(&c->Dev);     /* the queue only: the worker pops the fences */
+        done = (BOOLEAN)(csf_wddm_probe_done(&c->W, &p) != 0);
+        if (done)
+            (void)csf_gpu_flush(&c->Dev);
+        OsUnlock(c);
+        if (done)
+            break;
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &ms);
+    }
+    Out->Control = p.control;
+    Out->Done = (ULONG)p.done;
+}
+
 NTSTATUS MwCsfFlushCaches(MW_CSF *c)
 {
     int r;

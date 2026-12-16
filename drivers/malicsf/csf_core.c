@@ -1480,6 +1480,15 @@ int csf_vm_map_pages(struct csf_dev *d, struct csf_vm *vm, u64 va, const u64 *pa
     return ret;
 }
 
+/* The level 3 entry the page tables hold for va (0: none), as the CPU
+ * wrote it: what the GPU's walk finds once its TLB is clean. */
+u64 csf_vm_lookup(struct csf_dev *d, struct csf_vm *vm, u64 va)
+{
+    struct csf_ptn *leaf = pt_leaf(d, vm, va, 0);
+
+    return leaf ? leaf->kva[(va >> 12) & 0x1ff] : 0;
+}
+
 /* The pages go even when the MMU does not answer the LOCK: the memory is
  * about to be someone else's. */
 void csf_vm_unmap_pages(struct csf_dev *d, struct csf_vm *vm, u64 va, u64 pages)

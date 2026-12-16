@@ -35,6 +35,9 @@
  * with hang the TDR test (docs/G610-M4.md). The default run (M1's job) is a
  * G52 job and does not apply there.
  *
+ * m5test csf probe: a GPU job stores a word into the shown primary and the
+ * KMD reads it back through the CPU (docs/G610-M4.md).
+ *
  * m5test stats prints the counters without running a job, and writes the
  * driver's T_* registry trace.
  *
@@ -974,6 +977,54 @@ static int csf(D3DKMT_HANDLE adapter, int hang)
     return 2;
 }
 
+/* csf probe: does the GPU write the shown primary where the KMD copies it
+ * from? (MW_CSF_OP_PROBE, docs/G610-M4.md) One pixel of the primary gets
+ * a known word from a GPU job; the KMD reads it back through the CPU. */
+static int csf_probe(D3DKMT_HANDLE adapter)
+{
+    struct {
+        MW_ESCAPE_CSF_DATA h;
+        MW_CSF_PROBE_DATA p;
+    } m;
+    NTSTATUS st;
+    unsigned long long pte_pa;
+
+    memset(&m, 0, sizeof(m));
+    m.h.Code = MW_ESCAPE_CSF;
+    m.h.Op = MW_CSF_OP_PROBE;
+    m.h.Size = sizeof(m.p);
+    st = escape(adapter, 0, &m, sizeof(m));
+    if (st < 0)
+        return fail("CSF probe escape (an older KMD?)", st);
+    if (m.p.Found == 0) {
+        printf("probe: no resident primary -> nothing to test\n");
+        return 2;
+    }
+    pte_pa = m.p.Pte & 0xfffffffff000ull;
+    printf("probe: %s primary %ux%u pitch %u flags 0x%x, GPU VA 0x%llx\n",
+           m.p.Found == 1 ? "shown" : "newest", m.p.AllocW, m.p.AllocH, m.p.AllocPitch, m.p.AllocFlags,
+           (unsigned long long)m.p.GpuVa);
+    printf("probe: PTE 0x%llx (page 0x%llx), KMD's page for the core 0x%llx, CPU page 0x%llx\n",
+           (unsigned long long)m.p.Pte, pte_pa, (unsigned long long)m.p.RecPa, (unsigned long long)m.p.CpuPa);
+    printf("probe: result %d, job %s, control 0x%08x (want 0x%08x)\n", m.p.ProbeResult,
+           m.p.Done ? "done" : "NOT done", m.p.Control, ~m.p.Value);
+    printf("probe: CPU word before 0x%08x, after 0x%08x, GPU stored 0x%08x\n",
+           m.p.CpuBefore, m.p.CpuAfter, m.p.Value);
+    if (m.p.ProbeResult != 0 || !m.p.Done || m.p.Control != ~m.p.Value) {
+        printf("probe: the job did not run -> INCONCLUSIVE\n");
+        return 2;
+    }
+    if (m.p.CpuAfter == m.p.Value) {
+        printf("probe: the GPU writes where the KMD reads -> PASS (look at what the UMD draws into)\n");
+        return 0;
+    }
+    if (pte_pa != (m.p.RecPa & ~0xfffull) || (m.p.RecPa & ~0xfffull) != (m.p.CpuPa & ~0xfffull))
+        printf("probe: the GPU's page is not the CPU's -> FAIL (mapping)\n");
+    else
+        printf("probe: same page in the tables, the store not seen -> FAIL (stale GPU TLB or cache)\n");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     D3DKMT_HANDLE adapter;
@@ -1083,6 +1134,8 @@ int main(int argc, char **argv)
             printf("  below 75 C for %u s now\n", d.CoolForSec);
         return st < 0 ? 1 : 0;
     }
+    if (argc >= 3 && strcmp(argv[1], "csf") == 0 && strcmp(argv[2], "probe") == 0)
+        return csf_probe(adapter);
     if (argc >= 2 && strcmp(argv[1], "csf") == 0)
         return csf(adapter, argc >= 3 && strcmp(argv[2], "hang") == 0);
     /* stats: the counters alone, no job (on a CSF Mali the default run's

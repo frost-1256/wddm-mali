@@ -338,6 +338,7 @@ void csf_wr(struct csf_dev *d, u32 off, u32 v);
 u64 csf_now_us(struct csf_dev *d);
 
 int csf_gpu_flush(struct csf_dev *d);
+u64 csf_vm_lookup(struct csf_dev *d, struct csf_vm *vm, u64 va);
 int csf_mcu_map(struct csf_dev *d, struct csf_mem *m, u32 prot, u32 *mcu_va);
 void csf_mcu_unmap(struct csf_dev *d, u32 mcu_va, u64 size);
 

@@ -55,6 +55,16 @@ void MwCsfDpc(MW_CSF *C);
 NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Cmds, ULONG Count);
 ULONG MwCsfBusy(MW_CSF *C);
 
+/* The write probe (MW_CSF_OP_PROBE): Pte, RecPa and the job that stores
+ * Value at Va; returns when it ran (Done) or after 500 ms, the GPU's caches
+ * cleaned. PASSIVE_LEVEL. */
+typedef struct _MW_CSF_PROBE_OUT {
+    ULONG64 Pte, RecPa;
+    ULONG Control, Done;
+    LONG Result;
+} MW_CSF_PROBE_OUT;
+void MwCsfProbe(MW_CSF *C, ULONG64 Va, ULONG Value, MW_CSF_PROBE_OUT *Out);
+
 /* Clean and invalidate the GPU's L2 and LSC (panthor_gpu_flush_caches):
  * what the GPU wrote is in memory afterwards. PASSIVE or APC level. */
 NTSTATUS MwCsfFlushCaches(MW_CSF *C);

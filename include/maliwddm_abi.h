@@ -111,6 +111,29 @@ typedef char mw_csf_command_size[(sizeof(MW_CSF_COMMAND) == 2 * sizeof(MW_COMMAN
 #define MW_CSF_OP_DRM           1
 #define MW_CSF_OP_HANG          2       /* test: a job that never finishes, so the next fences need a TDR;
                                          * refused unless the setting CsfHangTest is 1 (m5test csf hang) */
+#define MW_CSF_OP_PROBE         3       /* test: where the GPU writes the shown primary (m5test csf probe);
+                                         * an MW_CSF_PROBE_DATA follows the header, Size = its size */
+
+/* MW_CSF_OP_PROBE: the primary last flipped to (else the newest resident
+ * one) at its middle pixel. The KMD reads the GPU page table entry for that
+ * VA and the pages it gave the core, has a GPU job store Value there, waits
+ * for it, cleans the GPU's caches and reads the word back through the CPU
+ * page that flips and presents copy from. CpuAfter == Value: the GPU writes
+ * where the KMD reads. Control == ~Value: the job ran. */
+typedef struct _MW_CSF_PROBE_DATA {
+    mw_u64 GpuVa;                       /* out */
+    mw_u64 Pte;                         /* out: the GPU's level 3 entry for GpuVa (0: none) */
+    mw_u64 RecPa;                       /* out: the page the KMD gave the core for GpuVa */
+    mw_u64 CpuPa;                       /* out: the page the KMD copies from (the allocation's MDL) */
+    mw_u32 Value;                       /* out: the word the GPU stored */
+    mw_u32 CpuBefore, CpuAfter;         /* out: the word at CpuPa before the job and after it */
+    mw_u32 Control;                     /* out: ~Value once the job ran */
+    mw_u32 Done;                        /* out: the job completed within 500 ms */
+    mw_u32 Found;                       /* out: 1 the primary last flipped to, 2 another resident primary, 0 none */
+    mw_u32 AllocW, AllocH, AllocPitch, AllocFlags;  /* out */
+    mw_s32 ProbeResult;                 /* out: 0 or the core's negative errno */
+    mw_u32 Reserved;
+} MW_CSF_PROBE_DATA;
 
 #define MW_CSF_STATE_UP         0x1u    /* the MCU runs and the KMD's group exists */
 #define MW_CSF_STATE_HUNG       0x2u    /* the group was ended (fault or timeout); a TDR will reset it */

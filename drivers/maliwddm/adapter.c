@@ -1950,6 +1950,19 @@ static NTSTATUS APIENTRY MwEscape(IN_CONST_HANDLE hAdapter, const DXGKARG_ESCAPE
             ((const MW_ESCAPE_CSF_DATA *)Esc->pPrivateDriverData)->Op == MW_CSF_OP_HANG &&
             MwSetting(a, L"CsfHangTest", 0) != 1)
             return STATUS_ACCESS_DENIED;
+        if (Esc->PrivateDriverDataSize >= sizeof(MW_ESCAPE_CSF_DATA) + sizeof(MW_CSF_PROBE_DATA) &&
+            ((const MW_ESCAPE_CSF_DATA *)Esc->pPrivateDriverData)->Op == MW_CSF_OP_PROBE) {
+            MW_ESCAPE_CSF_DATA *d = (MW_ESCAPE_CSF_DATA *)Esc->pPrivateDriverData;
+            NTSTATUS pst;
+
+            /* The header's state first, as for every op. */
+            d->Op = MW_CSF_OP_INFO;
+            (void)MwCsfEscape(a->Csf, Esc->hDevice, d, sizeof(*d));
+            d->Op = MW_CSF_OP_PROBE;
+            pst = MwCsfProbePrimary(a, (MW_CSF_PROBE_DATA *)(d + 1));
+            d->Result = ((MW_CSF_PROBE_DATA *)(d + 1))->ProbeResult;
+            return pst;
+        }
         return MwCsfEscape(a->Csf, Esc->hDevice, Esc->pPrivateDriverData, Esc->PrivateDriverDataSize);
     case MW_ESCAPE_GPU_INFO:
         if (Esc->PrivateDriverDataSize < sizeof(MW_ESCAPE_GPU_INFO_DATA))

@@ -10,6 +10,7 @@
 #define CTX(d)          ((d)->os->p.ctx)
 
 static void hang_free(struct csf_wddm *w, struct csf_vm *vm);
+static void probe_free(struct csf_wddm *w, struct csf_vm *vm);
 
 static u32 popcount64(u64 x)
 {
@@ -121,6 +122,7 @@ void csf_wddm_fini(struct csf_wddm *w)
         w->file_open = 0;
     }
     hang_free(w, NULL);
+    probe_free(w, NULL);
     csf_fini(w->d);
     for (i = 0; i < w->nmaps; i++)
         csf_free(w->d, w->maps[i].pa);
@@ -412,6 +414,100 @@ int csf_wddm_hang(struct csf_wddm *w)
     return 0;
 }
 
+/* ---------------------------------------------------------------- */
+/* The write probe                                                   */
+/* ---------------------------------------------------------------- */
+
+static void probe_free(struct csf_wddm *w, struct csf_vm *vm)
+{
+    if (!w->probe.size)
+        return;
+    if (vm && w->probe_va)
+        csf_vm_kunmap(w->d, vm, w->probe_va, w->probe.size);
+    w->os->mem_free(CTX(w->d), &w->probe);
+    memset(&w->probe, 0, sizeof(w->probe));
+    w->probe_va = 0;
+    w->probe_seqno = 0;
+}
+
+int csf_wddm_probe(struct csf_wddm *w, u64 va, u32 value, struct csf_wddm_probe *out)
+{
+    struct csf_vm *vm = csf_wddm_vm(w);
+    struct {
+        struct csf_group_submit_args a;
+        struct csf_queue_submit qs;
+    } m;
+    u64 *s;
+    u32 i, n = 0;
+    s32 r;
+
+    memset(out, 0, sizeof(*out));
+    if (!vm || !w->group || !(w->state & CSF_WDDM_UP) || (va & 3))
+        return -MK_ENODEV;
+    out->pte = csf_vm_lookup(w->d, vm, va);
+    i = map_find(w, va + 1);
+    if (i > 0 && va < w->maps[i - 1].va + w->maps[i - 1].pages * 4096)
+        out->rec_pa = w->maps[i - 1].pa[(va - w->maps[i - 1].va) >> 12] + (va & 4095);
+    /* Not mapped: the job would fault and end the group. */
+    if (!out->pte)
+        return -MK_EFAULT;
+    /* The previous probe's buffer, if its job ran. */
+    if (w->probe.size) {
+        struct csf_queue *q = wqueue(w);
+
+        if (!q || q->completed < w->probe_seqno)
+            return -MK_EBUSY;
+        probe_free(w, vm);
+    }
+    if (w->os->mem_alloc(CTX(w->d), 4096, 0, &w->probe))
+        return -MK_ENOMEM;
+    r = csf_vm_kmap(w->d, vm, &w->probe, CSF_BIND_MAP_NOEXEC | CSF_BIND_MAP_UNCACHED, &w->probe_va);
+    if (r) {
+        w->os->mem_free(CTX(w->d), &w->probe);
+        memset(&w->probe, 0, sizeof(w->probe));
+        w->probe_va = 0;
+        return r;
+    }
+    s = w->probe.kva;
+    s[n++] = g610_cs_move48(80, va);
+    s[n++] = g610_cs_move32(10, value);
+    s[n++] = g610_cs_store_multiple(10, 80, 1, 0);
+    s[n++] = g610_cs_wait(1);   /* before r10 and r80 change */
+    s[n++] = g610_cs_move48(80, w->probe_va + 0x800);
+    s[n++] = g610_cs_move32(10, ~value);
+    s[n++] = g610_cs_store_multiple(10, 80, 1, 0);
+    s[n++] = g610_cs_wait(1);
+    w->os->p.barrier(CTX(w->d));
+    memset(&m, 0, sizeof(m));
+    m.a.group_handle = w->group;
+    m.a.queue_submits.stride = sizeof(m.qs);
+    m.a.queue_submits.count = 1;
+    m.a.queue_submits.array = (u64)((u8 *)&m.qs - (u8 *)&m);
+    m.qs.stream_addr = w->probe_va;
+    m.qs.stream_size = n * 8;
+    m.qs.latest_flush = flush_id(w);
+    r = csf_group_submit(w->d, &w->f, (u8 *)&m, sizeof(m));
+    if (r) {
+        probe_free(w, vm);
+        return r;
+    }
+    w->probe_seqno = wqueue(w)->submitted;
+    w->probe_value = value;
+    /* A DMA buffer with no jobs after this completes after it. */
+    w->last_seqno = w->probe_seqno;
+    w->probes++;
+    return 0;
+}
+
+int csf_wddm_probe_done(struct csf_wddm *w, struct csf_wddm_probe *out)
+{
+    struct csf_queue *q = wqueue(w);
+
+    out->done = w->probe.size && q && q->completed >= w->probe_seqno;
+    out->control = w->probe.size ? ((volatile u32 *)w->probe.kva)[0x800 / 4] : 0;
+    return out->done;
+}
+
 /* The MCU again: it is stopped first, so that the kernel file's objects
  * (a group whose TERMINATE was never acknowledged among them) can go with
  * nothing running; then the firmware is booted from scratch and the VM
@@ -429,6 +525,7 @@ static int full_reset(struct csf_wddm *w)
         w->file_open = 0;
     }
     hang_free(w, NULL);
+    probe_free(w, NULL);
     w->group = w->vm_id = 0;
     r = csf_init(d, w->os, w->fw, w->fw_size);
     if (!r)
@@ -472,6 +569,7 @@ int csf_wddm_reset(struct csf_wddm *w)
             (void)csf_group_destroy(d, &w->f, w->group);
             w->group = 0;
             hang_free(w, csf_wddm_vm(w));
+            probe_free(w, csf_wddm_vm(w));
         }
     }
     if (!full) {

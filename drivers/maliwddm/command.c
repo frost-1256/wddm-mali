@@ -597,6 +597,92 @@ void MwPtPublish(MW_ADAPTER *A)
     MwLog(A, L"PtLastPath", A->LastPath);
 }
 
+/* MW_CSF_OP_PROBE (docs/G610-M4.md): does the GPU write the primary where
+ * the copies read it? The primary last flipped to, or else the newest
+ * resident one, pinned for the test; its middle pixel. PASSIVE_LEVEL. */
+NTSTATUS MwCsfProbePrimary(MW_ADAPTER *A, MW_CSF_PROBE_DATA *D)
+{
+    static volatile LONG serial;
+    MW_ALLOCATION *p = NULL, *shown = A->ShownAlloc;
+    MW_CSF_PROBE_OUT o;
+    KIRQL irql;
+    PMDL mdl = NULL;
+    volatile ULONG *cpu;
+    PUCHAR va;
+    ULONG pitch;
+    SIZE_T off;
+
+    RtlZeroMemory(D, sizeof(*D));
+    if (A->Csf == NULL)
+        return STATUS_NOT_SUPPORTED;
+    KeAcquireSpinLock(&A->LiveLock, &irql);
+    for (LIST_ENTRY *e = A->LiveAllocs.Flink; e != &A->LiveAllocs; e = e->Flink) {
+        MW_ALLOCATION *x = CONTAINING_RECORD(e, MW_ALLOCATION, Live);
+
+        if (!(x->Flags & MW_ALLOC_PRIMARY) || x->Mdl == NULL || !x->Mapped)
+            continue;
+        if (x == shown) {
+            p = x;
+            D->Found = 1;
+            break;
+        }
+        if (p == NULL || x->Serial > p->Serial) {
+            p = x;
+            D->Found = 2;
+        }
+    }
+    if (p != NULL) {
+        InterlockedIncrement(&p->Pins);
+        mdl = p->Mdl;
+    }
+    KeReleaseSpinLock(&A->LiveLock, irql);
+    if (p == NULL)
+        return STATUS_SUCCESS;
+    pitch = p->Pitch ? p->Pitch : p->Width * 4;
+    D->AllocW = p->Width;
+    D->AllocH = p->Height;
+    D->AllocPitch = pitch;
+    D->AllocFlags = p->Flags;
+    off = (SIZE_T)(p->Height / 2) * pitch + (SIZE_T)(p->Width / 2) * 4;
+    va = off + 4 > (SIZE_T)p->MdlPages * PAGE_SIZE ? NULL :
+         (PUCHAR)MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority | MdlMappingNoExecute);
+    if (va == NULL) {
+        Unpin(p);
+        D->ProbeResult = -14;      /* EFAULT */
+        return STATUS_SUCCESS;
+    }
+    cpu = (volatile ULONG *)(va + (SIZE_T)p->MdlPage * PAGE_SIZE + off);
+    D->GpuVa = p->GpuVa + off;
+    D->CpuPa = ((ULONG64)MmGetMdlPfnArray(mdl)[p->MdlPage + (off >> PAGE_SHIFT)] << PAGE_SHIFT) +
+               (off & (PAGE_SIZE - 1));
+    D->Value = 0x5A000000u | ((ULONG)InterlockedIncrement(&serial) & 0xFFFFFFu);
+    D->CpuBefore = *cpu;
+    MwCsfProbe(A->Csf, D->GpuVa, D->Value, &o);
+    KeMemoryBarrier();
+    D->CpuAfter = *cpu;
+    Unpin(p);
+    D->Pte = o.Pte;
+    D->RecPa = o.RecPa;
+    D->Control = o.Control;
+    D->Done = o.Done;
+    D->ProbeResult = o.Result;
+    MwLog(A, L"ProbeFound", D->Found);
+    MwLog(A, L"ProbeGpuVaLow", (ULONG)D->GpuVa);
+    MwLog(A, L"ProbePteLow", (ULONG)D->Pte);
+    MwLog(A, L"ProbePteHigh", (ULONG)(D->Pte >> 32));
+    MwLog(A, L"ProbeRecPaLow", (ULONG)D->RecPa);
+    MwLog(A, L"ProbeRecPaHigh", (ULONG)(D->RecPa >> 32));
+    MwLog(A, L"ProbeCpuPaLow", (ULONG)D->CpuPa);
+    MwLog(A, L"ProbeCpuPaHigh", (ULONG)(D->CpuPa >> 32));
+    MwLog(A, L"ProbeValue", D->Value);
+    MwLog(A, L"ProbeCpuBefore", D->CpuBefore);
+    MwLog(A, L"ProbeCpuAfter", D->CpuAfter);
+    MwLog(A, L"ProbeControl", D->Control);
+    MwLog(A, L"ProbeDone", D->Done);
+    MwLog(A, L"ProbeResult", (ULONG)D->ProbeResult);
+    return STATUS_SUCCESS;
+}
+
 void MwPtPublishHook(void *Owner)
 {
     MwPtPublish((MW_ADAPTER *)Owner);
