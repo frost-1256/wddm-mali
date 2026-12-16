@@ -45,13 +45,22 @@ void MwSetSetting(MW_ADAPTER *A, PCWSTR Name, ULONG Value)
 
 /* ---- trace ---- */
 
+/* KdPrint (Device Parameters, default 0): every trace value also as a
+ * DbgPrint. With a kernel debugger on a serial line each one is a
+ * synchronous packet exchange, at whatever IRQL the value is logged; a TDR
+ * or a slow-job report is dozens of them, and on the TaishanPi 4M with KD
+ * on (2026-12-16) the system crawled while they went out. Off, the
+ * registry trace is the same. */
+volatile LONG MwKdPrintOn;
+
 void MwLog(MW_ADAPTER *A, PCWSTR Name, ULONG Value)
 {
     HANDLE key, sub;
     UNICODE_STRING name, subName = RTL_CONSTANT_STRING(L"maliwddm");
     OBJECT_ATTRIBUTES oa;
 
-    DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_ERROR_LEVEL, "maliwddm: %ws = 0x%08x\n", Name, Value);
+    if (MwKdPrintOn)
+        DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_ERROR_LEVEL, "maliwddm: %ws = 0x%08x\n", Name, Value);
     if (A == NULL || A->Pdo == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
     if (!NT_SUCCESS(IoOpenDeviceRegistryKey(A->Pdo, PLUGPLAY_REGKEY_DEVICE, KEY_WRITE, &key)))
@@ -937,6 +946,7 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
     /* The LUID the "GPU Engine" counters name this adapter by (luid_0x...). */
     MwLog(a, L"AdapterLuidLow", StartInfo->AdapterLuid.LowPart);
     MwLog(a, L"AdapterLuidHigh", (ULONG)StartInfo->AdapterLuid.HighPart);
+    MwKdPrintOn = MwSetting(a, L"KdPrint", 0) != 0;
     MwCommandSettings(a);
     MwLog(a, L"TimeSlice", a->Slice);
     MwLog(a, L"PreemptAnswer", a->PreemptAnswer);

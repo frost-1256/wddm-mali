@@ -93,8 +93,9 @@ static void PlatLog(void *Ctx, const char *Name, u64 Val)
     WCHAR wname[64];
     ULONG i;
 
-    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "maliwddm csf: %s = 0x%llx\n", Name,
-               (unsigned long long)Val);
+    if (MwKdPrintOn)
+        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "maliwddm csf: %s = 0x%llx\n", Name,
+                   (unsigned long long)Val);
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || c->Hooks.Log == NULL)
         return;
     for (i = 0; Name[i] && i + 1 < ARRAYSIZE(wname); i++)
@@ -106,7 +107,8 @@ static void PlatLog(void *Ctx, const char *Name, u64 Val)
 static void PlatMsg(void *Ctx, const char *Text)
 {
     UNREFERENCED_PARAMETER(Ctx);
-    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "maliwddm csf: %s\n", Text);
+    if (MwKdPrintOn)
+        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "maliwddm csf: %s\n", Text);
 }
 
 static void Log(MW_CSF *c, PCWSTR Name, ULONG Value)

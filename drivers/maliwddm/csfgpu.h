@@ -17,6 +17,9 @@
 
 typedef struct _MW_CSF MW_CSF;
 
+/* adapter.c: the setting KdPrint, for the core's DbgPrints too. */
+extern volatile LONG MwKdPrintOn;
+
 typedef struct _MW_CSF_HOOKS {
     void *Owner;
     /* A value for the device's registry trace. */
