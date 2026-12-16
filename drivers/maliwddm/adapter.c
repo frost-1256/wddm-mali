@@ -53,6 +53,53 @@ void MwSetSetting(MW_ADAPTER *A, PCWSTR Name, ULONG Value)
  * registry trace is the same. */
 volatile LONG MwKdPrintOn;
 
+/* The values of the previous start that describe a run, not the device:
+ * the CSF core's counters and reports (Csf*), the present trace (Pt*), the
+ * write probe (Probe*), TDR snapshots (Tdr*, T_*) and the VOP peek (Vop*).
+ * Left in place they read as this run's (a CsfSlow* report of an earlier
+ * boot, 2026-12-16). Deleted at StartDevice, before the first value of this
+ * start; nothing reads them back. */
+static void TraceClearStale(MW_ADAPTER *A)
+{
+    static const PCWSTR prefixes[] = { L"Csf", L"Pt", L"Probe", L"Tdr", L"T_", L"Vop" };
+    UNICODE_STRING subName = RTL_CONSTANT_STRING(L"maliwddm");
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key, sub;
+    union {
+        KEY_VALUE_BASIC_INFORMATION Info;
+        UCHAR Buf[sizeof(KEY_VALUE_BASIC_INFORMATION) + 128 * sizeof(WCHAR)];
+    } u;
+    ULONG i = 0, len, deleted = 0;
+
+    if (A == NULL || A->Pdo == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
+    if (!NT_SUCCESS(IoOpenDeviceRegistryKey(A->Pdo, PLUGPLAY_REGKEY_DEVICE, KEY_READ, &key)))
+        return;
+    InitializeObjectAttributes(&oa, &subName, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&sub, KEY_READ | KEY_SET_VALUE, &oa))) {
+        while (deleted < 4096 &&
+               NT_SUCCESS(ZwEnumerateValueKey(sub, i, KeyValueBasicInformation, &u, sizeof(u) - sizeof(WCHAR), &len))) {
+            UNICODE_STRING name;
+            BOOLEAN stale = FALSE;
+
+            name.Buffer = u.Info.Name;
+            name.Length = name.MaximumLength = (USHORT)u.Info.NameLength;
+            for (ULONG k = 0; k < RTL_NUMBER_OF(prefixes) && !stale; k++) {
+                UNICODE_STRING pfx;
+                RtlInitUnicodeString(&pfx, prefixes[k]);
+                stale = RtlPrefixUnicodeString(&pfx, &name, FALSE);
+            }
+            /* A deleted value moves the next one to this index. */
+            if (stale && NT_SUCCESS(ZwDeleteValueKey(sub, &name)))
+                deleted++;
+            else
+                i++;
+        }
+        ZwClose(sub);
+    }
+    ZwClose(key);
+}
+
 void MwLog(MW_ADAPTER *A, PCWSTR Name, ULONG Value)
 {
     HANDLE key, sub;
@@ -947,6 +994,7 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
     MwLog(a, L"AdapterLuidLow", StartInfo->AdapterLuid.LowPart);
     MwLog(a, L"AdapterLuidHigh", (ULONG)StartInfo->AdapterLuid.HighPart);
     MwKdPrintOn = MwSetting(a, L"KdPrint", 0) != 0;
+    TraceClearStale(a);
     MwCommandSettings(a);
     MwLog(a, L"TimeSlice", a->Slice);
     MwLog(a, L"PreemptAnswer", a->PreemptAnswer);
