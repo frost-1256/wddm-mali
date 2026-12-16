@@ -15,6 +15,7 @@
 #include <ntstrsafe.h>
 #include "../common/maligpu.h"
 #include "maliwddm_abi.h"
+#include "csfgpu.h"
 #include "rotate.h"
 #include "hdmi_calc.h"
 #include "thermal_calc.h"
@@ -511,6 +512,10 @@ struct _MW_ADAPTER {
     MK_GPU Gpu;
     FAST_MUTEX MmuLock;
     BOOLEAN GpuUp;
+    /* The Mali-G610 (CSF, MK_SOC_CAP_CSF; docs/G610-M4.md): the malicsf core
+     * behind csfgpu.h runs the GPU, not Gpu above (whose VA allocator alone
+     * is used). NULL on a job-manager Mali, and while the GPU is off. */
+    MW_CSF *Csf;
 
     /* Submissions, shared with the ISR (DxgkCbSynchronizeExecution). */
     MW_SUBMISSION Queue[MW_QUEUE_DEPTH];
@@ -1001,6 +1006,8 @@ void MwScanMap(MW_ADAPTER *A, struct _MW_ALLOCATION *P, PPFN_NUMBER Pfn, ULONG P
 void MwScanUnmap(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 NTSTATUS MwScanSet(MW_ADAPTER *A, MW_ESCAPE_SCANOUT_DATA *D);
 void MwCommandInit(MW_ADAPTER *A);
+/* The CSF backend's hooks into the command path (command.c). */
+void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H);
 void MwCopyForget(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc, BOOLEAN Freed);
 void MwAllocLive(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
 void MwAllocDead(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);

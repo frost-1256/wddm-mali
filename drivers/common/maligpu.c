@@ -136,6 +136,10 @@ NTSTATUS MkGpuInit(MK_GPU *Gpu)
     /* No SoC row: nothing is known about where anything is. */
     if (Gpu->Soc == NULL)
         return STATUS_NOT_SUPPORTED;
+    /* A CSF Mali (the RK3588's G610) has no job slots: maliwddm drives it
+     * through csfgpu.c, and nothing here may touch it. */
+    if (MkSocHas(Gpu->Soc, MK_SOC_CAP_CSF))
+        return STATUS_NOT_SUPPORTED;
     MK_LOG(Gpu, L"Soc", Gpu->Soc->Id);
     MK_LOG(Gpu, L"Step", STEP_PMU);
     if (!PmuSaysGpuIsOn(Gpu->Soc))

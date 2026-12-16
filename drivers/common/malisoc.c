@@ -21,6 +21,14 @@ static const MK_SOC_OPP Rk3566Opp[] = {
     { 600, 900000 }, { 700, 950000 }, { 800, 1000000 },
 };
 
+/* rk3588-opp.dtsi gpu_opp_table, the lowest of opp-microvolt. Not used for
+ * scaling (M5): the firmware sets the clock through SCMI and the driver
+ * never changes it; only the top is used, as the reported maximum. */
+static const MK_SOC_OPP Rk3588Opp[] = {
+    { 300, 675000 }, { 400, 675000 }, { 500, 675000 }, { 600, 675000 },
+    { 700, 700000 }, { 800, 750000 }, { 900, 800000 }, { 1000, 850000 },
+};
+
 const MK_SOC MkSocTable[] = {
     {
         MK_SOC_RK3576, L"RKCP7402", L"RK3576",
@@ -51,6 +59,23 @@ const MK_SOC MkSocTable[] = {
         MK_SOC_CAP_RK3568_DISPLAY,
         0xFE660000ULL,                  /* UART2, the debug console */
         Rk3566Opp, (ULONG)ARRAYSIZE(Rk3566Opp),
+    },
+    {
+        MK_SOC_RK3588, L"RKCP7410", L"RK3588",
+        L"Rockchip RK3588 Mali-G610", L"UEFI (edk2-rk3588)",
+        /* rk3588-base.dtsi gpu@fb000000 (2 MiB with the doorbells and the
+         * LATEST_FLUSH_ID page), GIC_SPI 92 job, 93 mmu, 94 gpu */
+        0xFB000000ULL, 0x200000, { 124, 125, 126 },
+        /* PMU 0xFD8D8000 (pm-domains.c rk3588_pmu, RK3588_PD_GPU): bus idle
+         * status 0x120 bit 0 and idle ack 0x118 bit 0 clear when the bus is
+         * up. malicsf also wants REPAIR_STATUS 0x290 bit 1 set, which this
+         * row cannot say; the idle bits are what an access needs. */
+        0xFD8D8000ULL, 0x120, 1u << 0, { 0x118, 0 }, { 1u << 0, 0 },
+        /* GPU_ID 0xa867xxxx: arch 10.8, the G610 */
+        0xFFFF, 0xa867,
+        MK_SOC_CAP_CSF,
+        0xFEB50000ULL,                  /* UART2, the debug console */
+        Rk3588Opp, (ULONG)ARRAYSIZE(Rk3588Opp),
     },
 };
 
@@ -127,7 +152,10 @@ const MK_SOC *MkSocById(ULONG Id)
 
 BOOLEAN MkSocGpuRegsOk(const MK_SOC *Soc, ULONG64 Pa, ULONG64 Length)
 {
-    /* The job slots and AS0 end below 0x4000 on every G52. */
+    /* The job slots and AS0 end below 0x4000 on every G52; a CSF GPU needs
+     * the whole block (doorbells, the LATEST_FLUSH_ID page). */
+    if (MkSocHas(Soc, MK_SOC_CAP_CSF))
+        return Pa == Soc->GpuPa && Length == Soc->GpuSize;
     return Soc != NULL && Pa == Soc->GpuPa && Length >= 0x4000 && Length <= Soc->GpuSize;
 }
 

@@ -402,6 +402,7 @@ static const wchar_t ids3566[] = L"ACPI\\VEN_RKCP&DEV_6402\0ACPI\\RKCP6402\0*RKC
 static const wchar_t ids3576[] = L"ACPI\\RKCP7402\0*RKCP7402\0";
 static const wchar_t idsOther[] = L"ACPI\\RKCP7403\0*RKCP7403\0";
 static const wchar_t idsLong[] = L"ACPI\\RKCP64020\0ACPI\\XRKCP6402\0";
+static const wchar_t ids3588[] = L"ACPI\\RKCP7410\0*RKCP7410\0";
 
 /* The table, and refusing what it does not know before touching anything. */
 static void socs(void)
@@ -437,6 +438,30 @@ static void socs(void)
           !MkSocHas(b, MK_SOC_CAP_RK3576_DISPLAY) && !MkSocHas(b, MK_SOC_CAP_RK3576_GPUCLK) &&
           !MkSocHas(b, MK_SOC_CAP_VDPU383) && MkSocHas(b, MK_SOC_CAP_RK3568_DISPLAY) &&
           !MkSocHas(a, MK_SOC_CAP_RK3568_DISPLAY) && !MkSocHas(NULL, 0), "capabilities");
+
+    /* The RK3588 (G610, CSF): maliwddm's csfgpu.c only, never the G52 path. */
+    {
+        const MK_SOC *c = MkSocById(MK_SOC_RK3588);
+
+        CHECK(c && c != a && c != b, "RK3588 row");
+        CHECK(MkSocByHardwareIds(ids3588, sizeof(ids3588)) == c, "RKCP7410 is the RK3588");
+        CHECK(c->GpuPa == 0xFB000000ull && c->GpuSize == 0x200000 && c->Gsiv[0] == 92 + 32 &&
+              c->Gsiv[1] == 93 + 32 && c->Gsiv[2] == 94 + 32, "RK3588 GPU block and GSIVs");
+        CHECK(MkSocGpuRegsOk(c, 0xFB000000ull, 0x200000) && !MkSocGpuRegsOk(c, 0xFB000000ull, 0x4000),
+              "a CSF GPU needs its whole block");
+        CHECK(MkSocGpuIdOk(c, 0xa8670005) && !MkSocGpuIdOk(c, 0x74021000), "G610 GPU_ID");
+        CHECK(MkSocHas(c, MK_SOC_CAP_CSF) && !MkSocHas(a, MK_SOC_CAP_CSF) && !MkSocHas(b, MK_SOC_CAP_CSF) &&
+              !MkSocHas(c, MK_SOC_CAP_RK3576_DISPLAY) && !MkSocHas(c, MK_SOC_CAP_RK3576_GPUCLK) &&
+              !MkSocHas(c, MK_SOC_CAP_VDPU383) && !MkSocHas(c, MK_SOC_CAP_RK3568_DISPLAY), "RK3588 caps");
+        CHECK(MkSocMaxHz(c) == 1000000000u, "RK3588 OPP maximum");
+        memset(&dev, 0, sizeof(dev));
+        sim_reset_soc(MK_SOC_RK3576);
+        mock_log_reset();
+        dev.Gpu.Regs = sim_regs;
+        dev.Gpu.Soc = c;
+        CHECK(MkGpuInit(&dev.Gpu) == STATUS_NOT_SUPPORTED && sim.resets == 0 && sim.writes == 0 &&
+              !dev.Gpu.Ready, "the G52 bring-up refuses a CSF GPU without touching it");
+    }
 
     /* No SoC: refused, nothing mapped, no GPU register touched. */
     memset(&dev, 0, sizeof(dev));

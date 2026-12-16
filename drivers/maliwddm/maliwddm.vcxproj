@@ -31,8 +31,8 @@
     <ConfigurationType>Driver</ConfigurationType>
     <DriverType>WDM</DriverType>
     <DriverTargetPlatform>Universal</DriverTargetPlatform>
-    <!-- 16299 is the floor for DIRID 13; 24H2 (10_GE) cannot run on RK3576. -->
-    <Inf2CatWindowsVersionList>10_RS3_ARM64,10_RS4_ARM64,10_RS5_ARM64,10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64,10_NI_ARM64</Inf2CatWindowsVersionList>
+    <!-- 16299 is the floor for DIRID 13. 10_GE (24H2 and later) is for the RK3588 (Windows 11 26H2 on the TaishanPi 4M); 24H2 cannot run on RK3576. -->
+    <Inf2CatWindowsVersionList>10_RS3_ARM64,10_RS4_ARM64,10_RS5_ARM64,10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64,10_NI_ARM64,10_GE_ARM64</Inf2CatWindowsVersionList>
   </PropertyGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
@@ -87,6 +87,14 @@
     <ClCompile Include="vdecproxy.c" />
     <ClCompile Include="..\common\maligpu.c" />
     <ClCompile Include="..\common\malisoc.c" />
+    <!-- The Mali-G610 (CSF, docs/G610-M4.md): csfgpu.c over malicsf's core. -->
+    <ClCompile Include="csfgpu.c" />
+    <ClCompile Include="..\malicsf\csf_core.c" />
+    <ClCompile Include="..\malicsf\csf_sched.c" />
+    <ClCompile Include="..\malicsf\csf_uapi.c" />
+    <ClCompile Include="..\malicsf\csf_wddm.c" />
+    <ClCompile Include="..\g610probe\g610_core.c" />
+    <ClCompile Include="..\g610probe\g610_m2.c" />
   </ItemGroup>
 
   <!-- DC CVAC / DC CIVAC, which have no compiler intrinsic (armasm64) -->

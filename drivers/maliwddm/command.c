@@ -57,6 +57,10 @@ void MwCommandSettings(MW_ADAPTER *A)
         return;
     v = MwSetting(A, L"TimeSlice", 0);
     A->Slice = v > MW_SLICE_MAX_MS ? MW_SLICE_MAX_MS : v;
+    /* A CSF Mali has no soft-stop of ours yet (suspending a CSG is M5):
+     * a DMA buffer always runs to its end. */
+    if (MwSocHas(A, MK_SOC_CAP_CSF))
+        A->Slice = 0;
     /* PollMs: how often the timer looks at the job status while work is in
      * flight. It finds chains whose interrupt never came, times them out
      * and takes a preemption's soft-stop. With interrupts working it only
@@ -143,6 +147,10 @@ NTSTATUS APIENTRY MwCreateDevice(IN_CONST_HANDLE hAdapter, DXGKARG_CREATEDEVICE 
 
 NTSTATUS APIENTRY MwDestroyDevice(IN_CONST_HANDLE hDevice)
 {
+    MW_DEVICE *dev = (MW_DEVICE *)hDevice;
+
+    /* its tiler heaps go (CSF: they were made through its escapes) */
+    MwCsfOwnerGone(dev->Adapter->Csf, dev);
     /* its video decoder session ends: buffers and imports (vdecproxy.c) */
     MwVdecKmdDeviceGone((MW_DEVICE *)hDevice);
     ExFreePoolWithTag(hDevice, MW_TAG);
@@ -212,15 +220,35 @@ NTSTATUS APIENTRY MwRender(IN_CONST_HANDLE hContext, DXGKARG_RENDER *Arg)
         return STATUS_INVALID_PARAMETER;
 
     /* pCommand is the UMD's buffer, mapped in the caller's process. */
-    __try {
-        for (ULONG i = 0; i < count; i++) {
-            MW_COMMAND c = ((const MW_COMMAND *)Arg->pCommand)[i];
-            if (c.Type != MW_CMD_JOB || c.Slot > 1 || c.Jc == 0)
-                return STATUS_INVALID_PARAMETER;
-            priv->Commands[i] = c;
+    if (MwSocHas(ctx->Device->Adapter, MK_SOC_CAP_CSF)) {
+        /* MW_CSF_COMMANDs, two MW_COMMAND slots each, kept as they are:
+         * Count counts the slots. */
+        MW_CSF_COMMAND *out = (MW_CSF_COMMAND *)priv->Commands;
+        if (count % 2 != 0)
+            return STATUS_INVALID_PARAMETER;
+        __try {
+            for (ULONG i = 0; i < count / 2; i++) {
+                MW_CSF_COMMAND c = ((const MW_CSF_COMMAND *)Arg->pCommand)[i];
+                if (c.Type != MW_CMD_CSF || c.Queue != 0 || c.StreamAddr == 0 || (c.StreamAddr & 63) != 0 ||
+                    c.StreamSize == 0 || (c.StreamSize & 7) != 0)
+                    return STATUS_INVALID_PARAMETER;
+                c.Reserved = 0;
+                out[i] = c;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return STATUS_INVALID_USER_BUFFER;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return STATUS_INVALID_USER_BUFFER;
+    } else {
+        __try {
+            for (ULONG i = 0; i < count; i++) {
+                MW_COMMAND c = ((const MW_COMMAND *)Arg->pCommand)[i];
+                if (c.Type != MW_CMD_JOB || c.Slot > 1 || c.Jc == 0)
+                    return STATUS_INVALID_PARAMETER;
+                priv->Commands[i] = c;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return STATUS_INVALID_USER_BUFFER;
+        }
     }
     priv->Count = count;
     priv->Reserved = MW_DMA_MAGIC;
@@ -1376,6 +1404,104 @@ void MwCommandStop(MW_ADAPTER *A)
     }
 }
 
+/* ---- the CSF backend (docs/G610-M4.md) ----
+ * The queue above is the job manager's. On a CSF Mali the DMA buffers go to
+ * csfgpu.c's worker instead; the fences, the preemption answer and the
+ * submission log stay here, at the device's interrupt level as before. */
+
+static BOOLEAN SyncCsfSubmitted(PVOID Context)
+{
+    MW_SYNC *s = (MW_SYNC *)Context;
+    MW_ADAPTER *a = s->A;
+    MW_SUB_REC *r = &a->SubLog[a->SubLogNext++ % MW_SUB_LOG];
+
+    a->Submissions++;
+    a->LastSubmitTick = MwTick();
+    a->LastSubmittedFence = s->New->FenceId;
+    r->Fence = s->New->FenceId;
+    r->Info = s->New->Info;
+    r->SubmitTick = a->LastSubmitTick;
+    r->DoneTick = 0;
+    return TRUE;
+}
+
+static NTSTATUS CsfSubmit(MW_ADAPTER *A, const MW_SUBMISSION *Sub)
+{
+    MW_SYNC sync;
+    NTSTATUS st = MwCsfSubmit(A->Csf, Sub->FenceId, Sub->Commands, Sub->Count / 2);
+
+    if (NT_SUCCESS(st)) {
+        sync.A = A;
+        sync.New = Sub;
+        sync.Status = STATUS_SUCCESS;
+        (void)Synchronize(A, SyncCsfSubmitted, &sync);
+    }
+    A->Submits++;
+    return st;
+}
+
+static BOOLEAN SyncCsfCompleted(PVOID Context)
+{
+    MW_SYNC *s = (MW_SYNC *)Context;
+    MW_ADAPTER *a = s->A;
+
+    if (FenceBefore(a->LastCompletedFence, s->New->FenceId) || a->Node0Notifies == 0) {
+        a->JobsDone++;
+        NotifyCompleted(a, s->New->FenceId);
+    }
+    if (a->NeedDpc) {
+        a->NeedDpc = FALSE;
+        a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+    }
+    return TRUE;
+}
+
+/* The worker, at PASSIVE_LEVEL: every submission up to Fence is done. */
+static void CsfCompleted(void *Owner, ULONG Fence)
+{
+    MW_ADAPTER *a = (MW_ADAPTER *)Owner;
+    MW_SUBMISSION one;
+    MW_SYNC sync;
+
+    one.FenceId = Fence;
+    sync.A = a;
+    sync.New = &one;
+    sync.Status = STATUS_SUCCESS;
+    (void)Synchronize(a, SyncCsfCompleted, &sync);
+}
+
+static BOOLEAN SyncCsfIdle(PVOID Context)
+{
+    MW_ADAPTER *a = (MW_ADAPTER *)Context;
+
+    /* Nothing of ours on the GPU: the request waiting is answered with
+     * nothing handed back (the G52's TimeSlice 0 answer). */
+    if (a->PreemptPending && a->Csf != NULL && MwCsfBusy(a->Csf) == 0)
+        FinishPreempt(a);
+    if (a->NeedDpc) {
+        a->NeedDpc = FALSE;
+        a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+    }
+    return TRUE;
+}
+
+static void CsfIdle(void *Owner)
+{
+    MW_ADAPTER *a = (MW_ADAPTER *)Owner;
+
+    if (a->PreemptPending)
+        (void)Synchronize(a, SyncCsfIdle, a);
+}
+
+void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H)
+{
+    RtlZeroMemory(H, sizeof(*H));
+    H->Owner = A;
+    H->Log = MwLogHook;
+    H->Completed = CsfCompleted;
+    H->Idle = CsfIdle;
+}
+
 NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMITCOMMAND *Arg)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
@@ -1418,6 +1544,11 @@ NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMIT
         sub.Info |= MW_SUB_NOPRIV;
     else if (!Arg->Flags.Paging && priv->Present.Kind != MW_PRESENT_NONE)
         sub.Info |= MW_SUB_PRESENT | ((ULONG)priv->Present.Kind & 0xFF) << 16;
+    /* A CSF Mali: the worker puts the jobs on the group's queue
+     * (csfgpu.c); its fence comes back through CsfCompleted. With the
+     * GPU off, the G52 queue below completes everything at once. */
+    if (a->Csf != NULL)
+        return CsfSubmit(a, &sub);
 
     sync.A = a;
     sync.New = &sub;
@@ -1459,6 +1590,29 @@ static BOOLEAN SyncPreempt(PVOID Context)
     return TRUE;
 }
 
+static BOOLEAN SyncCsfPreempt(PVOID Context)
+{
+    MW_PREEMPT *p = (MW_PREEMPT *)Context;
+    MW_ADAPTER *a = p->A;
+
+    a->PreemptRequests++;
+    if (a->PreemptPending)
+        a->PreemptOverlap++;
+    else
+        a->PreemptTick = MwTick();
+    a->PreemptPending = TRUE;
+    a->PreemptFence = p->Fence;
+    if (MwCsfBusy(a->Csf) == 0) {
+        a->PreemptIdle++;
+        FinishPreempt(a);
+    }
+    if (a->NeedDpc) {
+        a->NeedDpc = FALSE;
+        a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+    }
+    return TRUE;
+}
+
 NTSTATUS APIENTRY MwPreemptCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_PREEMPTCOMMAND *Arg)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
@@ -1489,6 +1643,11 @@ NTSTATUS APIENTRY MwPreemptCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_PREEM
         return STATUS_SUCCESS;
     p.A = a;
     p.Fence = Arg->PreemptionFenceId;
+    if (a->Csf != NULL) {
+        /* Answered when the worker finds nothing left (CsfIdle), or now. */
+        (void)Synchronize(a, SyncCsfPreempt, &p);
+        return STATUS_SUCCESS;
+    }
     (void)Synchronize(a, SyncPreempt, &p);
     /* The poll timer takes the stop once the slice is up. */
     if (!a->Stopping && a->PreemptPending && InterlockedExchange(&a->PollArmed, 1) == 0)
@@ -1528,7 +1687,7 @@ static void TdrSnap(MW_ADAPTER *a)
     t->Running = a->Running;
     t->Slot = a->RunningSlot;
     t->RunMs = a->Running ? (ULONG)((it - a->JobStart) / 10000) : 0;
-    if (a->Gpu.Regs != NULL && a->GpuUp) {
+    if (a->Gpu.Regs != NULL && a->GpuUp && a->Csf == NULL) {
         t->JsStatus = MkJobSlotStatus(&a->Gpu, a->RunningSlot);
         t->JsHeadLo = (ULONG)MkJobHead(&a->Gpu, a->RunningSlot);
         t->JsTailLo = (ULONG)MkJobTail(&a->Gpu, a->RunningSlot);
@@ -1627,10 +1786,37 @@ static BOOLEAN SyncReset(PVOID Context)
     return TRUE;
 }
 
+/* A CSF Mali's TDR (docs/G610-M4.md): the snapshot and the queue's state
+ * at interrupt level, then, at PASSIVE_LEVEL, the group is ended and made
+ * again, or the MCU rebooted (csf_wddm.c). Everything dxgkrnl submitted
+ * after LastCompletedFence is gone. */
+static BOOLEAN SyncCsfReset(PVOID Context)
+{
+    MW_ADAPTER *a = (MW_ADAPTER *)Context;
+
+    TdrSnap(a);
+    a->NeedDpc = FALSE;
+    a->PreemptPending = FALSE;
+    a->ResetGen++;
+    return TRUE;
+}
+
+static void CsfReset(MW_ADAPTER *A)
+{
+    (void)Synchronize(A, SyncCsfReset, A);
+    A->Gpu.Resets++;
+    (void)MwCsfReset(A->Csf);
+}
+
 NTSTATUS APIENTRY MwResetFromTimeout(IN_CONST_HANDLE hAdapter)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
     a->TdrNode = 0xFFFFFFFFu;
+    if (a->Csf != NULL) {
+        CsfReset(a);
+        MwTdrLogQueue(a);
+        return STATUS_SUCCESS;
+    }
     (void)Synchronize(a, SyncReset, a);
     MwTdrLogQueue(a);
     return STATUS_SUCCESS;
@@ -1646,6 +1832,10 @@ NTSTATUS APIENTRY MwCollectDbgInfo(IN_CONST_HANDLE hAdapter, const DXGKARG_COLLE
 {
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
 
+    if (a->Csf != NULL && Arg->pBuffer != NULL && Arg->BufferSize > 0) {
+        MwCsfDescribe(a->Csf, (PCHAR)Arg->pBuffer, Arg->BufferSize);
+        return STATUS_SUCCESS;
+    }
     if (Arg->pBuffer != NULL && Arg->BufferSize > 0)
         (void)RtlStringCbPrintfA((NTSTRSAFE_PSTR)Arg->pBuffer, Arg->BufferSize,
                                  "maliwddm: submitted %u completed %u running %u queued %u "
@@ -1661,7 +1851,8 @@ NTSTATUS APIENTRY MwCollectDbgInfo(IN_CONST_HANDLE hAdapter, const DXGKARG_COLLE
 NTSTATUS APIENTRY MwGetNodeMetadata(IN_CONST_HANDLE hAdapter, UINT NodeOrdinal,
                                     DXGKARG_GETNODEMETADATA *Arg)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
+    BOOLEAN csf = MwSocHas((MW_ADAPTER *)hAdapter, MK_SOC_CAP_CSF);
+
     RtlZeroMemory(Arg, sizeof(*Arg));
     /* WddmProbe: the ordinal carries the physical adapter in its top 16
      * bits, and node 1 is the copy (paging) node (wddm2x.c). */
@@ -1672,12 +1863,14 @@ NTSTATUS APIENTRY MwGetNodeMetadata(IN_CONST_HANDLE hAdapter, UINT NodeOrdinal,
         Arg->GpuMmuSupported = MwGpuMmu();     /* the same bit as DRIVERCAPS and PHYSICALADAPTERCAPS */
         if (MwPlan.Engine[node] == MW2_ENGINE_COPY) {
             Arg->EngineType = DXGK_ENGINE_TYPE_COPY;
-            (void)RtlStringCbCopyW(Arg->FriendlyName, sizeof(Arg->FriendlyName), L"Mali-G52 paging");
+            (void)RtlStringCbCopyW(Arg->FriendlyName, sizeof(Arg->FriendlyName),
+                                   csf ? L"Mali-G610 paging" : L"Mali-G52 paging");
             return STATUS_SUCCESS;
         }
     }
     Arg->EngineType = DXGK_ENGINE_TYPE_3D;
-    (void)RtlStringCbCopyW(Arg->FriendlyName, sizeof(Arg->FriendlyName), L"Mali-G52 job manager");
+    (void)RtlStringCbCopyW(Arg->FriendlyName, sizeof(Arg->FriendlyName),
+                           csf ? L"Mali-G610 command stream" : L"Mali-G52 job manager");
     return STATUS_SUCCESS;
 }
 
@@ -1696,7 +1889,10 @@ NTSTATUS APIENTRY MwResetEngine(IN_CONST_HANDLE hAdapter, DXGKARG_RESETENGINE *A
         return STATUS_SUCCESS;
     }
     a->TdrNode = Arg->NodeOrdinal;
-    (void)Synchronize(a, SyncReset, a);
+    if (a->Csf != NULL)
+        CsfReset(a);
+    else
+        (void)Synchronize(a, SyncReset, a);
     Arg->LastAbortedFenceId = a->LastCompletedFence;
     MwTdrLogQueue(a);
     return STATUS_SUCCESS;

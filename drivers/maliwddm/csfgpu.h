@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * maliwddm on the Mali-G610 (CSF, the RK3588's; milestone M4,
+ * docs/G610-M4.md): the WDK side of the CSF backend. csfgpu.c includes the
+ * malicsf core (whose register names clash with ../common/maligpu.h), so
+ * the rest of maliwddm sees only this header: plain WDK types and an
+ * opaque MW_CSF.
+ *
+ * IRQLs: MwCsfIsr at the device's DIRQL; MwCsfDpc and MwCsfSubmit at
+ * DISPATCH_LEVEL (DxgkDdiSubmitCommand's); everything else at PASSIVE_LEVEL
+ * (MwCsfMap/Unmap also under a fast mutex, APC_LEVEL). A worker thread runs
+ * the core: submissions, interrupts, completions; it calls the hooks at
+ * PASSIVE_LEVEL.
+ */
+#pragma once
+#include <ntddk.h>
+
+typedef struct _MW_CSF MW_CSF;
+
+typedef struct _MW_CSF_HOOKS {
+    void *Owner;
+    /* A value for the device's registry trace. */
+    void (*Log)(void *Owner, PCWSTR Name, ULONG Value);
+    /* Every submission up to Fence is done (in order). */
+    void (*Completed)(void *Owner, ULONG Fence);
+    /* Nothing is left on the GPU: a preemption request may be answered. */
+    void (*Idle)(void *Owner);
+} MW_CSF_HOOKS;
+
+/* The object, touching no hardware. Regs is the GPU's register block,
+ * mapped by the caller (2 MiB: doorbells and the LATEST_FLUSH_ID page
+ * included). The caller publishes it for its ISR before MwCsfBoot: the MCU
+ * raises interrupts while it boots, and a level interrupt nobody claims
+ * would never stop. */
+NTSTATUS MwCsfCreate(volatile ULONG *Regs, SIZE_T RegsLength, const MW_CSF_HOOKS *Hooks, MW_CSF **Out);
+/* The firmware file, the bring-up (MCU boot, the group) and the worker. On
+ * failure the GPU's interrupts are masked and nothing runs; MwCsfStop still
+ * frees the object. */
+NTSTATUS MwCsfBoot(MW_CSF *C);
+/* Mask and clear the GPU's interrupts: before the ISR stops claiming them. */
+void MwCsfQuiesce(MW_CSF *C);
+void MwCsfStop(MW_CSF *C);
+
+ULONG MwCsfGpuId(const MW_CSF *C);
+ULONG64 MwCsfShaderPresent(const MW_CSF *C);
+
+/* All three interrupt lines: TRUE if any was the GPU's. */
+BOOLEAN MwCsfIsr(MW_CSF *C);
+void MwCsfDpc(MW_CSF *C);
+
+/* One DMA buffer: Cmds are MW_CSF_COMMANDs (maliwddm_abi.h), Count of them,
+ * 0 for a buffer with no GPU work. Queued for the worker, in order. */
+NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Cmds, ULONG Count);
+ULONG MwCsfBusy(MW_CSF *C);
+
+/* An allocation's pages at its VA, and away again. */
+NTSTATUS MwCsfMap(MW_CSF *C, ULONG64 Va, const PFN_NUMBER *Pfn, ULONG Pages);
+void MwCsfUnmap(MW_CSF *C, ULONG64 Va);
+
+/* A TDR: what is queued and running is dropped, the GPU brought back
+ * (group, or MCU). Returns the reset generation. */
+ULONG MwCsfReset(MW_CSF *C);
+
+/* MW_ESCAPE_CSF (maliwddm_abi.h): Data is the escape's private data, Size
+ * its length; Owner the WDDM device it came from. */
+NTSTATUS MwCsfEscape(MW_CSF *C, const void *Owner, void *Data, ULONG Size);
+void MwCsfOwnerGone(MW_CSF *C, const void *Owner);
+
+/* The counters, into the registry trace (PASSIVE_LEVEL). */
+void MwCsfPublish(MW_CSF *C);
+/* For DxgkDdiCollectDbgInfo. */
+void MwCsfDescribe(MW_CSF *C, PCHAR Buf, SIZE_T Size);

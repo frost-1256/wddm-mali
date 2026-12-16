@@ -57,6 +57,34 @@ typedef struct _MW_COMMAND {
 /* At most this many commands per render; also the DMA buffer private data. */
 #define MW_MAX_COMMANDS         32
 
+/*
+ * The Mali-G610 (CSF, the RK3588's; docs/G610-M4.md): a render's command
+ * buffer is a sequence of MW_CSF_COMMAND instead, each the size of two
+ * MW_COMMANDs, so at most MW_MAX_COMMANDS / 2 per render. One command is one
+ * of Panthor's queue submissions: the UMD's command stream, which the KMD
+ * CALLs from its own ring. LatestFlush is the UMD's LATEST_FLUSH_ID; the KMD
+ * reads the register itself at submission and uses that.
+ */
+#define MW_CMD_CSF              2
+
+typedef struct _MW_CSF_COMMAND {
+    mw_u32 Type;                        /* MW_CMD_CSF */
+    mw_u32 Queue;                       /* 0: the one queue of the KMD's group */
+    mw_u64 StreamAddr;                  /* GPU address, 64-byte aligned */
+    mw_u32 StreamSize;                  /* bytes, a multiple of 8, not 0 */
+    mw_u32 LatestFlush;
+    mw_u64 Reserved;
+} MW_CSF_COMMAND;
+
+#define MW_MAX_CSF_COMMANDS     (MW_MAX_COMMANDS / 2)
+typedef char mw_csf_command_size[(sizeof(MW_CSF_COMMAND) == 2 * sizeof(MW_COMMAND)) ? 1 : -1];
+
+/* GPU_ID >> 16 (GET_PARAM 0, GPU_PROD_ID, in MW_ESCAPE_GPU_INFO): bits 15:12
+ * are the architecture's major number. 10 and above is CSF, and the UMD
+ * then speaks the Panthor uAPI to the KMD (win32-compat/malikm_panthor.c). */
+#define MW_GPU_ARCH_MAJOR(prod) (((prod) >> 12) & 0xFu)
+#define MW_GPU_ARCH_CSF         10u
+
 /* Escapes (D3DKMTEscape, private driver data starts with the code). */
 #define MW_ESCAPE_ALLOC_INFO    1
 #define MW_ESCAPE_GPU_INFO      2
@@ -65,6 +93,36 @@ typedef struct _MW_COMMAND {
 #define MW_ESCAPE_WDDM          8
 #define MW_ESCAPE_VDEC_EXPORT   9
 #define MW_ESCAPE_VDEC_CALL     10      /* the decoder's calls through maliwddm: video/vdec_kmd.h */
+#define MW_ESCAPE_CSF           11      /* the Mali-G610 (CSF) backend, below */
+
+/*
+ * MW_ESCAPE_CSF: what the Panthor uAPI needs of the KMD besides allocations
+ * and renders (docs/G610-M4.md). Refused by a KMD on a job-manager GPU.
+ *
+ * MW_CSF_OP_INFO: the reset generation and state, for GROUP_GET_STATE (a
+ * group the UMD made before a TDR is lost) and VM_GET_STATE.
+ * MW_CSF_OP_DRM: one Panthor ioctl, carried as IOCTL_MALIKM_DRM carries it
+ * (the Linux struct, its arrays appended, pointers as offsets from the
+ * struct; include/malikm_ioctl.h), Size bytes of it after this header.
+ * DEV_QUERY, TILER_HEAP_CREATE and TILER_HEAP_DESTROY only; a heap belongs
+ * to the device that made it and goes with it.
+ */
+#define MW_CSF_OP_INFO          0
+#define MW_CSF_OP_DRM           1
+
+#define MW_CSF_STATE_UP         0x1u    /* the MCU runs and the KMD's group exists */
+#define MW_CSF_STATE_HUNG       0x2u    /* the group was ended (fault or timeout); a TDR will reset it */
+
+typedef struct _MW_ESCAPE_CSF_DATA {
+    mw_u32 Code;                        /* MW_ESCAPE_CSF */
+    mw_u32 Op;                          /* MW_CSF_OP_* */
+    mw_u32 Nr;                          /* OP_DRM: MALIKM_NR_PANTHOR_* */
+    mw_s32 Result;                      /* out: 0 or a negative Linux errno */
+    mw_u32 Size;                        /* OP_DRM: bytes that follow */
+    mw_u32 ResetGen;                    /* out: TDRs so far */
+    mw_u32 State;                       /* out: MW_CSF_STATE_* */
+    mw_u32 GpuId;                       /* out */
+} MW_ESCAPE_CSF_DATA;
 
 /* The WDDM version the KMD reported at this start (DXGK_DRIVERCAPS), and
  * what that asks of the UMD. A KMD that does not know the code refuses it:

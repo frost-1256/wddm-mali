@@ -141,7 +141,7 @@ static NTSTATUS APIENTRY MwAddDevice(IN_CONST_PDEVICE_OBJECT Pdo, OUT_PPVOID Con
     MwLog(a, L"Soc", a->Gpu.Soc != NULL ? a->Gpu.Soc->Id : 0);
     if (a->Gpu.Soc == NULL) {
         MkSocLogRefusal(a->Pdo, STATUS_NOT_SUPPORTED,
-                        L"maliwddm: GPU0's hardware ID is not RKCP7402 (RK3576) or RKCP6402 (RK3566); refused");
+                        L"maliwddm: GPU0's hardware ID is not RKCP7402 (RK3576), RKCP6402 (RK3566) or RKCP7410 (RK3588); refused");
         ExFreePoolWithTag(a, MW_TAG);
         return STATUS_NOT_SUPPORTED;
     }
@@ -774,6 +774,7 @@ static NTSTATUS GpuClk(MW_ADAPTER *A, MW_ESCAPE_GPUCLK_DATA *D, ULONG Size)
 static void PublishIdentity(MW_ADAPTER *A)
 {
     static const WCHAR chip[] = L"Arm Mali-G52 (Bifrost)";
+    static const WCHAR chipCsf[] = L"Arm Mali-G610 (Valhall CSF)";
     static const WCHAR dac[] = L"Rockchip VOP2, HDMI";
     static const WCHAR dsi[] = L"Rockchip VOP2, MIPI DSI";   /* an internal panel, backlight.c */
     static const WCHAR fwfb[] = L"Firmware framebuffer";      /* no display hardware of ours (docs/RK3566.md) */
@@ -791,6 +792,10 @@ static void PublishIdentity(MW_ADAPTER *A)
 
     v[1].Text = soc->AdapterString;
     v[3].Text = soc->BiosString;
+    if (MwSocHas(A, MK_SOC_CAP_CSF)) {
+        v[0].Text = chipCsf;
+        v[0].Bytes = sizeof(chipCsf);
+    }
     if (A->Hdmi.R68) {
         v[2].Text = A->Hdmi.R68Dsi ? r68dsi : r68hdmi;
         v[2].Bytes = A->Hdmi.R68Dsi ? sizeof(r68dsi) : sizeof(r68hdmi);
@@ -842,6 +847,68 @@ static NTSTATUS MapGpu(MW_ADAPTER *A)
     return A->Gpu.Regs ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
+/* The Mali-G610 (docs/G610-M4.md): PD_GPU first (a GPU access with its bus
+ * idle is an SError), then GPU_ID (arch 10 or above: CSF), then the malicsf
+ * core boots the MCU and makes the one group (csfgpu.c). The setting CsfGpu
+ * 0 keeps the GPU off: the adapter still shows the desktop by copying
+ * into the firmware framebuffer, but nothing renders. */
+static BOOLEAN SyncNothing(PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    return TRUE;
+}
+
+/* The CSF backend away: its interrupts masked while the ISR still claims
+ * them, then no ISR or DPC can still be using it, then it stops. */
+static void CsfDetach(MW_ADAPTER *A)
+{
+    MW_CSF *c = A->Csf;
+    BOOLEAN ret = FALSE;
+
+    if (c == NULL)
+        return;
+    MwCsfQuiesce(c);
+    A->Csf = NULL;
+    A->GpuUp = FALSE;
+    KeMemoryBarrier();
+    if (A->Dxgk.DxgkCbSynchronizeExecution != NULL)
+        (void)A->Dxgk.DxgkCbSynchronizeExecution(A->Dxgk.DeviceHandle, SyncNothing, A, 0, &ret);
+    KeFlushQueuedDpcs();
+    MwCsfStop(c);
+}
+
+static NTSTATUS StartCsf(MW_ADAPTER *A)
+{
+    MW_CSF_HOOKS h;
+    MW_CSF *c;
+    ULONG id;
+    NTSTATUS st;
+
+    if (MwSetting(A, L"CsfGpu", 1) == 0) {
+        MwLog(A, L"CsfGpuOff", 1);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (!MkSocGpuPowered(A->Gpu.Soc) && MwSetting(A, L"IgnorePmu", 0) == 0) {
+        MwLog(A, L"CsfPdGpuOff", 1);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    id = MK_RD(&A->Gpu, GPU_ID);
+    MwLog(A, L"CsfGpuId", id);
+    if (!MkSocGpuIdOk(A->Gpu.Soc, id) || MW_GPU_ARCH_MAJOR(id >> 16) < MW_GPU_ARCH_CSF)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    MwCsfHooks(A, &h);
+    st = MwCsfCreate(A->Gpu.Regs, A->Gpu.RegsLength, &h, &c);
+    if (!NT_SUCCESS(st))
+        return st;
+    /* Published first: the ISR claims the GPU's lines while the MCU boots. */
+    A->Csf = c;
+    st = MwCsfBoot(c);
+    MwLog(A, L"CsfStart", (ULONG)st);
+    if (!NT_SUCCESS(st))
+        CsfDetach(A);
+    return st;
+}
+
 static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_INFO StartInfo,
                                        IN_PDXGKRNL_INTERFACE Dxgk, OUT_PULONG Sources, OUT_PULONG Children)
 {
@@ -880,12 +947,13 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
 #endif
 
     /* The GPU is optional to starting: without it the adapter still
-     * displays, and submissions complete without running. */
+     * displays, and submissions complete without running. On a CSF Mali
+     * MkMmuInit is for the VA allocator alone (memory.c). */
     st = MapGpu(a);
     if (NT_SUCCESS(st))
         st = MkMmuInit(&a->Gpu);
     if (NT_SUCCESS(st))
-        st = MkGpuInit(&a->Gpu);
+        st = MwSocHas(a, MK_SOC_CAP_CSF) ? StartCsf(a) : MkGpuInit(&a->Gpu);
     a->GpuUp = NT_SUCCESS(st);
     MwLog(a, L"GpuUp", NT_SUCCESS(st) ? 1 : (ULONG)st);
 #if !MW_RENDER_ONLY
@@ -933,6 +1001,8 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
 
 static void StopGpu(MW_ADAPTER *A)
 {
+    /* Before the registers are unmapped: the worker and the MCU stop. */
+    CsfDetach(A);
     MkGpuStop(&A->Gpu);
     MkMmuFree(&A->Gpu);
     if (A->Gpu.Regs != NULL) {
@@ -1031,6 +1101,7 @@ static NTSTATUS APIENTRY MwRemoveDevice(IN_CONST_PVOID Context)
     MwBc("RemoveDevice: %hs", a->Stopped ? "already stopped" : "not stopped, stopping the threads and timers first");
     if (!a->Stopped) {
         MwVdecStop(a);
+        CsfDetach(a);
         MwCommandStop(a);
         MwHpdStop(a);
         MwBacklightStop(a);
@@ -1108,7 +1179,14 @@ static BOOLEAN APIENTRY MwInterruptRoutine(IN_CONST_PVOID Context, IN_ULONG Mess
     BOOLEAN mine = FALSE;
     UNREFERENCED_PARAMETER(MessageNumber);
     MwDdiEnter(&S_Interrupt);
-    if (a->GpuUp && MkIsr(&a->Gpu)) {
+    if (a->Csf != NULL) {
+        /* The CSF backend's worker does the rest, woken from the DPC. */
+        if (MwCsfIsr(a->Csf)) {
+            a->LastIsrTick = t0;
+            a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+            mine = TRUE;
+        }
+    } else if (a->GpuUp && MkIsr(&a->Gpu)) {
         a->LastIsrTick = t0;
         (void)MwJobInterrupt(a);
         mine = TRUE;
@@ -1127,6 +1205,7 @@ static VOID APIENTRY MwDpcRoutine(IN_CONST_PVOID Context)
 
     MwDdiEnter(&S_Dpc);
     MwRing(MW_RING_DPC, 0, 0);
+    MwCsfDpc(a->Csf);
     /* How long a completion waited for this DPC to tell dxgkrnl. One DPC
      * of a device runs at a time, so the sums need no interlocks. */
     if (noticed != 0 && t0 >= (ULONG64)noticed) {
@@ -1221,6 +1300,20 @@ static void GpuInfo(MW_ADAPTER *A, MW_ESCAPE_GPU_INFO_DATA *D)
 {
     const GPU_FEATURES *f = &A->Gpu.F;
     mw_u64 v[MW_GPU_PARAMS] = {0};
+
+    /* A CSF Mali: GPU_PROD_ID, which tells the UMD to speak Panthor
+     * (MW_GPU_ARCH_CSF), revision and cores; the rest comes from the
+     * firmware's interface through MW_ESCAPE_CSF (DEV_QUERY). */
+    if (MwSocHas(A, MK_SOC_CAP_CSF)) {
+        ULONG id = MwCsfGpuId(A->Csf);
+        RtlZeroMemory(D->Value, sizeof(D->Value));
+        D->Value[0] = id >> 16;
+        D->Value[1] = id & 0xFFFF;
+        D->Value[2] = MwCsfShaderPresent(A->Csf);
+        D->Count = MW_GPU_PARAMS;
+        D->Valid = A->GpuUp && A->Csf != NULL ? 0x7 : 0;
+        return;
+    }
 
     /* Indices are DRM_PANFROST_PARAM_*, as malikm's GET_PARAM. */
     v[0] = f->Id; v[1] = f->Revision; v[2] = f->ShaderPresent; v[3] = f->TilerPresent;
@@ -1634,7 +1727,7 @@ static void Stats(MW_ADAPTER *A, MW_ESCAPE_STATS_DATA *D, UINT Size)
     D->Submits = A->Submits;
     D->LastSubmittedFence = A->LastSubmittedFence;
     D->LastCompletedFence = A->LastCompletedFence;
-    D->Queued = A->QCount;
+    D->Queued = A->Csf != NULL ? MwCsfBusy(A->Csf) : A->QCount;
     D->Running = A->Running;
     D->JobsDone = A->JobsDone;
     D->JobsFailed = A->JobsFailed;
@@ -1848,6 +1941,12 @@ static NTSTATUS APIENTRY MwEscape(IN_CONST_HANDLE hAdapter, const DXGKARG_ESCAPE
         return MwEscapeVdecExport(a, Esc, (MW_ESCAPE_VDEC_EXPORT_DATA *)Esc->pPrivateDriverData);
     case MW_ESCAPE_VDEC_CALL:
         return MwEscapeVdecCall(a, Esc);
+    case MW_ESCAPE_CSF:
+        /* The Panthor uAPI's other calls (docs/G610-M4.md); a job-manager
+         * GPU refuses the code, as a KMD that does not know it would. */
+        if (a->Csf == NULL)
+            return STATUS_NOT_SUPPORTED;
+        return MwCsfEscape(a->Csf, Esc->hDevice, Esc->pPrivateDriverData, Esc->PrivateDriverDataSize);
     case MW_ESCAPE_GPU_INFO:
         if (Esc->PrivateDriverDataSize < sizeof(MW_ESCAPE_GPU_INFO_DATA))
             return STATUS_INVALID_PARAMETER;

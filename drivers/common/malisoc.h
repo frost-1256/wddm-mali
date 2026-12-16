@@ -8,6 +8,7 @@
  *
  *   RKCP7402  RK3576  Mali-G52 MC3     edk2-rk3576 (TaishanPi 3M, ROCK 4D, CM5-IO)
  *   RKCP6402  RK3566  Mali-G52 1-Core-2EE  edk2-rockchip Rk356x (TaishanPi 1M)
+ *   RKCP7410  RK3588  Mali-G610 MP4 (CSF)  edk2-rk3588 (TaishanPi 4M), maliwddm only
  *
  * The RK3566 values are mainline Linux's: rk356x-base.dtsi (gpu@fde60000,
  * GIC_SPI 40/41/39, power-management@fdd90000), pm-domains.c
@@ -23,12 +24,14 @@
  * (malisoc_km.h) for anything else. */
 #define MK_SOC_RK3576               1
 #define MK_SOC_RK3566               2
+#define MK_SOC_RK3588               3
 
 /* What a SoC's row allows besides the GPU itself. */
 #define MK_SOC_CAP_RK3576_DISPLAY   0x01u   /* VOP2 scan-out, HDMI, DP, DSI backlight */
 #define MK_SOC_CAP_RK3576_GPUCLK    0x02u   /* CRU_CLKSEL_CON165, GpuRail, TSADC guard */
 #define MK_SOC_CAP_VDPU383          0x04u   /* video decode through vdpu383.sys */
 #define MK_SOC_CAP_RK3568_DISPLAY   0x08u   /* RK3568 VOP2 scan-out, dw-hdmi (rk356x.c) */
+#define MK_SOC_CAP_CSF              0x10u   /* a CSF Mali (Valhall, arch 10): maliwddm's csfgpu.c, not maligpu.c */
 
 /* A mainline operating point: MHz, and opp-microvolt's lowest value. */
 typedef struct _MK_SOC_OPP {

@@ -90,9 +90,17 @@ OpenCL.dll         = 1 ; [opencl]
 ; same driver, which reads the SoC from the hardware ID (common/malisoc.c)
 ; and on the RK3566 renders on the Mali and copies flips into the firmware
 ; framebuffer; nothing of the RK3576 display path runs (docs/RK3566.md).
+;
+; ACPI\RKCP7410 is GPU0 of the RK3588 (edk2-rk3588, TaishanPi 4M), a
+; Mali-G610 with command stream frontend: the same driver drives it through
+; malicsf's core (csfgpu.c) and copies into the firmware framebuffer
+; (docs/G610-M4.md). malicsf and g610probe bind it too: one at a time. It
+; needs mali_csffw.bin in System32\drivers, which this package does not
+; carry. Windows 11 only.
 [Standard.NTARM64.10.0...22000]
 %MW.DeviceDesc% = MW_Inst,ACPI\RKCP7402
 %MW.DeviceDesc66% = MW_Inst,ACPI\RKCP6402
+%MW.DeviceDesc88% = MW_Inst,ACPI\RKCP7410
 
 [Standard.NTARM64.10.0...16299]
 %MW.DeviceDesc% = MW_Inst_Win10,ACPI\RKCP7402
@@ -243,6 +251,7 @@ ProviderName  = "wddm-mali-g52"
 DiskName      = "RK3576 Mali-G52 WDDM driver"
 MW.DeviceDesc = "Rockchip RK3576 Mali-G52 (WDDM)"
 MW.DeviceDesc66 = "Rockchip RK3566 Mali-G52 2EE (WDDM)"
+MW.DeviceDesc88 = "Rockchip RK3588 Mali-G610 (WDDM)"
 MW.SvcDesc    = "RK3576 Mali-G52 WDDM driver"
 REG_DWORD     = 0x00010001
 REG_SZ        = 0x00000000

@@ -269,9 +269,11 @@ static NTSTATUS NewAllocation(MW_ADAPTER *A, const MW_ALLOCATION_INFO *In, DXGK_
     alloc->Pitch = In->Pitch;
     alloc->Format = (D3DDDIFORMAT)In->Format;
 
-    /* The GPU address, for the allocation's whole life. */
+    /* The GPU address, for the allocation's whole life. A CSF Mali's
+     * shader pointers are 64-bit: no 16 MB window for code there. */
     ExAcquireFastMutex(&A->MmuLock);
-    BOOLEAN ok = A->GpuUp && MkVaAlloc(&A->Gpu, pages, !(In->Flags & MW_ALLOC_NOEXEC), &alloc->GpuVa);
+    BOOLEAN ok = A->GpuUp && MkVaAlloc(&A->Gpu, pages,
+                                       !(In->Flags & MW_ALLOC_NOEXEC) && A->Csf == NULL, &alloc->GpuVa);
     ExReleaseFastMutex(&A->MmuLock);
     if (!ok && A->GpuUp) {
         ExFreePoolWithTag(alloc, MW_TAG);
@@ -321,8 +323,12 @@ static void FreeAllocation(MW_ADAPTER *A, MW_ALLOCATION *Alloc)
     MwCopyForget(A, Alloc, TRUE);
     ExAcquireFastMutex(&A->MmuLock);
     MwScanUnmap(A, Alloc);
-    if (Alloc->Mapped && A->GpuUp)
-        MkMmuUnmapPages(&A->Gpu, Alloc->GpuVa, Alloc->Pages);
+    if (Alloc->Mapped && A->GpuUp) {
+        if (A->Csf != NULL)
+            MwCsfUnmap(A->Csf, Alloc->GpuVa);
+        else
+            MkMmuUnmapPages(&A->Gpu, Alloc->GpuVa, Alloc->Pages);
+    }
     if (Alloc->GpuVa != 0 && A->GpuUp)
         MkVaFree(&A->Gpu, Alloc->GpuVa, Alloc->Pages);
     ExReleaseFastMutex(&A->MmuLock);
@@ -560,7 +566,13 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
             pages = alloc->Pages;
         PPFN_NUMBER pfn = MmGetMdlPfnArray(Arg->MapApertureSegment.pMdl) + Arg->MapApertureSegment.MdlOffset;
         ExAcquireFastMutex(&a->MmuLock);
-        st = MkMmuMapPages(&a->Gpu, alloc->GpuVa, pfn, pages, (alloc->Flags & MW_ALLOC_NOEXEC) != 0);
+        /* A CSF Mali: into the one VM of csf_wddm.c, executable (whether
+         * a buffer holds shaders is known only to Mesa's VM_BIND, which
+         * does not reach the KMD here; docs/G610-M4.md). */
+        if (a->Csf != NULL)
+            st = MwCsfMap(a->Csf, alloc->GpuVa, pfn, pages);
+        else
+            st = MkMmuMapPages(&a->Gpu, alloc->GpuVa, pfn, pages, (alloc->Flags & MW_ALLOC_NOEXEC) != 0);
         alloc->Mapped = NT_SUCCESS(st);
         MemResident(a, alloc, alloc->Mapped);
         alloc->Mdl = Arg->MapApertureSegment.pMdl;
@@ -596,8 +608,12 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
         a->Unmaps++;
         ExAcquireFastMutex(&a->MmuLock);
         MwScanUnmap(a, alloc);
-        if (alloc->Mapped)
-            MkMmuUnmapPages(&a->Gpu, alloc->GpuVa, alloc->Pages);
+        if (alloc->Mapped) {
+            if (a->Csf != NULL)
+                MwCsfUnmap(a->Csf, alloc->GpuVa);
+            else
+                MkMmuUnmapPages(&a->Gpu, alloc->GpuVa, alloc->Pages);
+        }
         alloc->Mapped = FALSE;
         alloc->MdlPages = 0;
         MemResident(a, alloc, FALSE);

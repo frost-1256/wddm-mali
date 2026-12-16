@@ -446,8 +446,8 @@ jobs:
             & $iv /v "$drv\maliwddm.inf"
             if ($LASTEXITCODE) { throw "infverif failed: $LASTEXITCODE" }
           } else { Write-Host 'infverif.exe not found in the WDK' }
-          # The OS list of maliwddm.vcxproj; 24H2 (10_GE) cannot run on RK3576.
-          & $i2c /driver:"$((Resolve-Path $drv).Path)" /os:10_RS3_ARM64,10_RS4_ARM64,10_RS5_ARM64,10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64,10_NI_ARM64
+          # The OS list of maliwddm.vcxproj: 10_GE (24H2 and later) for the RK3588's Windows 11 26H2.
+          & $i2c /driver:"$((Resolve-Path $drv).Path)" /os:10_RS3_ARM64,10_RS4_ARM64,10_RS5_ARM64,10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64,10_NI_ARM64,10_GE_ARM64
           if ($LASTEXITCODE) { throw "inf2cat failed: $LASTEXITCODE" }
           & $st sign /fd sha256 /f C:\t.pfx /p $pw "$drv\maliwddm.cat" "$drv\malivop.cat"
           if ($LASTEXITCODE) { throw "signtool failed: $LASTEXITCODE" }
