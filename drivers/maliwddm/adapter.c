@@ -303,24 +303,42 @@ static GUID MwGpuRailGuid = { 0x7701c75f, 0xf454, 0x4aab, { 0x94, 0x45, 0x11, 0x
 #define MW_CRU_SOFTRST13     0xA34u
 #define MW_TSADC_CRU_BITS    0x300u
 
+/* The RK3588's (TaishanPi 4M): TSADC at 0xFEC00000, the same DATA(n)
+ * layout and mainline's rk3588_code_table (MwTsadcToMilliC); the GPU is
+ * channel 5. Its CRU bits are PCLK_TSADC and CLK_TSADC, CLKGATE_CON(12)
+ * bits 0 and 1 and SOFTRST_CON(12) bits 0 and 1 (mainline clk-rk3588.c,
+ * rst-rk3588.c; edk2-rk3588 RK3588Dxe/Tsadc.c, which starts the sampling
+ * in auto mode for the ACPI thermal zones). Only read here, never written:
+ * the CRU and the TSADC are the firmware's. */
+#define MW_TSADC_PA_RK3588      0xFEC00000u
+#define MW_CRU_PA_RK3588        0xFD7C0000u
+#define MW_CRU_GATE12_RK3588    0x830u
+#define MW_CRU_SOFTRST12_RK3588 0xA30u
+#define MW_TSADC_CRU_BITS_RK3588 0x3u
+#define MW_TSADC_CH_GPU_RK3588  5u
+
 static PUCHAR TsadcMapIfRunning(MW_ADAPTER *A)
 {
     PHYSICAL_ADDRESS pa;
     PUCHAR cru, ts;
     ULONG gate, rst, autocon;
+    const BOOLEAN rk3588 = A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588;
+    const ULONG bits = rk3588 ? MW_TSADC_CRU_BITS_RK3588 : MW_TSADC_CRU_BITS;
 
-    pa.QuadPart = MW_CRU_PA;
+    pa.QuadPart = rk3588 ? MW_CRU_PA_RK3588 : MW_CRU_PA;
     cru = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (cru == NULL)
         return NULL;
-    gate = READ_REGISTER_ULONG((PULONG)(cru + MW_CRU_GATE13));
-    rst = READ_REGISTER_ULONG((PULONG)(cru + MW_CRU_SOFTRST13));
+    gate = READ_REGISTER_ULONG((PULONG)(cru + (rk3588 ? MW_CRU_GATE12_RK3588 : MW_CRU_GATE13)));
+    rst = READ_REGISTER_ULONG((PULONG)(cru + (rk3588 ? MW_CRU_SOFTRST12_RK3588 : MW_CRU_SOFTRST13)));
     MmUnmapIoSpace(cru, PAGE_SIZE);
-    if ((gate & MW_TSADC_CRU_BITS) != 0 || (rst & MW_TSADC_CRU_BITS) != 0) {
+    if ((gate & bits) != 0 || (rst & bits) != 0) {
         MwLog(A, L"TsadcNotRunningGate", gate);
+        MwLog(A, L"TsadcNotRunningRst", rst);
         return NULL;
     }
-    pa.QuadPart = MW_TSADC_PA;
+    A->TsadcGpuOnly = rk3588;
+    pa.QuadPart = rk3588 ? MW_TSADC_PA_RK3588 : MW_TSADC_PA;
     ts = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (ts == NULL)
         return NULL;
@@ -545,8 +563,13 @@ common:
         if (A->ClkLogItem != NULL)
             IoInitializeWorkItem(MwDriverObject, A->ClkLogItem);
     }
-    if (A->TsadcVa == NULL && MwSocHas(A, MK_SOC_CAP_RK3576_GPUCLK))
+    /* The RK3588 has no clock of this driver's and so no guard, but its
+     * temperature still goes to Task Manager (QAI 25, MwGpuTempMilliC). */
+    if (A->TsadcVa == NULL && (MwSocHas(A, MK_SOC_CAP_RK3576_GPUCLK) ||
+                               (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588))) {
         A->TsadcVa = TsadcMapIfRunning(A);
+        MwLog(A, L"TsadcMapped", A->TsadcVa != NULL ? 1 : 0);
+    }
     if (A->GpuClkHigh != 0 && A->TsadcVa != NULL) {
         LARGE_INTEGER due;
         KeInitializeTimer(&A->ThermTimer);
@@ -1482,6 +1505,8 @@ int MwGpuTempMilliC(MW_ADAPTER *A, long *MilliC)
     *MilliC = 0;
     if (ts == NULL)
         return 0;
+    if (A->TsadcGpuOnly)
+        return MwTsadcToMilliC(READ_REGISTER_ULONG((PULONG)(ts + MW_TSADC_DATA(MW_TSADC_CH_GPU_RK3588))), MilliC);
     return MwThermalHotter(READ_REGISTER_ULONG((PULONG)(ts + MW_TSADC_DATA(MW_THERMAL_CH_A))),
                            READ_REGISTER_ULONG((PULONG)(ts + MW_TSADC_DATA(MW_THERMAL_CH_B))), MilliC);
 }
@@ -1575,7 +1600,8 @@ static NTSTATUS MwQueryPerfData(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *I
 
         RtlZeroMemory(&d, sizeof(d));
         (void)RtlStringCbCopyW(d.BiosVersion, sizeof(d.BiosVersion), L"none (SoC GPU)");
-        (void)RtlStringCbCopyW(d.GpuArchitecture, sizeof(d.GpuArchitecture), L"Mali-G52 MC3 (Bifrost)");
+        (void)RtlStringCbCopyW(d.GpuArchitecture, sizeof(d.GpuArchitecture),
+                               MwSocHas(A, MK_SOC_CAP_CSF) ? L"Mali-G610 MP4 (Valhall)" : L"Mali-G52 MC3 (Bifrost)");
         return PerfOut(Info, &d, sizeof(d), MW_PD_GPUVERSION_SIZE);
     }
     }

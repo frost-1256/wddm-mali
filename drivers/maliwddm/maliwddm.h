@@ -648,6 +648,7 @@ struct _MW_ADAPTER {
     KSPIN_LOCK ClkLock;
     ULONG GpuClkWanted;
     PUCHAR TsadcVa;             /* mapped only once the CRU says the TSADC runs */
+    BOOLEAN TsadcGpuOnly;       /* RK3588: the GPU is channel 5 alone (adapter.c) */
     volatile BOOLEAN ThermOn;   /* the timer runs */
     KTIMER ThermTimer;
     KDPC ThermDpc;

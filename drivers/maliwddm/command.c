@@ -1978,6 +1978,12 @@ static void TdrSnap(MW_ADAPTER *a)
     t->StopMs = a->StopAsked ? (ULONG)((it - a->StopAskedAt) / 10000) : 0;
     t->GpuClk = a->GpuClk;
     t->MilliC = (ULONG)a->Therm.LastMilliC;
+    if (!a->ThermOn) {
+        /* No guard timer (the RK3588): the TSADC now, if it is mapped. */
+        long mc = 0;
+        if (MwGpuTempMilliC(a, &mc))
+            t->MilliC = (ULONG)mc;
+    }
     t->JobsDone = a->JobsDone;
     t->ClkPending = a->ClkPending;
     t->SinceDpcMs = MsSince(a, (ULONG64)a->LastDpcTick, now);
