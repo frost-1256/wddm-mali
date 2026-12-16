@@ -52,6 +52,7 @@ struct sim_cfg {
     int fault_opcode;           /* opcode + 1 that raises a CS_FAULT (recoverable) instead; 0 none */
     int cs_no_start_ack;        /* a stream starts but its CS_ACK state never follows */
     int flush2_ignored;         /* stores stay in the "L2" until a GPU_CMD flush; FLUSH_CACHE2 does nothing */
+    u32 clock_step_us;          /* now_us moves this much at every read of the clock */
     u32 drop_user_doorbells;    /* this many user doorbells are lost (the ring is not looked at) */
 };
 

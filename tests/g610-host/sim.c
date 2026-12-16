@@ -1836,7 +1836,11 @@ static void plat_udelay(void *ctx, u32 us)
 
 static u64 plat_now(void *ctx)
 {
-    return ((struct sim *)ctx)->now_us;
+    struct sim *s = ctx;
+
+    /* A real clock moves between two reads, even with nothing waited for. */
+    s->now_us += s->cfg.clock_step_us;
+    return s->now_us;
 }
 
 static void plat_barrier(void *ctx)

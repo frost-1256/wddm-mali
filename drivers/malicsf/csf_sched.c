@@ -1268,6 +1268,14 @@ static void logp(struct csf_dev *d, const char *pfx, const char *name, u64 v)
     csf_log(d, n, v);
 }
 
+/* How long j has been the head of its queue. start_us can be later than a
+ * now taken before queue_complete() made j the head: that is 0, not a
+ * wrapped u64 that looks like a timeout. */
+static u64 job_age(const struct csf_job *j, u64 now)
+{
+    return now > j->start_us ? now - j->start_us : 0;
+}
+
 /* Make the firmware write the CS status words of the slot's streams. 0 or -1. */
 static int cs_status_update(struct csf_dev *d, u32 slot)
 {
@@ -1293,8 +1301,9 @@ static u64 peek_instr(struct csf_queue *q, u64 va)
 /*
  * The head job of q has run for long: write what the stream, the ring and
  * the GPU look like under pfx ("CsfRetry" at the first doorbell retry,
- * "CsfSlow" after CSF_SLOW_JOB_US, "CsfTo" at the timeout). The CS status words are only current after a CSG
- * STATUS_UPDATE (panthor's csg_slot_sync_queues_state_locked()).
+ * "CsfSlow" after CSF_SLOW_JOB_US, "CsfTo" at the timeout). The CS status
+ * words are only current after a CSG STATUS_UPDATE (panthor's
+ * csg_slot_sync_queues_state_locked()).
  */
 static void job_report(struct csf_dev *d, struct csf_queue *q, const struct csf_job *j, const char *pfx, u64 now)
 {
@@ -1315,7 +1324,7 @@ static void job_report(struct csf_dev *d, struct csf_queue *q, const struct csf_
         pending++;
     cmd = get64(out, CS_OUT_STATUS_CMD_PTR);
 
-    logp(d, pfx, "Us", now - j->start_us);
+    logp(d, pfx, "Us", job_age(j, now));
     logp(d, pfx, "Seqno", j->seqno);
     logp(d, pfx, "SyncSeqno", so[0]);
     logp(d, pfx, "SyncStatus", (u32)so[1]);
@@ -1546,16 +1555,16 @@ void csf_service(struct csf_dev *d)
             for (q = 0; q < g->nqueues; q++) {
                 struct csf_job *j = g->queues[q]->running;
 
-                if (j && now - j->start_us > JOB_TIMEOUT_US) {
+                if (j && job_age(j, now) > JOB_TIMEOUT_US) {
                     job_report(d, g->queues[q], j, "CsfTo", now);
                     d->jobs_timed_out++;
                     csf_log(d, "CsfJobsTimedOut", d->jobs_timed_out);
                     csf_group_kill(d, g, CSF_GROUP_STATE_TIMEDOUT, -MK_ETIMEDOUT);
                     break;
                 }
-                if (j && !j->rerung && now - j->start_us > CSF_UNFETCHED_US)
+                if (j && !j->rerung && job_age(j, now) > CSF_UNFETCHED_US)
                     job_unfetched(d, g->queues[q], j, now);
-                if (j && !j->slow && now - j->start_us > CSF_SLOW_JOB_US) {
+                if (j && !j->slow && job_age(j, now) > CSF_SLOW_JOB_US) {
                     j->slow = 1;
                     d->slow_jobs++;
                     csf_log(d, "CsfSlowJobs", d->slow_jobs);
