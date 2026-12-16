@@ -1492,10 +1492,17 @@ static void csg_process(struct sim *s, u32 g)
             cg->running = 0;
             cg->suspended = 0;
             cg->terminates++;
+            /* The streams stop, and their CS_ACK says so: panthor reuses a
+             * slot after a TERMINATE by asking for START again, which the
+             * firmware sees only as a change from STOP. */
             for (c = 0; c < SIM_STREAMS; c++) {
+                u32 cack = 0;
+
                 cg->cs[c].state = 0;
                 cg->cs[c].blocked = SIM_BLOCK_NONE;
                 cg->cs[c].depth = 0;
+                mcu_rd(s, CS_OUT_VA(g, c) + O_CSO_ACK, &cack);
+                mcu_wr(s, CS_OUT_VA(g, c) + O_CSO_ACK, cack & ~7u);
             }
             break;
         default:

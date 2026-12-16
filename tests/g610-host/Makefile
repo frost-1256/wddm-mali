@@ -6,7 +6,7 @@ DRV = ../../drivers/g610probe
 CSF = ../../drivers/malicsf
 FW ?= mali_csffw.bin
 
-all: g610-host malicsf-host
+all: g610-host malicsf-host csf-wddm-host
 
 g610-host: test.c sim.c sim.h $(DRV)/g610_core.c $(DRV)/g610_m2.c $(DRV)/g610_core.h
 	$(CC) $(CFLAGS) -I$(DRV) -o $@ test.c sim.c $(DRV)/g610_core.c $(DRV)/g610_m2.c
@@ -17,9 +17,16 @@ malicsf-host: kmd_test.c kmd_os.c kmd_os.h sim.c sim.h mock/ntddk.h $(CSF)/*.c $
 	$(CC) $(CFLAGS) -D_KERNEL_MODE -Imock -I$(DRV) -I../../include -o $@ kmd_test.c kmd_os.c sim.c \
 	    $(CSF)/csf_core.c $(CSF)/csf_sched.c $(CSF)/csf_uapi.c $(DRV)/g610_core.c $(DRV)/g610_m2.c
 
+# maliwddm's CSF backend (M4): the same core under csf_wddm.c.
+csf-wddm-host: wddm_test.c kmd_os.c kmd_os.h sim.c sim.h mock/ntddk.h $(CSF)/*.c $(CSF)/*.h \
+               $(DRV)/g610_core.c $(DRV)/g610_m2.c $(DRV)/g610_core.h ../../include/malikm_ioctl.h
+	$(CC) $(CFLAGS) -D_KERNEL_MODE -Imock -I$(DRV) -I../../include -o $@ wddm_test.c kmd_os.c sim.c \
+	    $(CSF)/csf_core.c $(CSF)/csf_sched.c $(CSF)/csf_uapi.c $(CSF)/csf_wddm.c $(DRV)/g610_core.c $(DRV)/g610_m2.c
+
 run: all
 	./g610-host $(FW)
 	./malicsf-host $(FW)
+	./csf-wddm-host $(FW)
 
 clean:
-	rm -f g610-host malicsf-host
+	rm -f g610-host malicsf-host csf-wddm-host

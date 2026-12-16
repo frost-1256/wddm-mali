@@ -379,6 +379,12 @@ s32 csf_group_get_state(struct csf_dev *d, struct csf_file *f, u8 *b);
 void csf_group_kill(struct csf_dev *d, struct csf_group *g, u32 state, s32 error);
 void csf_sched_kick(struct csf_dev *d);
 
+/* maliwddm's CSF backend (csf_wddm.c, docs/G610-M4.md): pages at a VA the
+ * caller chose in the user range, with no BO and no record in vm->maps.
+ * The caller keeps track of what it mapped. */
+int csf_vm_map_pages(struct csf_dev *d, struct csf_vm *vm, u64 va, const u64 *pa, u64 pages, u32 flags);
+void csf_vm_unmap_pages(struct csf_dev *d, struct csf_vm *vm, u64 va, u64 pages);
+
 /* An array a message carries: its bytes lie inside the buffer. */
 static inline int csf_in_buf(usize len, u64 off, u64 count, u64 stride)
 {

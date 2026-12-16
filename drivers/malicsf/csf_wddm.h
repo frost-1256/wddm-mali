@@ -1,0 +1,127 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * maliwddm's CSF backend, the part without the WDK (milestone M4,
+ * docs/G610-M4.md). The WDDM driver for the Mali-G610 drives the malicsf
+ * core (csf_*.c) as a client of its own: one kernel file, one VM for every
+ * process (WDDM 2.0 physical mode, as on the G52), one group with one queue
+ * in one CSG slot. dxgkrnl orders the submissions; this keeps them in that
+ * order and says which fence is done.
+ *
+ *  - Allocations: maliwddm reserves each allocation's VA when it is created
+ *    and maps its pages there when VidMm makes it resident
+ *    (csf_wddm_map/unmap). Every mapping is remembered here, pages and all,
+ *    so that a full reset can put them back.
+ *  - Submissions: each DMA buffer becomes zero or more jobs on the group's
+ *    queue (csf_group_submit, the panthor ring sequence) and is done when
+ *    the queue's seqno passes its last job. One without jobs (a present, a
+ *    paging buffer) is done when the one before it is.
+ *  - TDR: csf_wddm_reset ends the group and makes a new one in the same VM;
+ *    if the firmware does not acknowledge the TERMINATE, or the new group
+ *    does not start, the MCU is rebooted (csf_fini, csf_init) and the VM
+ *    rebuilt from the list of mappings. Heaps do not survive that.
+ *
+ * Every entry point but csf_wddm_init runs under the os lock, as the core's.
+ * Tested by tests/g610-host (wddm_test.c) against the simulated G610.
+ */
+#ifndef MALICSF_CSF_WDDM_H
+#define MALICSF_CSF_WDDM_H
+
+#include "csf.h"
+
+#define CSF_WDDM_DEPTH          64      /* submissions in flight */
+#define CSF_WDDM_RING           65536   /* the queue's ring: 512 jobs */
+#define CSF_WDDM_MAX_CMDS       16      /* MW_MAX_CSF_COMMANDS */
+
+/* csf_wddm.state */
+#define CSF_WDDM_UP             0x1u
+#define CSF_WDDM_HUNG           0x2u    /* the group was ended; jobs stay unfinished until a reset */
+#define CSF_WDDM_DEAD           0x4u    /* a full reset failed: nothing runs */
+
+struct csf_wddm_cmd {
+    u64 stream_addr;
+    u32 stream_size;
+    u32 queue;
+};
+
+struct csf_wddm_sub {
+    u32 fence;
+    u64 seqno;                  /* the queue's seqno of its last job; 0: needs nothing */
+};
+
+struct csf_wddm_map {
+    u64 va, pages;
+    u32 flags;
+    u64 *pa;
+};
+
+struct csf_wddm_heap {
+    u32 handle;
+    const void *owner;
+};
+
+struct csf_wddm {
+    struct csf_dev *d;
+    const struct csf_os *os;
+    const u8 *fw;               /* kept by the caller for the life of this */
+    usize fw_size;
+    struct csf_file f;
+    int file_open;
+    u32 vm_id, group;
+    u32 state;
+
+    struct csf_wddm_sub q[CSF_WDDM_DEPTH];
+    u32 head, count;
+    u64 last_seqno;             /* of the newest job, 0 since the last reset */
+    u32 last_submitted, last_completed;
+    int any_completed;
+
+    struct csf_wddm_map *maps;  /* sorted by va */
+    u32 nmaps, cap;
+    struct csf_wddm_heap heaps[CSF_HEAP_MAX];
+
+    /* Counters. */
+    u32 reset_gen, resets_group, resets_full, reset_failures;
+    u32 submits, jobs, completions, refused, hung_seen;
+    u32 cs_faults_seen, mmu_faults_seen;
+};
+
+/* csf_init with the firmware, then the file, the VM and the group. 0 or a
+ * negative errno. Not under the lock (csf_init's rule). */
+int csf_wddm_init(struct csf_wddm *w, struct csf_dev *d, const struct csf_os *os, const u8 *fw,
+                  usize fw_size);
+void csf_wddm_fini(struct csf_wddm *w);
+
+/* The VM the allocations go into, for its user range. */
+struct csf_vm *csf_wddm_vm(struct csf_wddm *w);
+
+/* An allocation's pages at va (in the user range). A mapping already at va
+ * is replaced. flags are CSF_BIND_MAP_*. */
+int csf_wddm_map(struct csf_wddm *w, u64 va, const u64 *pa, u64 pages, u32 flags);
+void csf_wddm_unmap(struct csf_wddm *w, u64 va);
+
+/* One DMA buffer: its jobs go on the queue now. -MK_EBUSY when
+ * CSF_WDDM_DEPTH are in flight, -MK_EINVAL for a bad command. A job the
+ * core refuses because the group has ended is accepted here and never
+ * completes: the TDR that follows resets everything. */
+int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cmds, u32 n);
+
+/* Interrupts and timeouts: csf_service, then the submissions that are done.
+ * 1 and *fence (the newest done) if any completed since the last call. */
+int csf_wddm_poll(struct csf_wddm *w, u32 *fence);
+
+/* Submissions not done yet. */
+u32 csf_wddm_busy(const struct csf_wddm *w);
+
+/* A TDR: every submission is dropped, the group ended and made again (or
+ * the MCU rebooted). 0, or a negative errno if the GPU could not be brought
+ * back (CSF_WDDM_DEAD). */
+int csf_wddm_reset(struct csf_wddm *w);
+
+/* MW_CSF_OP_DRM: DEV_QUERY, TILER_HEAP_CREATE, TILER_HEAP_DESTROY,
+ * VM_GET_STATE. owner is the WDDM device the request came from. */
+s32 csf_wddm_drm(struct csf_wddm *w, const void *owner, u32 nr, u8 *b, usize len);
+
+/* The device is gone: its heaps go too. */
+void csf_wddm_owner_gone(struct csf_wddm *w, const void *owner);
+
+#endif

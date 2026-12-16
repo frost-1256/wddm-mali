@@ -1455,3 +1455,38 @@ void csf_fini(struct csf_dev *d)
     d->mcu_maps = NULL;
     d->nmcu = d->mcu_cap = 0;
 }
+
+/* ---------------------------------------------------------------- */
+/* maliwddm (M4): pages the WDDM driver places itself                */
+/* ---------------------------------------------------------------- */
+
+/* An allocation's pages at its fixed VA (docs/G610-M4.md). Nothing is
+ * recorded in vm->maps: maliwddm owns the user range of its VM and keeps
+ * its own list (csf_wddm.c). */
+int csf_vm_map_pages(struct csf_dev *d, struct csf_vm *vm, u64 va, const u64 *pa, u64 pages, u32 flags)
+{
+    int ret;
+
+    if (!pages || (va & 4095) || va < vm->user_start || pages > (vm->user_end - va) / 4096)
+        return -MK_EINVAL;
+    ret = vm_update_begin(d, vm, va, pages * 4096);
+    if (ret)
+        return ret;
+    ret = pt_map(d, vm, va, pa, pages, flags);
+    if (ret)
+        pt_unmap(d, vm, va, pages);
+    if (vm_update_end(d, vm) && !ret)
+        ret = -MK_EIO;
+    return ret;
+}
+
+/* The pages go even when the MMU does not answer the LOCK: the memory is
+ * about to be someone else's. */
+void csf_vm_unmap_pages(struct csf_dev *d, struct csf_vm *vm, u64 va, u64 pages)
+{
+    if (!pages || (va & 4095) || va < vm->user_start || pages > (vm->user_end - va) / 4096)
+        return;
+    (void)vm_update_begin(d, vm, va, pages * 4096);
+    pt_unmap(d, vm, va, pages);
+    (void)vm_update_end(d, vm);
+}
