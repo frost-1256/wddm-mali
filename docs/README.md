@@ -12,6 +12,7 @@
 | [HDMI-HPD.md](HDMI-HPD.md) | HDMI hot-plug, the driver's mode set, HDMI audio, trace values |
 | [DISPLAY-MODES.md](DISPLAY-MODES.md) | Resolutions and refresh rates |
 | [DUAL-DISPLAY.md](DUAL-DISPLAY.md) | Panel and HDMI at once (`HdmiExtend`); board test in [Chinese](DUAL-DISPLAY-TEST.zh.md) |
+| [G610-M4.md](G610-M4.md) | The RK3588's Mali-G610 under `maliwddm` (M4): design, settings, board test (not board-tested) |
 | [RK3566.md](RK3566.md) | The RK3566 (TaishanPi 1M): what runs there and what the firmware does (board-tested) |
 | [USBC-DP.md](USBC-DP.md) | DisplayPort over USB-C as a second display (`UsbcDp`, default off, not board-tested) |
 | [EDGE-CREATEDEVICE.md](EDGE-CREATEDEVICE.md) | Edge and Chrome creating a D3D11 device on the Mali |

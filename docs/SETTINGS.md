@@ -7,7 +7,7 @@ there means the default. Other docs link here instead of repeating this.
 
 | Key | Path | Read |
 |---|---|---|
-| Device Parameters | `HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters` | at adapter start, unless the table says otherwise |
+| Device Parameters | `HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters` (`RKCP6402` on the RK3566, `RKCP7410` on the RK3588) | at adapter start, unless the table says otherwise |
 | Parameters | `HKLM\SYSTEM\CurrentControlSet\Services\maliwddm\Parameters` | once, in DriverEntry: a change needs a full reboot |
 
 The subkey `Device Parameters\maliwddm` holds the driver's trace values
@@ -105,6 +105,16 @@ Read at adapter start. Details in [PERF.md](PERF.md) and
 | `PollMs` | 1 | Job status poll period while work is in flight, 1 to 50. |
 | `VsyncTimer` | 1 | The emulated vsync keeps the mode's own refresh period on a high-resolution timer. 0: a 16 ms timer, as before 2026-11-28. |
 | `PreemptAnswer` | 1 | 0: ignore node-0 preemption requests at `TimeSlice` 0. For A/B tests only; it causes TDRs. |
+
+### Mali-G610 (RK3588, `ACPI\RKCP7410`)
+
+Read at adapter start. Details in [G610-M4.md](G610-M4.md).
+
+| Name | Default | Meaning |
+|---|---|---|
+| `CsfGpu` | 1 | 0: the GPU stays off. The desktop is still copied to the screen; nothing renders. |
+| `CsfHangTest` | 0 | 1: allows `m5test csf hang`, the TDR test. Read at each request. |
+| `IgnorePmu` | 0 | 1: start the GPU even when the PMU says PD_GPU is off. |
 
 ## Parameters (service key)
 

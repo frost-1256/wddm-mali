@@ -39,6 +39,9 @@ other.
   past 1 s, and one that times out, get a report (below).
 
 The core (`csf_*.c`) has no WDK calls. `device.c` is the Windows side.
+`csf_wddm.c` is the same core as `maliwddm`'s backend on the G610 (M4,
+[docs/G610-M4.md](../../docs/G610-M4.md)): one VM, one group, WDDM
+fences.
 
 ## Install
 
