@@ -30,6 +30,11 @@ typedef struct _MW_CSF_HOOKS {
     void (*Idle)(void *Owner);
     /* Every 5 s from the worker: the owner's own live trace (may be NULL). */
     void (*Publish)(void *Owner);
+    /* 1 (the setting CsfRecover): a group the GPU ended by itself (a CS
+     * fatal error, an MMU fault) is replaced by the worker at once and every
+     * fence queued completes, instead of waiting for dxgkrnl's TDR. 0: the
+     * fences wait for the TDR, as before. */
+    ULONG Recover;
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,

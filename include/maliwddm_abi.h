@@ -64,6 +64,14 @@ typedef struct _MW_COMMAND {
  * of Panthor's queue submissions: the UMD's command stream, which the KMD
  * CALLs from its own ring. LatestFlush is the UMD's LATEST_FLUSH_ID; the KMD
  * reads the register itself at submission and uses that.
+ *
+ * Gen is the KMD's reset generation (MW_ESCAPE_CSF_DATA.ResetGen) plus one
+ * when the UMD context that built the stream was made, 0 if not known. A
+ * render reaches the KMD later than it was built: dxgkrnl holds DMA buffers
+ * in its own queue, and gives them to the KMD after a TDR. One made before
+ * the KMD's last reset belongs to a context whose tiler heap may be gone
+ * (the UMD starts every context again after a reset): it is not run, and its
+ * fence completes with the one before it.
  */
 #define MW_CMD_CSF              2
 
@@ -73,7 +81,8 @@ typedef struct _MW_CSF_COMMAND {
     mw_u64 StreamAddr;                  /* GPU address, 64-byte aligned */
     mw_u32 StreamSize;                  /* bytes, a multiple of 8, not 0 */
     mw_u32 LatestFlush;
-    mw_u64 Reserved;
+    mw_u32 Gen;                         /* ResetGen + 1 when the context was made; 0: any */
+    mw_u32 Reserved;
 } MW_CSF_COMMAND;
 
 #define MW_MAX_CSF_COMMANDS     (MW_MAX_COMMANDS / 2)

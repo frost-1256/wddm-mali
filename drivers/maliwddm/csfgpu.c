@@ -543,7 +543,7 @@ static void Work(MW_CSF *c)
     struct csf_wddm_cmd cmds[CSF_WDDM_MAX_CMDS];
     u32 fence = 0, before, popped;
     int done;
-    BOOLEAN idle;
+    BOOLEAN idle, recovered = FALSE;
 
     OsLock(c);
     while (TakeIn(c, in)) {
@@ -554,6 +554,7 @@ static void Work(MW_CSF *c)
             cmds[i].stream_addr = in->Cmds[i].StreamAddr;
             cmds[i].stream_size = in->Cmds[i].StreamSize;
             cmds[i].queue = in->Cmds[i].Queue;
+            cmds[i].gen = in->Cmds[i].Gen;
         }
         r = csf_wddm_submit(&c->W, in->Fence, cmds, n);
         if (r == -MK_EINVAL) {
@@ -568,6 +569,20 @@ static void Work(MW_CSF *c)
     }
     before = csf_wddm_busy(&c->W);
     done = csf_wddm_poll(&c->W, &fence);
+    /* The group ended by itself (CS fatal, MMU fault): until 2026-12-16 its
+     * fences waited for dxgkrnl's TDR, 2 s with the 3D node stalled and a
+     * preemption request that could not be answered (it waits for the
+     * queue to drain), then a TDR; on the board, a TDR every 3 s. The group
+     * is replaced now and the queued fences complete. */
+    if (c->Hooks.Recover && (c->W.state & CSF_WDDM_HUNG)) {
+        u32 f = 0;
+
+        if (csf_wddm_recover(&c->W, &f)) {
+            fence = f;
+            done = 1;
+        }
+        recovered = TRUE;
+    }
     popped = before - csf_wddm_busy(&c->W);
     /* Under the lock: a reset (which zeroes Busy) is either before or after. */
     if (popped)
@@ -578,6 +593,10 @@ static void Work(MW_CSF *c)
         c->LastCompleted = fence;
         c->Hooks.Completed(c->Hooks.Owner, fence);
     }
+    /* Every registry value is flushed: all of them for the first few, then
+     * the 5 s trace below. */
+    if (recovered && c->W.recoveries <= 8)
+        MwCsfPublish(c);
     idle = c->Busy == 0;
     if (idle && c->Hooks.Idle != NULL)
         c->Hooks.Idle(c->Hooks.Owner);
@@ -590,6 +609,8 @@ static void Work(MW_CSF *c)
         Log(c, L"CsfLastCompleted", c->W.last_completed);
         Log(c, L"CsfState", c->W.state);
         Log(c, L"CsfIrqs", (ULONG)c->Irqs);
+        Log(c, L"CsfRecoveries", c->W.recoveries);
+        Log(c, L"CsfStale", c->W.stale);
     }
     /* The owner's trace (the present trace), every 5 s whether jobs ran or
      * not: a black screen with no GPU work is a case too. */
@@ -996,6 +1017,10 @@ void MwCsfPublish(MW_CSF *c)
     Log(c, L"CsfIrqs", (ULONG)c->Irqs);
     Log(c, L"CsfBadCommands", c->BadCommands);
     Log(c, L"CsfInRefused", c->InRefused);
+    Log(c, L"CsfStale", w->stale);
+    Log(c, L"CsfRecoveries", w->recoveries);
+    Log(c, L"CsfOomGrown", d->oom_grown);
+    Log(c, L"CsfOomRefused", d->oom_refused);
 }
 
 void MwCsfDescribe(MW_CSF *c, PCHAR Buf, SIZE_T Size)

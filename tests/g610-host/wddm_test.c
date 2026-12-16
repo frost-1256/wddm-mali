@@ -120,7 +120,7 @@ static void test_bringup_and_jobs(void)
 {
     struct wctx t;
     struct alloc cs, data;
-    struct csf_wddm_cmd c;
+    struct csf_wddm_cmd c = {0};
     struct csf_vm *vm;
     u32 fence = 0;
 
@@ -192,7 +192,7 @@ static void test_tdr(void)
 {
     struct wctx t;
     struct alloc cs, hang, data;
-    struct csf_wddm_cmd c, h;
+    struct csf_wddm_cmd c = {0}, h = {0};
     struct sim_cfg cfg;
     u32 fence = 0;
 
@@ -306,7 +306,7 @@ static void test_back_to_back(void)
 {
     struct wctx t;
     struct alloc cs, hang, data;
-    struct csf_wddm_cmd c[4], h;
+    struct csf_wddm_cmd c[4] = {{0}}, h = {0};
     struct sim_cfg cfg;
     u32 fence = 10;
     u64 v = 0;
@@ -473,7 +473,7 @@ static void test_mmu_fault(void)
 {
     struct wctx t;
     struct alloc cs, data;
-    struct csf_wddm_cmd c;
+    struct csf_wddm_cmd c = {0};
 
     puts("== csf_wddm: an MMU fault ends the group; the reset makes the shared VM usable again");
     CHECK_EQ(start(&t, good_cfg()), 0);
@@ -546,6 +546,72 @@ static void test_mmu_fault(void)
         alloc_free(&t, &data);
         stop(&t);
     }
+}
+
+/*
+ * The board (2026-12-16, 00b0e13): TDR after TDR, every one with fences
+ * queued behind a group the GPU had ended (CsfCsFatal 0x3149,
+ * CS_INSTR_INVALID on a HEAP_OPERATION), and dxgkrnl's preemption request
+ * never answered because the queue never drained. A group that ended by
+ * itself is now replaced at once and its fences complete; a DMA buffer
+ * built before the last reset does not run.
+ */
+static void test_recover(void)
+{
+    struct wctx t;
+    struct alloc cs, data;
+    struct csf_wddm_cmd c = {0};
+    u32 fence = 0;
+
+    puts("== csf_wddm: a group the GPU ended is replaced at once; its queued fences complete");
+    CHECK_EQ(start(&t, good_cfg()), 0);
+    CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+    CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+    CHECK_EQ(csf_wddm_recover(&t.w, &fence), 0);           /* nothing ended: nothing happens */
+    CHECK_EQ(t.w.recoveries, 0);
+    CHECK_EQ(t.w.reset_gen, 0);
+    c.stream_addr = VA_STREAM;
+    c.stream_size = stream_store(&cs, 0x7000000000ull, 1);     /* nothing there: an MMU fault */
+    CHECK_EQ(csf_wddm_submit(&t.w, 1, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP | CSF_WDDM_HUNG);
+    c.stream_size = stream_store(&cs, VA_DATA, 2);
+    CHECK_EQ(csf_wddm_submit(&t.w, 2, &c, 1), 0);              /* refused by the ended group */
+    CHECK_EQ(csf_wddm_submit(&t.w, 3, NULL, 0), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_busy(&t.w), 3);
+    CHECK_EQ(csf_wddm_recover(&t.w, &fence), 1);
+    CHECK_EQ(fence, 3);
+    CHECK_EQ(t.w.last_completed, 3);
+    CHECK_EQ(csf_wddm_busy(&t.w), 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    CHECK_EQ(t.w.recoveries, 1);
+    CHECK_EQ(t.w.reset_gen, 1);
+    CHECK_EQ(t.w.resets_group, 1);
+    CHECK_EQ(t.w.resets_full, 0);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 0);
+    CHECK_EQ(poll_for(&t, 2, 100), 0);                         /* nothing completes twice */
+
+    puts("== csf_wddm: a DMA buffer built before the last reset does not run; its fence still completes");
+    c.stream_size = stream_store(&cs, VA_DATA, 5);
+    c.gen = 0 + 1;                                             /* made at reset_gen 0 */
+    CHECK_EQ(csf_wddm_submit(&t.w, 4, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 4);
+    CHECK_EQ(t.w.stale, 1);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 0);
+    c.gen = 1 + 1;                                             /* made since */
+    CHECK_EQ(csf_wddm_submit(&t.w, 5, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 5);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 5);
+    c.stream_size = stream_store(&cs, VA_DATA, 6);
+    c.gen = 0;                                                 /* not known: runs */
+    CHECK_EQ(csf_wddm_submit(&t.w, 6, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 6);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 6);
+    CHECK_EQ(t.w.stale, 1);
+    alloc_free(&t, &cs);
+    alloc_free(&t, &data);
+    stop(&t);
 }
 
 static void test_escape(void)
@@ -637,6 +703,7 @@ int main(int argc, char **argv)
     test_back_to_back();
     test_probe();
     test_mmu_fault();
+    test_recover();
     test_escape();
     free(fw);
     printf("%d checks, %d failures\n", checks, failures);

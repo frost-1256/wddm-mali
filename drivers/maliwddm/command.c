@@ -235,7 +235,7 @@ NTSTATUS APIENTRY MwRender(IN_CONST_HANDLE hContext, DXGKARG_RENDER *Arg)
                 if (c.Type != MW_CMD_CSF || c.Queue != 0 || c.StreamAddr == 0 || (c.StreamAddr & 63) != 0 ||
                     c.StreamSize == 0 || (c.StreamSize & 7) != 0)
                     return STATUS_INVALID_PARAMETER;
-                c.Reserved = 0;
+                c.Reserved = 0;         /* Gen is kept: csf_wddm_submit compares it */
                 out[i] = c;
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1761,6 +1761,8 @@ void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H)
     H->Completed = CsfCompleted;
     H->Idle = CsfIdle;
     H->Publish = MwPtPublishHook;
+    /* CsfRecover (default 1): csfgpu.h. StartDevice, PASSIVE_LEVEL. */
+    H->Recover = MwSetting(A, L"CsfRecover", 1) != 0;
 }
 
 NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMITCOMMAND *Arg)

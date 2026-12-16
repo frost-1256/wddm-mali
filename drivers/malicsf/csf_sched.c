@@ -1487,8 +1487,13 @@ static void process_slot(struct csf_dev *d, u32 slot)
         cevts = (in[CS_IN_REQ] ^ cack) & CS_EVT_MASK;
         if (cevts & CS_FATAL) {
             d->cs_fatals++;
+            /* Bits 7:0 the exception (0x49 CS_INSTR_INVALID), 31:8 its
+             * data (for 0x49 the opcode, 0x31 HEAP_OPERATION); the info is
+             * the instruction's address. A log value saturates at 32 bits:
+             * the high half separately. */
             csf_log(d, "CsfCsFatal", out[CS_OUT_FATAL]);
-            csf_log(d, "CsfCsFatalInfo", get64(out, CS_OUT_FATAL_INFO));
+            csf_log(d, "CsfCsFatalInfo", (u32)get64(out, CS_OUT_FATAL_INFO));
+            csf_log(d, "CsfCsFatalInfoHi", (u32)(get64(out, CS_OUT_FATAL_INFO) >> 32));
             g->fatal_queues |= 1u << cs;
             kill |= CSF_GROUP_STATE_FATAL_FAULT;
         }
@@ -1536,7 +1541,10 @@ void csf_service(struct csf_dev *d)
             d->mmu_faults++;
             csf_log(d, "CsfMmuFaultAs", i);
             csf_log(d, "CsfMmuFaultStatus", status);
-            csf_log(d, "CsfMmuFaultAddress", addr);
+            /* A log value saturates at 32 bits (0xffffffff on the board
+             * was a kernel-range VA): both halves. */
+            csf_log(d, "CsfMmuFaultAddress", (u32)addr);
+            csf_log(d, "CsfMmuFaultAddressHi", (u32)(addr >> 32));
             csf_vm_fault(d, d->as_owner[i]);
         }
     process_global(d);

@@ -1153,7 +1153,9 @@ pt_fake_map(MALIKM_MAP *m)
  *                    them); GROUP_GET_STATE says TIMEDOUT for a group made
  *                    before the last TDR
  *   GROUP_SUBMIT     one render of MW_CSF_COMMANDs, every live buffer in the
- *                    allocation list (as Panfrost's on maliwddm)
+ *                    allocation list (as Panfrost's on maliwddm); the
+ *                    group's queue state first (ptw_prologue), each
+ *                    command stamped with the group's reset generation
  *   DEV_QUERY, TILER_HEAP_CREATE/DESTROY
  *                    MW_ESCAPE_CSF, carried as IOCTL_MALIKM_DRM carries them
  *   syncobjs         kept here: a point signals when the render it was
@@ -1193,7 +1195,18 @@ static struct ptw_so *ptw_sos;
 static uint32_t ptw_so_cap;
 static struct {
    uint8_t used;
+   uint8_t gen_ok;             /* gen is known (MW_CSF_OP_INFO answered) */
    uint32_t gen;               /* the KMD's reset generation when it was made */
+   /* Its queue state (ptw_prologue): what the context's first stream set. */
+   uint8_t scans;              /* streams looked at for it */
+   uint8_t has_heap, has_exc;
+   uint64_t heap;              /* HEAP_SET: the tiler heap context */
+   uint64_t exc_addr;          /* SET_EXCEPTION_HANDLER (tiler OOM) */
+   uint32_t exc_len;
+   uint32_t pro_bo;            /* the BO the prologue is in, 0 none yet */
+   unsigned pro_dev;           /* the device it belongs to */
+   uint64_t pro_va;
+   uint32_t pro_size;
 } ptw_groups[PTW_GROUPS];
 static void *ptw_flush_page;
 
@@ -1542,6 +1555,171 @@ ptw_render(const MW_CSF_COMMAND *cmds, uint32_t n)
    return 0;
 }
 
+/*
+ * Each Panfrost context's queue state, again before each of its streams.
+ *
+ * Panthor gives every context a group of its own, and Panfrost sets that
+ * group's queue up once, in csf_init_context's first stream: HEAP_SET (its
+ * tiler heap context) and SET_EXCEPTION_HANDLER (its tiler OOM handler).
+ * Both are state of the queue, not of a stream, and no later stream sets
+ * them again. Over maliwddm every context of every process shares the KMD's
+ * one queue, so each context's draws ran with the heap and the OOM handler
+ * of whichever context was set up last; after that context went away (its
+ * heap destroyed, its handler BO freed and reused), and after every KMD
+ * reset (a new group, with no heap set at all), the next HEAP_OPERATION is
+ * CS_INSTR_INVALID. The board (2026-12-16, 00b0e13): CsfCsFatal 0x3149
+ * (0x49 CS_INSTR_INVALID, opcode 0x31 HEAP_OPERATION), MMU read faults in
+ * the kernel range where the heaps are, and a TDR every 3 s.
+ *
+ * So the first stream of each group is read here (it is csf_init_context's,
+ * a few MOVEs and those two instructions), what it set is kept, and every
+ * later render of the group starts with a stream of the shim's own that
+ * sets the same again (MOVE48 r72, HEAP_SET r72, MOVE48 r86, MOVE32 r88,
+ * SET_EXCEPTION_HANDLER, as csf_init_context does). Those registers are free
+ * between streams: Panfrost sets them only there.
+ */
+#define PTW_CS_MOVE48      1
+#define PTW_CS_MOVE32      2
+#define PTW_CS_SET_EXC     25
+#define PTW_CS_HEAP_SET    48
+#define PTW_CS_EXC_OOM     2       /* CS Exception Type: tiler OOM */
+#define PTW_SCAN_STREAMS   2       /* the init stream is the group's first */
+#define PTW_SCAN_INSTRS    1024
+
+/* The CPU view of len bytes at GPU address va, if a mapped BO holds them. */
+static const uint64_t *
+ptw_cpu_at(uint64_t va, uint64_t len)
+{
+   for (uint32_t i = 0; i < wbo_cap; i++) {
+      struct wbo *bo = &wbo[i];
+      if (bo->h && bo->cpu && va >= bo->va && va - bo->va < bo->size && len <= bo->size - (va - bo->va))
+         return (const uint64_t *)((uint8_t *)bo->cpu + (va - bo->va));
+   }
+   return NULL;
+}
+
+/* What a stream of group g sets of its queue's state. */
+static void
+ptw_scan(uint32_t g, uint64_t addr, uint32_t size)
+{
+   uint32_t regs[256] = {0};
+   uint32_t n = size / 8 < PTW_SCAN_INSTRS ? size / 8 : PTW_SCAN_INSTRS;
+   const uint64_t *ins = ptw_cpu_at(addr, (uint64_t)n * 8);
+
+   ptw_groups[g].scans++;
+   if (!ins) {
+      static volatile LONG said = 0;
+      if (InterlockedIncrement(&said) <= 8)
+         DebugPrintf("panthor-wddm: group %u: stream 0x%llx not mapped, its queue state is not known\n", g + 1,
+                     (unsigned long long)addr);
+      return;
+   }
+   for (uint32_t i = 0; i < n; i++) {
+      uint64_t v = ins[i];
+      uint32_t opc = (uint32_t)(v >> 56), a = (uint32_t)(v >> 40) & 0xff;
+      switch (opc) {
+      case PTW_CS_MOVE48: {
+         uint32_t r = (uint32_t)(v >> 48) & 0xff;
+         regs[r] = (uint32_t)v;
+         regs[(r + 1) & 0xff] = (uint32_t)(v >> 32) & 0xffff;
+         break;
+      }
+      case PTW_CS_MOVE32:
+         regs[(v >> 48) & 0xff] = (uint32_t)v;
+         break;
+      case PTW_CS_HEAP_SET:
+         ptw_groups[g].heap = regs[a] | (uint64_t)regs[(a + 1) & 0xff] << 32;
+         ptw_groups[g].has_heap = 1;
+         break;
+      case PTW_CS_SET_EXC:
+         if ((v & 0xff) == PTW_CS_EXC_OOM) {
+            ptw_groups[g].exc_addr = regs[a] | (uint64_t)regs[(a + 1) & 0xff] << 32;
+            ptw_groups[g].exc_len = regs[(v >> 32) & 0xff];
+            ptw_groups[g].has_exc = 1;
+         }
+         break;
+      default:
+         break;
+      }
+   }
+}
+
+/* The prologue of group g, made the first time it is needed: 1 and *c, or
+ * 0 when the group's state is not known (its renders then go as before). */
+static int
+ptw_prologue(uint32_t g, MW_CSF_COMMAND *c)
+{
+   unsigned dev = (unsigned)(wactive - wdevs);
+
+   if (!ptw_groups[g].has_heap && !ptw_groups[g].has_exc)
+      return 0;
+   if (ptw_groups[g].pro_bo && ptw_groups[g].pro_dev != dev)
+      return 0;       /* another device's BO is not in this one's lists */
+   if (!ptw_groups[g].pro_bo) {
+      struct drm_panfrost_create_bo pf = {0};
+      unsigned char saved[sizeof(shared_next)];
+      struct wbo *bo;
+      uint64_t *ins;
+      uint32_t n = 0;
+      int r;
+
+      /* Not a resource's BO: a shared or primary creation the runtime
+       * began waits for the BO Panfrost makes next. */
+      memcpy(saved, &shared_next, sizeof(saved));
+      memset(&shared_next, 0, sizeof(shared_next));
+      pf.size = 4096;
+      r = wddm_drm(MALIKM_NR_PANFROST_CREATE_BO, (uint8_t *)&pf, sizeof(pf));
+      memcpy(&shared_next, saved, sizeof(saved));
+      bo = r ? NULL : wddm_bo(pf.handle);
+      if (bo && !bo->cpu)
+         bo->cpu = w_lock(bo->h);
+      if (!bo || !bo->cpu) {
+         static volatile LONG said = 0;
+         if (InterlockedIncrement(&said) <= 8)
+            DebugPrintf("panthor-wddm: group %u: no BO for its queue state (%d)\n", g + 1, r);
+         if (bo) {
+            struct drm_gem_close gc = {pf.handle, 0};
+            (void)wddm_drm(MALIKM_NR_GEM_CLOSE, (uint8_t *)&gc, sizeof(gc));
+         }
+         ptw_groups[g].has_heap = ptw_groups[g].has_exc = 0;
+         return 0;
+      }
+      ins = bo->cpu;
+      if (ptw_groups[g].has_heap) {
+         ins[n++] = (uint64_t)PTW_CS_MOVE48 << 56 | 72ull << 48 | (ptw_groups[g].heap & 0xffffffffffffull);
+         ins[n++] = (uint64_t)PTW_CS_HEAP_SET << 56 | 72ull << 40;
+      }
+      if (ptw_groups[g].has_exc) {
+         ins[n++] = (uint64_t)PTW_CS_MOVE48 << 56 | 86ull << 48 | (ptw_groups[g].exc_addr & 0xffffffffffffull);
+         ins[n++] = (uint64_t)PTW_CS_MOVE32 << 56 | 88ull << 48 | ptw_groups[g].exc_len;
+         ins[n++] = (uint64_t)PTW_CS_SET_EXC << 56 | 86ull << 40 | 88ull << 32 | PTW_CS_EXC_OOM;
+      }
+      MemoryBarrier();
+      ptw_groups[g].pro_bo = pf.handle;
+      ptw_groups[g].pro_dev = dev;
+      ptw_groups[g].pro_va = bo->va;
+      ptw_groups[g].pro_size = n * 8;
+   }
+   memset(c, 0, sizeof(*c));
+   c->Type = MW_CMD_CSF;
+   c->StreamAddr = ptw_groups[g].pro_va;
+   c->StreamSize = ptw_groups[g].pro_size;
+   c->Gen = ptw_groups[g].gen_ok ? ptw_groups[g].gen + 1 : 0;
+   return 1;
+}
+
+/* GROUP_DESTROY: the group's prologue BO goes (after its last render, as
+ * every BO: GEM_CLOSE defers the destruction). */
+static void
+ptw_group_free(uint32_t g)
+{
+   if (ptw_groups[g].pro_bo && ptw_groups[g].pro_dev == (unsigned)(wactive - wdevs)) {
+      struct drm_gem_close gc = {ptw_groups[g].pro_bo, 0};
+      (void)wddm_drm(MALIKM_NR_GEM_CLOSE, (uint8_t *)&gc, sizeof(gc));
+   }
+   memset(&ptw_groups[g], 0, sizeof(ptw_groups[g]));
+}
+
 #define PTW_ARRAY_OK(len, a, elem) \
    (!(a)->count || ((a)->stride >= sizeof(elem) && (a)->array && (a)->array <= (len) && \
                     (uint64_t)(a)->count * (a)->stride <= (len) - (a)->array))
@@ -1684,7 +1862,8 @@ pt_wddm_drm_one(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
          ;
       if (i == PTW_GROUPS)
          return -MK_ENOSPC;
-      (void)ptw_escape(MW_CSF_OP_INFO, 0, NULL, 0, &info);
+      memset(&ptw_groups[i], 0, sizeof(ptw_groups[i]));
+      ptw_groups[i].gen_ok = ptw_escape(MW_CSF_OP_INFO, 0, NULL, 0, &info) == 0;
       ptw_groups[i].used = 1;
       ptw_groups[i].gen = info.ResetGen;
       a->group_handle = i + 1;
@@ -1694,7 +1873,7 @@ pt_wddm_drm_one(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
       uint32_t h = ((struct drm_panthor_group_destroy *)b)->group_handle;
       if (!h || h > PTW_GROUPS || !ptw_groups[h - 1].used)
          return -MK_EINVAL;
-      ptw_groups[h - 1].used = 0;
+      ptw_group_free(h - 1);
       return 0;
    }
    case MALIKM_NR_PANTHOR_GROUP_GET_STATE: {
@@ -1745,22 +1924,41 @@ pt_wddm_drm_one(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
          if (r)
             return r;
       }
-      for (uint32_t i = 0; i < a->queue_submits.count; i++) {
-         const struct drm_panthor_queue_submit *qs =
-            (const void *)(b + a->queue_submits.array + (size_t)i * a->queue_submits.stride);
-         if (!qs->stream_size)
-            continue;
-         memset(&cmds[n], 0, sizeof(cmds[n]));
-         cmds[n].Type = MW_CMD_CSF;
-         cmds[n].StreamAddr = qs->stream_addr;
-         cmds[n].StreamSize = qs->stream_size;
-         cmds[n].LatestFlush = qs->latest_flush;
-         if (++n == MW_MAX_CSF_COMMANDS) {
-            r = ptw_render(cmds, n);
-            if (r)
-               return r;
-            n = 0;
+      {
+         const uint32_t g = a->group_handle - 1;
+         /* Every render of the group starts with its queue state (above).
+          * The group's first stream is the one that sets it: read first,
+          * so that it goes with its own prologue too. */
+         uint32_t first = 0;
+         for (uint32_t i = 0; i < a->queue_submits.count && ptw_groups[g].scans < PTW_SCAN_STREAMS &&
+                               !ptw_groups[g].has_heap; i++) {
+            const struct drm_panthor_queue_submit *qs =
+               (const void *)(b + a->queue_submits.array + (size_t)i * a->queue_submits.stride);
+            if (qs->stream_size)
+               ptw_scan(g, qs->stream_addr, qs->stream_size);
          }
+         first = ptw_prologue(g, &cmds[0]) ? 1 : 0;
+         n = first;
+         for (uint32_t i = 0; i < a->queue_submits.count; i++) {
+            const struct drm_panthor_queue_submit *qs =
+               (const void *)(b + a->queue_submits.array + (size_t)i * a->queue_submits.stride);
+            if (!qs->stream_size)
+               continue;
+            memset(&cmds[n], 0, sizeof(cmds[n]));
+            cmds[n].Type = MW_CMD_CSF;
+            cmds[n].StreamAddr = qs->stream_addr;
+            cmds[n].StreamSize = qs->stream_size;
+            cmds[n].LatestFlush = qs->latest_flush;
+            cmds[n].Gen = ptw_groups[g].gen_ok ? ptw_groups[g].gen + 1 : 0;
+            if (++n == MW_MAX_CSF_COMMANDS) {
+               r = ptw_render(cmds, n);
+               if (r)
+                  return r;
+               n = first;      /* cmds[0], the prologue, stays */
+            }
+         }
+         if (n == first)
+            n = 0;              /* nothing after the prologue */
       }
       if (n) {
          r = ptw_render(cmds, n);

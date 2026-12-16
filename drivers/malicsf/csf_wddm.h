@@ -41,6 +41,7 @@ struct csf_wddm_cmd {
     u64 stream_addr;
     u32 stream_size;
     u32 queue;
+    u32 gen;                    /* reset_gen + 1 when the UMD context was made; 0: any */
 };
 
 struct csf_wddm_sub {
@@ -88,6 +89,8 @@ struct csf_wddm {
     u32 reset_gen, resets_group, resets_full, reset_failures;
     u32 submits, jobs, completions, refused, hung_seen;
     u32 cs_faults_seen, mmu_faults_seen, hangs, probes;
+    u32 stale;                  /* DMA buffers not run: built before the last reset */
+    u32 recoveries;             /* groups replaced by csf_wddm_recover, without a TDR */
 };
 
 /* csf_wddm_probe's answer. */
@@ -114,8 +117,10 @@ void csf_wddm_unmap(struct csf_wddm *w, u64 va);
 
 /* One DMA buffer: its jobs go on the queue now. -MK_EBUSY when
  * CSF_WDDM_DEPTH are in flight, -MK_EINVAL for a bad command. A job the
- * core refuses because the group has ended is accepted here and never
- * completes: the TDR that follows resets everything. */
+ * core refuses because the group has ended is accepted here and completes
+ * at csf_wddm_recover (or the TDR's reset). A buffer with a command whose
+ * gen is from before the last reset runs nothing (stale): its UMD context
+ * is being made again, and its tiler heap may be gone. */
 int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cmds, u32 n);
 
 /* Interrupts and timeouts: csf_service, then the submissions that are done.
@@ -148,6 +153,14 @@ int csf_wddm_hang(struct csf_wddm *w);
  * job) when va has no page table entry. */
 int csf_wddm_probe(struct csf_wddm *w, u64 va, u32 value, struct csf_wddm_probe *out);
 int csf_wddm_probe_done(struct csf_wddm *w, struct csf_wddm_probe *out);
+
+/* The group ended by itself (a CS fatal error, an MMU fault, the core's job
+ * timeout): it is reset now (csf_wddm_reset) instead of when dxgkrnl's TDR
+ * comes. Every submission still queued is done: the GPU no longer runs any
+ * of it. 1 and *fence (the newest submitted) if any was queued, else 0;
+ * nothing happens unless the group has ended (CSF_WDDM_HUNG). reset_gen
+ * moves on, so the UMD starts its contexts again, as after a TDR. */
+int csf_wddm_recover(struct csf_wddm *w, u32 *fence);
 
 /* The device is gone: its heaps go too. */
 void csf_wddm_owner_gone(struct csf_wddm *w, const void *owner);

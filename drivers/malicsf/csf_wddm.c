@@ -268,6 +268,21 @@ int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cm
         if (cmds[i].queue != 0 || !cmds[i].stream_addr || (cmds[i].stream_addr & 63) ||
             !cmds[i].stream_size || (cmds[i].stream_size & 7))
             return -MK_EINVAL;
+    /* Built before the last reset: dxgkrnl held it, or the worker had not
+     * taken it yet. Its context's group was refused since (the shim), and
+     * the context starts again with a new tiler heap; its streams name the
+     * old one, and on a fresh group they would run with no HEAP_SET at all
+     * (CS_INSTR_INVALID on the first HEAP_OPERATION, the board's 0x3149).
+     * Nothing of it runs; the fence completes with the one before it. */
+    for (i = 0; i < n; i++)
+        if (cmds[i].gen && cmds[i].gen - 1 != w->reset_gen) {
+            if (w->stale++ == 0)
+                csf_log(w->d, "CsfWddmFirstStaleGen", cmds[i].gen - 1);
+            if (w->stale <= 16 || !(w->stale & (w->stale - 1)))
+                csf_log(w->d, "CsfWddmStale", w->stale);
+            n = 0;
+            break;
+        }
     for (i = 0; i < n; i++) {
         struct {
             struct csf_group_submit_args a;
@@ -587,6 +602,27 @@ int csf_wddm_reset(struct csf_wddm *w)
     w->state = CSF_WDDM_UP;
     csf_log(d, "CsfWddmResetsGroup", w->resets_group);
     return 0;
+}
+
+int csf_wddm_recover(struct csf_wddm *w, u32 *fence)
+{
+    u32 last = w->last_submitted, queued = w->count;
+
+    if (!(w->state & CSF_WDDM_HUNG) || !w->d)
+        return 0;
+    w->recoveries++;
+    if (w->recoveries <= 16 || !(w->recoveries & (w->recoveries - 1)))
+        csf_log(w->d, "CsfWddmRecoveries", w->recoveries);
+    /* The group is terminated (or the MCU stopped) before anything is
+     * called done: the memory those fences cover is no longer in use. */
+    (void)csf_wddm_reset(w);
+    if (!queued)
+        return 0;
+    w->last_completed = last;
+    w->any_completed = 1;
+    w->completions += queued;
+    *fence = last;
+    return 1;
 }
 
 /* ---------------------------------------------------------------- */
