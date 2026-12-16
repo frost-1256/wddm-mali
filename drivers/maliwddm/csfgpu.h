@@ -25,6 +25,8 @@ typedef struct _MW_CSF_HOOKS {
     void (*Completed)(void *Owner, ULONG Fence);
     /* Nothing is left on the GPU: a preemption request may be answered. */
     void (*Idle)(void *Owner);
+    /* Every 5 s from the worker: the owner's own live trace (may be NULL). */
+    void (*Publish)(void *Owner);
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,
@@ -52,6 +54,10 @@ void MwCsfDpc(MW_CSF *C);
  * 0 for a buffer with no GPU work. Queued for the worker, in order. */
 NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Cmds, ULONG Count);
 ULONG MwCsfBusy(MW_CSF *C);
+
+/* Clean and invalidate the GPU's L2 and LSC (panthor_gpu_flush_caches):
+ * what the GPU wrote is in memory afterwards. PASSIVE or APC level. */
+NTSTATUS MwCsfFlushCaches(MW_CSF *C);
 
 /* An allocation's pages at its VA, and away again. */
 NTSTATUS MwCsfMap(MW_CSF *C, ULONG64 Va, const PFN_NUMBER *Pfn, ULONG Pages);

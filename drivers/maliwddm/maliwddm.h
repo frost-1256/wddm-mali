@@ -693,6 +693,31 @@ struct _MW_ADAPTER {
     LIST_ENTRY LiveAllocs;
     ULONG64 LiveSerial;
     ULONG PresentGone;          /* presents dropped: an allocation was destroyed first */
+    /* The present trace (command.c MwPtSample, published as Pt* by
+     * MwPtPublish): what the CPU copies into the firmware framebuffer
+     * carried. Written by the copy thread and by SubmitCommand. */
+    struct {
+        volatile LONG Seq;      /* copies traced */
+        ULONG Published;        /* Seq at the last publish */
+        ULONG BltFb, BltAlloc, Flip;    /* copies by kind */
+        ULONG BlackSrc, LitSrc; /* sampled source all zero, or not */
+        ULONG FirstMs, FirstBlackMs, FirstLitMs, LastBlackMs, LastLitMs;   /* since StartMs */
+        ULONG StartMs;          /* interrupt time at MwDisplayStart, in ms */
+        ULONG LastKind;         /* 1 blt into the framebuffer, 2 blt into an allocation, 3 flip copy */
+        ULONG64 LastSrcPa, LastDstPa, LastSrcGpuVa;
+        ULONG LastBytes;
+        ULONG LastSrcW, LastSrcH, LastSrcPitch, LastSrcFormat, LastSrcFlags;
+        ULONG LastNonZero;      /* of PT_SAMPLES source pixels across the middle row */
+        ULONG SrcPix, DstBefore, DstAfter;      /* the pixel at the middle of the copy */
+        ULONG FenceDone, FenceSubmitted;        /* at the copy */
+        ULONG FlushTried, FlushLit;     /* black flip sources: GPU caches cleaned, sampled again */
+        ULONG FlushFailed;
+    } Pt;
+    BOOLEAN PresentGpuFlush;    /* setting PresentGpuFlush */
+    /* display.c MwVopPeek: the RK3588 VOP2's windows, read only. */
+    PUCHAR VopPeekVa;
+    ULONG VopPeekLast[8][3], VopPeekMmu[2];
+    BOOLEAN VopPeekSeen;
     volatile LONG CopyBusy;
     volatile BOOLEAN CopyStop;
     PHYSICAL_ADDRESS ShownAddr;
@@ -877,6 +902,10 @@ static __inline void MwTickAdd(ULONG64 *Sum, ULONG64 *Max, ULONG64 Since)
 /* ---- trace: Seen_<ddi>, Fail_<ddi> in the device's registry key ---- */
 void MwLog(MW_ADAPTER *A, PCWSTR Name, ULONG Value);
 void MwLogHook(void *Owner, PCWSTR Name, ULONG Value);
+void MwPtPublish(MW_ADAPTER *A);
+void MwVopPeek(MW_ADAPTER *A);
+void MwVopPeekStart(MW_ADAPTER *A);
+void MwPtPublishHook(void *Owner);
 NTSTATUS MwRet(MW_ADAPTER *A, PCWSTR Name, NTSTATUS St);
 void MwEnter(MW_ADAPTER *A, PCWSTR Name);
 

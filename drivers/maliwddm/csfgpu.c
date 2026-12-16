@@ -71,6 +71,7 @@ struct _MW_CSF {
     volatile ULONG LastCompleted;
     ULONG64 PublishedAt;                /* interrupt time of the last live trace */
     ULONG PublishedJobs;
+    ULONG64 OwnerPublishedAt;           /* interrupt time of the last Hooks.Publish */
 
     struct csf_os Os;
     struct csf_dev Dev;
@@ -588,6 +589,24 @@ static void Work(MW_CSF *c)
         Log(c, L"CsfState", c->W.state);
         Log(c, L"CsfIrqs", (ULONG)c->Irqs);
     }
+    /* The owner's trace (the present trace), every 5 s whether jobs ran or
+     * not: a black screen with no GPU work is a case too. */
+    if (c->Hooks.Publish != NULL && KeQueryInterruptTime() - c->OwnerPublishedAt > 5ull * 10000000) {
+        c->OwnerPublishedAt = KeQueryInterruptTime();
+        c->Hooks.Publish(c->Hooks.Owner);
+    }
+}
+
+NTSTATUS MwCsfFlushCaches(MW_CSF *c)
+{
+    int r;
+
+    if (c == NULL || !c->LockReady)
+        return STATUS_DEVICE_NOT_READY;
+    OsLock(c);
+    r = csf_gpu_flush(&c->Dev);
+    OsUnlock(c);
+    return r == 0 ? STATUS_SUCCESS : STATUS_IO_TIMEOUT;
 }
 
 static VOID Worker(PVOID Ctx)

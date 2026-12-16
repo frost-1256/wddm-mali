@@ -357,6 +357,14 @@ NTSTATUS MwDisplayStart(MW_ADAPTER *A)
         return STATUS_UNSUCCESSFUL;
     MwLog(A, L"FbWidth", A->Fb.Width);
     MwLog(A, L"FbHeight", A->Fb.Height);
+    /* Where the CPU copies go, and in what (DXGK_DISPLAY_INFORMATION). */
+    MwLog(A, L"FbPaLow", A->Fb.PhysicAddress.LowPart);
+    MwLog(A, L"FbPaHigh", (ULONG)A->Fb.PhysicAddress.HighPart);
+    MwLog(A, L"FbPitch", A->Fb.Pitch);
+    MwLog(A, L"FbFormat", (ULONG)A->Fb.ColorFormat);
+    MwLog(A, L"FbTargetId", A->Fb.TargetId);
+    MwLog(A, L"FbAcpiId", A->Fb.AcpiId);
+    A->Pt.StartMs = (ULONG)(KeQueryInterruptTime() / 10000);
     A->SrcWidth = A->Fb.Width;
     A->SrcHeight = A->Fb.Height;
     A->RotDeg = 0;
@@ -376,6 +384,7 @@ NTSTATUS MwDisplayStart(MW_ADAPTER *A)
         return STATUS_INSUFFICIENT_RESOURCES;
     A->SourceVisible = TRUE;
     A->PathActive = TRUE;
+    MwVopPeekStart(A);
     /* HDMI hot-plug (hpd.c): the setting, and at level 3 the framebuffer for
      * the driver's own mode sets, which MwScanStart enters in the IOMMU. At
      * HdmiHpd 0 this reads the setting and does nothing else. */
@@ -402,9 +411,80 @@ NTSTATUS MwDisplayStart(MW_ADAPTER *A)
     return STATUS_SUCCESS;
 }
 
+/* ---- the RK3588's VOP2, read only (docs/G610-M4.md) ----
+ * The RK3588 row has no display path: the firmware's VOP2 scans out its GOP
+ * framebuffer and the driver copies into it. Which window is on and what it
+ * reads says whether that is the buffer the copies go to: Cluster0-3 and
+ * Esmart0-3 (enable bit, YRGB_MST, VIR; mainline rockchip_drm_vop2.h) and
+ * the two VOP IOMMUs' status (bit 0: paging on, then MST is an IO address).
+ * Logged at start and when a value changes (MwVopPeek, from MwPtPublish).
+ * Only while the firmware's display is on, so its power domain is. */
+#define RK3588_VOP_PA       0xFDD90000ull
+#define RK3588_VOP_SIZE     0x8000u
+#define RK3588_VOP_MMU0     0x7E00u
+#define RK3588_VOP_MMU1     0x7F00u
+
+static ULONG VopRd(MW_ADAPTER *A, ULONG Off)
+{
+    return READ_REGISTER_ULONG((volatile ULONG *)(A->VopPeekVa + Off));
+}
+
+void MwVopPeek(MW_ADAPTER *A)
+{
+    static const PCWSTR names[8] = { L"C0", L"C1", L"C2", L"C3", L"E0", L"E1", L"E2", L"E3" };
+    WCHAR n[24];
+
+    if (A->VopPeekVa == NULL)
+        return;
+    for (ULONG i = 0; i < 8; i++) {
+        BOOLEAN cluster = (BOOLEAN)(i < 4);
+        ULONG base = cluster ? 0x1000 + 0x200 * i : 0x1800 + 0x200 * (i - 4);
+        ULONG v[3];
+
+        v[0] = VopRd(A, base + (cluster ? 0x00 : 0x10));        /* CTRL0 / REGION0_CTRL */
+        v[1] = VopRd(A, base + (cluster ? 0x10 : 0x14));        /* YRGB_MST */
+        v[2] = VopRd(A, base + (cluster ? 0x18 : 0x1C));        /* VIR */
+        for (ULONG k = 0; k < 3; k++) {
+            if (A->VopPeekSeen && A->VopPeekLast[i][k] == v[k])
+                continue;
+            A->VopPeekLast[i][k] = v[k];
+            if (NT_SUCCESS(RtlStringCchPrintfW(n, RTL_NUMBER_OF(n), L"Vop%ws%ws", names[i],
+                                               k == 0 ? L"Ctrl" : k == 1 ? L"Mst" : L"Vir")))
+                MwLog(A, n, v[k]);
+        }
+    }
+    {
+        ULONG m0 = VopRd(A, RK3588_VOP_MMU0 + 4), m1 = VopRd(A, RK3588_VOP_MMU1 + 4);
+        if (!A->VopPeekSeen || m0 != A->VopPeekMmu[0])
+            MwLog(A, L"VopMmu0Status", m0);
+        if (!A->VopPeekSeen || m1 != A->VopPeekMmu[1])
+            MwLog(A, L"VopMmu1Status", m1);
+        A->VopPeekMmu[0] = m0;
+        A->VopPeekMmu[1] = m1;
+    }
+    A->VopPeekSeen = TRUE;
+}
+
+void MwVopPeekStart(MW_ADAPTER *A)
+{
+    PHYSICAL_ADDRESS pa;
+
+    /* PresentVopPeek (default 1): only on the CSF row (the RK3588). */
+    if (!MwSocHas(A, MK_SOC_CAP_CSF) || MwSetting(A, L"PresentVopPeek", 1) == 0)
+        return;
+    pa.QuadPart = (LONGLONG)RK3588_VOP_PA;
+    A->VopPeekVa = (PUCHAR)MmMapIoSpaceEx(pa, RK3588_VOP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    MwLog(A, L"VopPeek", A->VopPeekVa != NULL);
+    MwVopPeek(A);
+}
+
 void MwDisplayStop(MW_ADAPTER *A)
 {
     MwScanStop(A);
+    if (A->VopPeekVa != NULL) {
+        MmUnmapIoSpace(A->VopPeekVa, RK3588_VOP_SIZE);
+        A->VopPeekVa = NULL;
+    }
     if (A->Hdmi.Level >= 3) {
         MwHpdDisplayStop(A);
         return;

@@ -35,6 +35,9 @@
  * with hang the TDR test (docs/G610-M4.md). The default run (M1's job) is a
  * G52 job and does not apply there.
  *
+ * m5test stats prints the counters without running a job, and writes the
+ * driver's T_* registry trace.
+ *
  * Build: cl /W4 /I include tools\windows\m5test.c
  */
 #include <windows.h>
@@ -1082,6 +1085,12 @@ int main(int argc, char **argv)
     }
     if (argc >= 2 && strcmp(argv[1], "csf") == 0)
         return csf(adapter, argc >= 3 && strcmp(argv[2], "hang") == 0);
+    /* stats: the counters alone, no job (on a CSF Mali the default run's
+     * job-manager job does not apply); also writes the T_* registry trace. */
+    if (argc >= 2 && strcmp(argv[1], "stats") == 0) {
+        print_stats(adapter, "now");
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "mem") == 0)
         return mem(adapter);
     if (argc >= 2 && strcmp(argv[1], "wddm") == 0)

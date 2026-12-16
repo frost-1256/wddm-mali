@@ -74,6 +74,9 @@ void MwCommandSettings(MW_ADAPTER *A)
     /* VsyncTimer (default 1): the emulated vsync at the mode's own rate on
      * a high-resolution timer. 0: the 16 ms KTIMER it always was. */
     A->VsyncMode = MwSetting(A, L"VsyncTimer", 1) != 0 ? 1 : 0;
+    /* PresentGpuFlush (default 0): on a CSF Mali, clean the GPU's caches
+     * before every flip copy (ShowPrimary; docs/G610-M4.md). */
+    A->PresentGpuFlush = MwSetting(A, L"PresentGpuFlush", 0) != 0;
     A->SliceRead = TRUE;
 }
 
@@ -455,6 +458,150 @@ static void ClipRect(RECT *R, LONG W, LONG H)
     if (R->bottom > H) R->bottom = H;
 }
 
+/* ---- the present trace (Pt*, docs/G610-M4.md) ----
+ * What a CPU copy into the firmware framebuffer carried: where from and to,
+ * how many bytes, PT_SAMPLES source pixels across the copy's middle row
+ * (all zero is a black frame), and the middle pixel in the source and in
+ * the destination before and after. Any IRQL: no registry here (MwPtPublish
+ * writes it, at PASSIVE_LEVEL). */
+#define PT_SAMPLES 64
+
+static ULONG PtMs(const MW_ADAPTER *A)
+{
+    return (ULONG)(KeQueryInterruptTime() / 10000) - A->Pt.StartMs;
+}
+
+static ULONG64 PtPa(const MW_ALLOCATION *Alloc, PMDL Mdl)
+{
+    if (Alloc == NULL || Mdl == NULL)
+        return 0;
+    return (ULONG64)MmGetMdlPfnArray(Mdl)[Alloc->MdlPage] << PAGE_SHIFT;
+}
+
+/* Non-zero pixels of PT_SAMPLES across row y of the source, x0 to x1. */
+static ULONG PtNonZero(const UCHAR *Src, LONG Pitch, LONG X0, LONG X1, LONG Y)
+{
+    const ULONG *row = (const ULONG *)(Src + (SIZE_T)Y * Pitch);
+    ULONG n = 0;
+    LONG w = X1 - X0;
+
+    if (w <= 0)
+        return 0;
+    for (ULONG i = 0; i < PT_SAMPLES; i++)
+        if (row[X0 + (LONG)(((ULONG64)w * i) / PT_SAMPLES)] & 0x00FFFFFFu)
+            n++;
+    return n;
+}
+
+/* Before the copy of rectangle R (destination coordinates; the source is
+ * at R + (Dx, Dy)). Returns the sample count of lit pixels. */
+static ULONG PtBefore(MW_ADAPTER *A, ULONG Kind, const MW_ALLOCATION *SrcAlloc, PMDL SrcMdl,
+                      const UCHAR *Src, LONG SrcPitch, const UCHAR *Dst, LONG DstPitch,
+                      ULONG64 DstPa, const RECT *R, LONG Dx, LONG Dy)
+{
+    LONG mx = (R->left + R->right) / 2, my = (R->top + R->bottom) / 2;
+    ULONG nz = PtNonZero(Src, SrcPitch, R->left + Dx, R->right + Dx, my + Dy);
+    ULONG ms = PtMs(A);
+
+    if (A->Pt.Seq == 0)
+        A->Pt.FirstMs = ms;
+    if (Kind == 1)
+        A->Pt.BltFb++;
+    else if (Kind == 2)
+        A->Pt.BltAlloc++;
+    else
+        A->Pt.Flip++;
+    if (nz == 0) {
+        if (A->Pt.BlackSrc++ == 0)
+            A->Pt.FirstBlackMs = ms;
+        A->Pt.LastBlackMs = ms;
+    } else {
+        if (A->Pt.LitSrc++ == 0)
+            A->Pt.FirstLitMs = ms;
+        A->Pt.LastLitMs = ms;
+    }
+    A->Pt.LastKind = Kind;
+    A->Pt.LastSrcPa = PtPa(SrcAlloc, SrcMdl);
+    A->Pt.LastDstPa = DstPa;
+    A->Pt.LastSrcGpuVa = SrcAlloc != NULL ? SrcAlloc->GpuVa : 0;
+    A->Pt.LastBytes = (ULONG)((R->right - R->left) * (R->bottom - R->top) * 4);
+    A->Pt.LastSrcW = SrcAlloc != NULL ? SrcAlloc->Width : 0;
+    A->Pt.LastSrcH = SrcAlloc != NULL ? SrcAlloc->Height : 0;
+    A->Pt.LastSrcPitch = (ULONG)SrcPitch;
+    A->Pt.LastSrcFormat = SrcAlloc != NULL ? (ULONG)SrcAlloc->Format : 0;
+    A->Pt.LastSrcFlags = SrcAlloc != NULL ? SrcAlloc->Flags : 0;
+    A->Pt.LastNonZero = nz;
+    A->Pt.SrcPix = *((const ULONG *)(Src + (SIZE_T)(my + Dy) * SrcPitch) + mx + Dx);
+    A->Pt.DstBefore = *((const volatile ULONG *)(Dst + (SIZE_T)my * DstPitch) + mx);
+    A->Pt.FenceDone = A->LastCompletedFence;
+    A->Pt.FenceSubmitted = A->LastSubmittedFence;
+    InterlockedIncrement(&A->Pt.Seq);
+    return nz;
+}
+
+static void PtAfter(MW_ADAPTER *A, const UCHAR *Dst, LONG DstPitch, const RECT *R)
+{
+    LONG mx = (R->left + R->right) / 2, my = (R->top + R->bottom) / 2;
+
+    KeMemoryBarrier();
+    A->Pt.DstAfter = *((const volatile ULONG *)(Dst + (SIZE_T)my * DstPitch) + mx);
+}
+
+void MwPtPublish(MW_ADAPTER *A)
+{
+    MwVopPeek(A);
+    if ((ULONG)A->Pt.Seq == A->Pt.Published)
+        return;
+    A->Pt.Published = (ULONG)A->Pt.Seq;
+    MwLog(A, L"PtCopies", A->Pt.Published);
+    MwLog(A, L"PtBltFb", A->Pt.BltFb);
+    MwLog(A, L"PtBltAlloc", A->Pt.BltAlloc);
+    MwLog(A, L"PtFlip", A->Pt.Flip);
+    MwLog(A, L"PtBlackSrc", A->Pt.BlackSrc);
+    MwLog(A, L"PtLitSrc", A->Pt.LitSrc);
+    MwLog(A, L"PtFirstMs", A->Pt.FirstMs);
+    MwLog(A, L"PtFirstBlackMs", A->Pt.FirstBlackMs);
+    MwLog(A, L"PtFirstLitMs", A->Pt.FirstLitMs);
+    MwLog(A, L"PtLastBlackMs", A->Pt.LastBlackMs);
+    MwLog(A, L"PtLastLitMs", A->Pt.LastLitMs);
+    MwLog(A, L"PtLastKind", A->Pt.LastKind);
+    MwLog(A, L"PtLastSrcPaLow", (ULONG)A->Pt.LastSrcPa);
+    MwLog(A, L"PtLastSrcPaHigh", (ULONG)(A->Pt.LastSrcPa >> 32));
+    MwLog(A, L"PtLastDstPaLow", (ULONG)A->Pt.LastDstPa);
+    MwLog(A, L"PtLastDstPaHigh", (ULONG)(A->Pt.LastDstPa >> 32));
+    MwLog(A, L"PtLastSrcGpuVaLow", (ULONG)A->Pt.LastSrcGpuVa);
+    MwLog(A, L"PtLastBytes", A->Pt.LastBytes);
+    MwLog(A, L"PtLastSrcW", A->Pt.LastSrcW);
+    MwLog(A, L"PtLastSrcH", A->Pt.LastSrcH);
+    MwLog(A, L"PtLastSrcPitch", A->Pt.LastSrcPitch);
+    MwLog(A, L"PtLastSrcFormat", A->Pt.LastSrcFormat);
+    MwLog(A, L"PtLastSrcFlags", A->Pt.LastSrcFlags);
+    MwLog(A, L"PtLastNonZero", A->Pt.LastNonZero);
+    MwLog(A, L"PtSrcPix", A->Pt.SrcPix);
+    MwLog(A, L"PtDstBefore", A->Pt.DstBefore);
+    MwLog(A, L"PtDstAfter", A->Pt.DstAfter);
+    MwLog(A, L"PtFenceDone", A->Pt.FenceDone);
+    MwLog(A, L"PtFenceSubmitted", A->Pt.FenceSubmitted);
+    MwLog(A, L"PtFlushTried", A->Pt.FlushTried);
+    MwLog(A, L"PtFlushLit", A->Pt.FlushLit);
+    MwLog(A, L"PtFlushFailed", A->Pt.FlushFailed);
+    MwLog(A, L"PtPresents", A->Presents);
+    MwLog(A, L"PtPresentFlips", A->PresentFlips);
+    MwLog(A, L"PtPresentBlts", A->PresentBlts);
+    MwLog(A, L"PtPresentFills", A->PresentFills);
+    MwLog(A, L"PtPresentSkips", A->PresentSkips);
+    MwLog(A, L"PtPresentGone", A->PresentGone);
+    MwLog(A, L"PtFlips", A->Flips);
+    MwLog(A, L"PtFlipCopies", A->FlipCopies);
+    MwLog(A, L"PtFlipCopySkips", A->FlipCopySkips);
+    MwLog(A, L"PtLastPath", A->LastPath);
+}
+
+void MwPtPublishHook(void *Owner)
+{
+    MwPtPublish((MW_ADAPTER *)Owner);
+}
+
 /* Carry out a present on the CPU. 32-bit pixels only. Both allocations
  * are pinned (DoPresent). */
 static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl, PMDL DstMdl)
@@ -559,6 +706,10 @@ static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl,
             }
             continue;
         }
+        if (i == 0 && Op->Kind == MW_PRESENT_BLT)
+            (void)PtBefore(A, dst == A->FbVa ? 1 : 2, Op->Src, SrcMdl, src, srcPitch, dst, dstPitch,
+                           dst == A->FbVa ? (ULONG64)A->Fb.PhysicAddress.QuadPart : PtPa(Op->Dst, DstMdl),
+                           &r, dx, dy);
         for (LONG y = r.top; y < r.bottom; y++) {
             ULONG *d = (ULONG *)(dst + (SIZE_T)y * dstPitch) + r.left;
             if (Op->Kind == MW_PRESENT_BLT) {
@@ -570,6 +721,8 @@ static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl,
                     d[x] = Op->Color;
             }
         }
+        if (i == 0 && Op->Kind == MW_PRESENT_BLT)
+            PtAfter(A, dst, dstPitch, &r);
     }
     if (Op->Kind == MW_PRESENT_BLT)
         A->PresentBlts++;
@@ -1090,8 +1243,29 @@ static void ShowPrimary(MW_ADAPTER *A, MW_ALLOCATION *P)
     w = min(P->Width ? P->Width : sw, sw);
     h = min(P->Height ? P->Height : sh, sh);
     pitch = P->Pitch ? P->Pitch : w * 4;
-    for (ULONG y = 0; y < h; y++)
-        RtlCopyMemory(A->FbVa + (SIZE_T)y * A->Fb.Pitch, src + (SIZE_T)y * pitch, (SIZE_T)w * 4);
+    {
+        RECT r = {0, 0, (LONG)w, (LONG)h};
+        ULONG nz;
+
+        /* On a CSF Mali (docs/G610-M4.md): PresentGpuFlush 1 cleans the
+         * GPU's caches before every flip copy. Without it, a black source
+         * is cleaned and sampled again (PtFlushTried, PtFlushLit), the
+         * first 16 times: lit after it means the frame sat in the GPU's L2. */
+        if (A->Csf != NULL && A->PresentGpuFlush && !NT_SUCCESS(MwCsfFlushCaches(A->Csf)))
+            A->Pt.FlushFailed++;
+        nz = PtBefore(A, 3, P, P->Mdl, src, (LONG)pitch, A->FbVa, (LONG)A->Fb.Pitch,
+                      (ULONG64)A->Fb.PhysicAddress.QuadPart, &r, 0, 0);
+        if (nz == 0 && A->Csf != NULL && A->Pt.FlushTried < 16) {
+            A->Pt.FlushTried++;
+            if (!NT_SUCCESS(MwCsfFlushCaches(A->Csf)))
+                A->Pt.FlushFailed++;
+            else if (PtNonZero(src, (LONG)pitch, 0, (LONG)w, (LONG)h / 2) != 0)
+                A->Pt.FlushLit++;
+        }
+        for (ULONG y = 0; y < h; y++)
+            RtlCopyMemory(A->FbVa + (SIZE_T)y * A->Fb.Pitch, src + (SIZE_T)y * pitch, (SIZE_T)w * 4);
+        PtAfter(A, A->FbVa, (LONG)A->Fb.Pitch, &r);
+    }
     A->FlipCopies++;
     A->LastPath = 2;
     MwTickAdd(&A->FlipCopyTicks, &A->FlipCopyMaxTicks, t0);
@@ -1500,6 +1674,7 @@ void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H)
     H->Log = MwLogHook;
     H->Completed = CsfCompleted;
     H->Idle = CsfIdle;
+    H->Publish = MwPtPublishHook;
 }
 
 NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMITCOMMAND *Arg)
