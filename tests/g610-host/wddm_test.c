@@ -35,6 +35,7 @@ static struct sim_cfg good_cfg(void)
     c.glb_version = 0x01050000;
     c.group_num = 8;
     c.check_frees = 1;
+    c.clock_step_us = 1;                /* the clock moves between reads, as on the board */
     return c;
 }
 
@@ -293,6 +294,129 @@ static void test_tdr(void)
     stop(&t);
 }
 
+/*
+ * DMA buffers back to back, the way copytest submits on the board: several
+ * in the ring before the worker polls. The WDDM path completes and times out
+ * jobs through the core's csf_service(), so the stale clock fixed in
+ * c2f8d77 (the job that became the head in a pass killed by that pass) and
+ * the doorbell retry of fd5e93b apply to it as to malicsf's ioctls.
+ */
+static void test_back_to_back(void)
+{
+    struct wctx t;
+    struct alloc cs, hang, data;
+    struct csf_wddm_cmd c[4], h;
+    struct sim_cfg cfg;
+    u32 fence = 10;
+    u64 v = 0;
+
+    puts("== csf_wddm: DMA buffers back to back (copytest), 6 rounds of 4, polled once per round");
+    CHECK_EQ(start(&t, good_cfg()), 0);
+    CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+    CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+    for (u32 r = 0; r < 6; r++) {
+        for (u32 i = 0; i < 4; i++) {
+            struct alloc part = cs;
+
+            part.mem.kva = (u8 *)cs.mem.kva + i * 0x100;
+            c[i].stream_addr = cs.va + i * 0x100;
+            c[i].stream_size = stream_store(&part, data.va + i * 4, (r << 8) | i);
+            c[i].queue = 0;
+        }
+        CHECK_EQ(csf_wddm_submit(&t.w, fence + 1, &c[0], 1), 0);
+        CHECK_EQ(csf_wddm_submit(&t.w, fence + 2, &c[1], 2), 0);    /* two jobs, one fence */
+        CHECK_EQ(csf_wddm_submit(&t.w, fence + 3, NULL, 0), 0);     /* a present */
+        CHECK_EQ(csf_wddm_submit(&t.w, fence + 4, &c[3], 1), 0);
+        fence += 4;
+        CHECK_EQ(poll_for(&t, 4, 100), fence);
+        CHECK_EQ(csf_wddm_busy(&t.w), 0);
+        for (u32 i = 0; i < 4; i++)
+            CHECK_EQ(((u32 *)data.mem.kva)[i], (r << 8) | i);
+    }
+    CHECK_EQ(t.w.jobs, 6 * 4);
+    CHECK_EQ(t.h.dev.jobs_done, 6 * 4);
+    CHECK_EQ(t.h.dev.jobs_timed_out, 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    CHECK_EQ(t.w.refused, 0);
+    alloc_free(&t, &cs);
+    alloc_free(&t, &data);
+    stop(&t);
+
+    /* c2f8d77 through the worker: A completes and B, behind it in the ring
+     * and still running, becomes the head in the same csf_service() pass.
+     * B must not be timed out by that pass's clock reading. */
+    puts("== csf_wddm: the DMA buffer whose job becomes the head in a poll is not timed out by it");
+    cfg = good_cfg();
+    cfg.stall_runs = 1;
+    CHECK_EQ(start(&t, cfg), 0);
+    CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+    CHECK_EQ(alloc_map(&t, &hang, VA_STREAM + 0x10000, 0x1000), 0);
+    CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+    ((u64 *)hang.mem.kva)[0] = op(4);       /* RUN_COMPUTE, which never ends here */
+    h.stream_addr = hang.va;
+    h.stream_size = 8;
+    h.queue = 0;
+    c[0].stream_addr = VA_STREAM;
+    c[0].stream_size = stream_store(&cs, VA_DATA, 7);
+    c[0].queue = 0;
+    CHECK_EQ(csf_wddm_submit(&t.w, 1, &c[0], 1), 0);
+    CHECK_EQ(csf_wddm_submit(&t.w, 2, &h, 1), 0);
+    CHECK_EQ(csf_wddm_poll(&t.w, &fence), 1);
+    CHECK_EQ(fence, 1);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 7);
+    CHECK_EQ(t.h.dev.jobs_timed_out, 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    /* Half a second of polling: B is still running, nothing has ended. */
+    CHECK_EQ(poll_for(&t, 50, 10000), 0);
+    CHECK_EQ(t.h.dev.jobs_timed_out, 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    CHECK_EQ(csf_wddm_busy(&t.w), 1);
+    /* It still times out 5 s on, with an age that is a time. */
+    CHECK_EQ(poll_for(&t, 60, 100000), 0);
+    CHECK_EQ(t.h.dev.jobs_timed_out, 1);
+    CHECK(log_get("CsfToUs", &v) && v > 5000000 && v < 6000000);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP | CSF_WDDM_HUNG);
+    CHECK_EQ(csf_wddm_reset(&t.w), 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    alloc_free(&t, &cs);
+    alloc_free(&t, &hang);
+    alloc_free(&t, &data);
+    stop(&t);
+
+    /* fd5e93b through the worker: a lost user doorbell is rung again, the
+     * DMA buffer completes, and no TDR is needed. Nothing is submitted
+     * behind it, whose doorbell would make the firmware look at the ring. */
+    puts("== csf_wddm: a lost doorbell is rung again, and the next DMA buffer is not held up");
+    cfg = good_cfg();
+    CHECK_EQ(start(&t, cfg), 0);
+    CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+    CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+    c[0].stream_addr = VA_STREAM;
+    c[0].stream_size = stream_store(&cs, VA_DATA, 0x11);
+    CHECK_EQ(csf_wddm_submit(&t.w, 1, &c[0], 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 100), 1);
+    t.h.sim.cfg.drop_user_doorbells = 1;
+    {
+        struct alloc part = cs;
+
+        part.mem.kva = (u8 *)cs.mem.kva + 0x100;
+        c[1].stream_addr = VA_STREAM + 0x100;
+        c[1].stream_size = stream_store(&part, VA_DATA + 4, 0x22);
+        c[1].queue = 0;
+    }
+    CHECK_EQ(csf_wddm_submit(&t.w, 2, &c[1], 1), 0);
+    CHECK_EQ(poll_for(&t, 50, 10000), 2);   /* no later doorbell to cover for it */
+    CHECK_EQ(((u32 *)data.mem.kva)[1], 0x22);
+    CHECK_EQ(t.h.dev.doorbell_retries, 1);
+    CHECK_EQ(csf_wddm_submit(&t.w, 3, &c[0], 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 100), 3);
+    CHECK_EQ(t.h.dev.jobs_timed_out, 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    alloc_free(&t, &cs);
+    alloc_free(&t, &data);
+    stop(&t);
+}
+
 static void test_mmu_fault(void)
 {
     struct wctx t;
@@ -409,6 +533,7 @@ int main(int argc, char **argv)
     }
     test_bringup_and_jobs();
     test_tdr();
+    test_back_to_back();
     test_mmu_fault();
     test_escape();
     free(fw);
