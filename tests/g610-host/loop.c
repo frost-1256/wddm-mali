@@ -80,6 +80,7 @@ static BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *ctx)
     c.shader_present = 0x50005;
     c.glb_version = 0x01050000;
     c.group_num = 8;
+    c.clock_step_us = 1;                /* the clock moves between reads, as on the board */
     c.tiler_bytes = tb ? strtoull(tb, NULL, 0) : 0;
     kmd_host_init(&host, &c);
     log_quiet = 1;

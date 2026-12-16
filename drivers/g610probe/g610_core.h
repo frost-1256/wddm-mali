@@ -255,6 +255,9 @@ struct g610_plat {
     u32 timer_hz;
     void (*log)(void *ctx, const char *name, u64 val);
     void (*msg)(void *ctx, const char *text);
+    /* GLB_PWROFF_TIMER in microseconds: how long the firmware leaves idle
+     * shader cores powered. 0: panthor's PWROFF_HYSTERESIS_US. */
+    u32 pwroff_us;
 };
 
 /* ---- MCU VM: page tables plus the firmware's sections ---- */

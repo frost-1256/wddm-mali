@@ -39,6 +39,7 @@ static struct sim_cfg good_cfg(void)
     c.glb_version = 0x01050000;
     c.group_num = 8;
     c.check_frees = 1;
+    c.clock_step_us = 1;
     return c;
 }
 
@@ -1286,6 +1287,143 @@ static void test_faults(void)
         CHECK_EQ(gs.state, CSF_GROUP_STATE_TIMEDOUT);
         CHECK_EQ(t.h.dev.jobs_timed_out, 1);
     }
+    /* The report says where the stream stood: in the CALLed stream, on the
+     * RUN_COMPUTE; it had fetched the job, so no second doorbell. */
+    {
+        u64 v = 0;
+
+        CHECK_EQ(t.h.dev.slow_jobs, 1);
+        CHECK_EQ(t.h.dev.doorbell_retries, 0);
+        CHECK(log_get("CsfToCmdPtr", &v) && v == s.cs.va);
+        CHECK(log_get("CsfToInstr", &v) && v == op(4));
+        CHECK(log_get("CsfToStatusUpdated", &v) && v == 1);
+        CHECK(log_get("CsfToSeqno", &v) && v == 1);
+        CHECK(log_get("CsfToSyncSeqno", &v) && v == 0);
+        CHECK(log_get("CsfToUs", &v) && v > 5000000);
+        CHECK(log_get("CsfSlowInstr", &v) && v == op(4));
+        CHECK(log_get("CsfSlowUs", &v) && v > 1000000 && v < 5000000);
+    }
+    stop(&t);
+
+    /* The board's copytest: jobs ran past the 5 s timeout with no fault of
+     * any kind. A doorbell the firmware never answered looks exactly like
+     * that: the job sits in the ring, unfetched, until the group is killed. */
+    puts("== malicsf: a doorbell nobody answered: rung again after 100 ms, no timeout");
+    c = good_cfg();
+    c.drop_user_doorbells = 1;
+    CHECK_EQ(start(&t, c), 0);
+    vm = vm_create(&t, NULL);
+    s.cs = mkbuf(&t, vm, 0x10000, 0, CSF_BIND_MAP_NOEXEC);
+    data = mkbuf(&t, vm, 0x1000, 0, CSF_BIND_MAP_NOEXEC);
+    g = group_create(&t, vm, 1, NULL);
+    so = so_create(&t, 0);
+    s_begin(&s);
+    s_put(&s, i_move48(80, data.va));
+    s_put(&s, i_move32(10, 0x1234));
+    s_put(&s, i_store(10, 80, 1, 0));
+    s_put(&s, i_wait(1));
+    pt = 1;
+    CHECK_EQ(submit(&t, g, 0, s.cs.va, s.n * 8, (struct csf_sync_op[]){{CSF_SYNC_OP_SIGNAL | 1, so, 1}}, 1), 0);
+    CHECK_EQ(t.h.sim.dropped_doorbells, 1);
+    CHECK_EQ(((u32 *)data.cpu)[0], 0);
+    CHECK_EQ(so_wait(&t, &so, &pt, 1, 0, 10000000000ll, NULL), 0);
+    CHECK_EQ(((u32 *)data.cpu)[0], 0x1234);
+    {
+        struct csf_group_get_state_args gs = {g, 0, 0, 0};
+        u64 v = 0;
+
+        CHECK_EQ(drm(&t, MALIKM_NR_PANTHOR_GROUP_GET_STATE, &gs, sizeof(gs)), 0);
+        CHECK_EQ(gs.state, 0);
+        CHECK_EQ(t.h.dev.jobs_timed_out, 0);
+        CHECK_EQ(t.h.dev.jobs_done, 1);
+        CHECK_EQ(t.h.dev.doorbell_retries, 1);
+        CHECK(log_get("CsfDoorbellRetries", &v) && v == 1);
+        CHECK(log_get("CsfRetryRbOutExtract", &v) && v == 0);
+        CHECK(log_get("CsfRetryRingEnd", &v) && v == CSF_RING_JOB_INSTRS * 8);
+        CHECK(log_get("CsfRetryUs", &v) && v > 100000 && v < 1000000);
+        CHECK_EQ(t.h.dev.slow_jobs, 0);
+        CHECK(log_get("CsfRetrySyncSeqno", &v) && v == 0);
+    }
+    /* The next job is not held up. */
+    s_begin(&s);
+    s_put(&s, i_move48(80, data.va));
+    s_put(&s, i_move32(10, 0x5678));
+    s_put(&s, i_store(10, 80, 1, 0));
+    s_put(&s, i_wait(1));
+    pt = 2;
+    CHECK_EQ(submit(&t, g, 0, s.cs.va, s.n * 8, (struct csf_sync_op[]){{CSF_SYNC_OP_SIGNAL | 1, so, 2}}, 1), 0);
+    CHECK_EQ(so_wait(&t, &so, &pt, 1, 0, 1000000000ll, NULL), 0);
+    CHECK_EQ(((u32 *)data.cpu)[0], 0x5678);
+    CHECK_EQ(t.h.dev.doorbell_retries, 1);
+    stop(&t);
+
+    /* The board's second copytest run: jobs killed as TIMEDOUT that had
+     * completed (CsfToSeqno == CsfToSyncSeqno, ring consumed, CsfToUs -1).
+     * csf_service() read the clock once; queue_complete() then made the next
+     * job the head with a later start_us, and now - start_us wrapped. Here:
+     * A completes, B (behind it in the ring, still running) becomes the head
+     * in the same pass. B must not time out at once. */
+    puts("== malicsf: the job that becomes the head in a service pass is not timed out by it");
+    c = good_cfg();
+    c.stall_runs = 1;
+    CHECK_EQ(start(&t, c), 0);
+    vm = vm_create(&t, NULL);
+    s.cs = mkbuf(&t, vm, 0x10000, 0, CSF_BIND_MAP_NOEXEC);
+    data = mkbuf(&t, vm, 0x1000, 0, CSF_BIND_MAP_NOEXEC);
+    g = group_create(&t, vm, 1, NULL);
+    so = so_create(&t, 0);
+    s_begin(&s);
+    s_put(&s, i_move48(80, data.va));
+    s_put(&s, i_move32(10, 7));
+    s_put(&s, i_store(10, 80, 1, 0));
+    s_put(&s, i_wait(1));
+    while (s.n < 8)
+        s_put(&s, op(0));           /* job B starts on the next 64-byte line */
+    s_put(&s, op(4));               /* job B: RUN_COMPUTE, which never ends here */
+    CHECK_EQ(submit(&t, g, 0, s.cs.va, 4 * 8, (struct csf_sync_op[]){{CSF_SYNC_OP_SIGNAL | 1, so, 1}}, 1), 0);
+    CHECK_EQ(submit(&t, g, 0, s.cs.va + 64, 8, (struct csf_sync_op[]){{CSF_SYNC_OP_SIGNAL | 1, so, 2}}, 1), 0);
+    CHECK_EQ(((u32 *)data.cpu)[0], 7);     /* A ran, B is in the ring behind it */
+    pt = 1;
+    CHECK_EQ(so_wait(&t, &so, &pt, 1, 0, 1000000000ll, NULL), 0);
+    pt = 2;
+    CHECK_EQ(so_wait(&t, &so, &pt, 1, 0, 500000000ll, NULL), -MK_ETIME);
+    {
+        struct csf_group_get_state_args gs = {g, 0, 0, 0};
+
+        CHECK_EQ(drm(&t, MALIKM_NR_PANTHOR_GROUP_GET_STATE, &gs, sizeof(gs)), 0);
+        CHECK_EQ(gs.state, 0);
+        CHECK_EQ(t.h.dev.jobs_timed_out, 0);
+        CHECK_EQ(t.h.dev.jobs_done, 1);
+    }
+    /* It still times out 5 s on, with an age that is a time. */
+    CHECK_EQ(so_wait(&t, &so, &pt, 1, 0, 10000000000ll, NULL), 0);
+    {
+        u64 v = 0;
+
+        CHECK_EQ(t.h.dev.jobs_timed_out, 1);
+        CHECK(log_get("CsfToUs", &v) && v > 5000000 && v < 6000000);
+    }
+    stop(&t);
+}
+
+/* PwroffTimerUs: the board knob for how long idle shader cores stay on. */
+static void test_pwroff(void)
+{
+    struct tctx t;
+    struct sim_cfg c = good_cfg();
+    u64 v = 0;
+
+    puts("== malicsf: PwroffTimerUs sets GLB_PWROFF_TIMER (0: panthor's 10 ms)");
+    CHECK_EQ(start(&t, c), 0);
+    CHECK(log_get("GlbPoweroffTimer", &v) && v == 235);     /* 10 ms at 24 MHz, in 1024 ticks */
+    stop(&t);
+    memset(&t, 0, sizeof(t));
+    kmd_host_init(&t.h, &c);
+    log_reset();
+    t.h.os.p.pwroff_us = 2000000;
+    CHECK_EQ(csf_init(&t.h.dev, &t.h.os, fw, fw_size), 0);
+    csf_file_open(&t.h.dev, &t.f);
+    CHECK(log_get("GlbPoweroffTimer", &v) && v == 46875);   /* 2 s */
     stop(&t);
 }
 
@@ -1394,6 +1532,7 @@ int main(int argc, char **argv)
     test_heap();
     test_mesa_context();
     test_faults();
+    test_pwroff();
     test_limits();
     test_fini_open();
     free(fw);

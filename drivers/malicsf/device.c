@@ -811,12 +811,18 @@ static void OsInit(PDEVICE_CONTEXT c)
 NTSTATUS CsfEvtD0EntryPostInterruptsEnabled(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
 {
     PDEVICE_CONTEXT c = GetContext(Device);
+    ULONG val;
     int r;
 
     UNREFERENCED_PARAMETER(PreviousState);
     if (c->Skip || !c->Gpu || !c->Fw)
         return STATUS_SUCCESS;
     OsInit(c);
+    /* PwroffTimerUs (DWORD): how long idle shader cores stay powered. */
+    if (RegGetDword(c, L"PwroffTimerUs", &val) && val) {
+        c->Os.p.pwroff_us = val;
+        PlatLog(c, "PwroffTimerUsUsed", val);
+    }
     OsLock(c);
     r = csf_init(&c->Dev, &c->Os, c->Fw, c->FwSize);
     OsUnlock(c);

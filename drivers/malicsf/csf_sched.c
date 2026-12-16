@@ -10,6 +10,8 @@
 #define CTX(d)                  ((d)->os->p.ctx)
 #define CSG_ACK_TIMEOUT_US      100000u     /* panthor's csgs_upd_ctx_apply_locked() */
 #define JOB_TIMEOUT_US          5000000ull  /* panthor's JOB_TIMEOUT_MS */
+#define CSF_SLOW_JOB_US         1000000ull  /* a job this long gets a report */
+#define CSF_UNFETCHED_US        100000ull   /* a job the CS has not fetched by then gets a second doorbell */
 #define SUBMIT_WAIT_US          (10ull * 1000 * 1000)
 
 /* ---------------------------------------------------------------- */
@@ -1250,6 +1252,169 @@ static void queue_complete(struct csf_dev *d, struct csf_queue *q)
 }
 
 /* ---------------------------------------------------------------- */
+/* Slow and timed-out jobs: what the stream was doing                */
+/* ---------------------------------------------------------------- */
+
+static void logp(struct csf_dev *d, const char *pfx, const char *name, u64 v)
+{
+    char n[40];
+    usize i = 0, k;
+
+    for (k = 0; pfx[k] && i < sizeof(n) - 1; k++)
+        n[i++] = pfx[k];
+    for (k = 0; name[k] && i < sizeof(n) - 1; k++)
+        n[i++] = name[k];
+    n[i] = 0;
+    csf_log(d, n, v);
+}
+
+/* How long j has been the head of its queue. start_us can be later than a
+ * now taken before queue_complete() made j the head: that is 0, not a
+ * wrapped u64 that looks like a timeout. */
+static u64 job_age(const struct csf_job *j, u64 now)
+{
+    return now > j->start_us ? now - j->start_us : 0;
+}
+
+/* Make the firmware write the CS status words of the slot's streams. 0 or -1. */
+static int cs_status_update(struct csf_dev *d, u32 slot)
+{
+    struct csf_slot *s = &d->slots[slot];
+
+    toggle(s->csg_in, CSG_IN_REQ, s->csg_out, CSG_OUT_ACK, CSG_STATUS_UPDATE);
+    ring_csg_doorbell(d, slot);
+    return csg_wait(d, slot, CSG_STATUS_UPDATE);
+}
+
+/* The u64 the stream would execute at va: the ring, or a BO of the VM. */
+static u64 peek_instr(struct csf_queue *q, u64 va)
+{
+    u64 v = 0;
+
+    if (va >= q->ring_va && va + 8 <= q->ring_va + q->ring_size && !(va & 7))
+        return ((volatile const u64 *)q->ring.kva)[(va - q->ring_va) / 8];
+    if (csf_vm_peek64(q->g->vm, va, &v))
+        return ~0ull;
+    return v;
+}
+
+/*
+ * The head job of q has run for long: write what the stream, the ring and
+ * the GPU look like under pfx ("CsfRetry" at the first doorbell retry,
+ * "CsfSlow" after CSF_SLOW_JOB_US, "CsfTo" at the timeout). The CS status
+ * words are only current after a CSG STATUS_UPDATE (panthor's
+ * csg_slot_sync_queues_state_locked()).
+ */
+static void job_report(struct csf_dev *d, struct csf_queue *q, const struct csf_job *j, const char *pfx, u64 now)
+{
+    struct csf_group *g = q->g;
+    struct csf_slot *s = &d->slots[g->slot];
+    volatile const u32 *out = s->cs_out[q->index];
+    volatile const u32 *in = s->cs_in[q->index];
+    volatile const u64 *so = (volatile const u64 *)((u8 *)g->syncobjs.kva + (usize)q->index * 16);
+    const struct csf_job *k;
+    u32 running = 0, pending = 0;
+    u64 cmd;
+    int upd;
+
+    upd = cs_status_update(d, (u32)g->slot);
+    for (k = q->running; k; k = k->next)
+        running++;
+    for (k = q->pending; k; k = k->next)
+        pending++;
+    cmd = get64(out, CS_OUT_STATUS_CMD_PTR);
+
+    logp(d, pfx, "Us", job_age(j, now));
+    logp(d, pfx, "Seqno", j->seqno);
+    logp(d, pfx, "SyncSeqno", so[0]);
+    logp(d, pfx, "SyncStatus", (u32)so[1]);
+    logp(d, pfx, "Running", running);
+    logp(d, pfx, "Pending", pending);
+    logp(d, pfx, "Insert", q->insert);
+    logp(d, pfx, "RbInInsert", q->rb_in[RB_IN_INSERT]);
+    logp(d, pfx, "RbOutExtract", q->rb_out[RB_OUT_EXTRACT]);
+    logp(d, pfx, "RingEnd", j->ring_end);
+    logp(d, pfx, "StreamAddr", j->stream_addr);
+    logp(d, pfx, "StreamSize", j->stream_size);
+    logp(d, pfx, "LatestFlush", j->latest_flush);
+    logp(d, pfx, "GpuLatestFlush", csf_rd(d, CSF_GPU_LATEST_FLUSH_ID));
+    logp(d, pfx, "CsReq", in[CS_IN_REQ]);
+    logp(d, pfx, "CsAck", out[CS_OUT_ACK]);
+    logp(d, pfx, "StatusUpdated", upd ? 0 : 1);
+    logp(d, pfx, "CmdPtr", cmd);
+    logp(d, pfx, "Instr", peek_instr(q, cmd));
+    logp(d, pfx, "InstrPrev", cmd >= 8 ? peek_instr(q, cmd - 8) : ~0ull);
+    logp(d, pfx, "StatusWait", out[CS_OUT_STATUS_WAIT]);
+    logp(d, pfx, "ReqResource", out[CS_OUT_STATUS_REQ_RESOURCE]);
+    logp(d, pfx, "WaitSyncPtr", get64(out, CS_OUT_STATUS_WAIT_SYNC_PTR));
+    logp(d, pfx, "WaitSyncValue", out[CS_OUT_STATUS_WAIT_SYNC_VALUE]);
+    logp(d, pfx, "Scoreboards", out[CS_OUT_STATUS_SCOREBOARDS]);
+    logp(d, pfx, "Blocked", out[CS_OUT_STATUS_BLOCKED_REASON]);
+    logp(d, pfx, "CsgState", s->csg_out[CSG_OUT_STATUS_STATE]);
+    logp(d, pfx, "CsgReq", s->csg_in[CSG_IN_REQ]);
+    logp(d, pfx, "CsgAck", s->csg_out[CSG_OUT_ACK]);
+    logp(d, pfx, "CsgEpCur", s->csg_out[CSG_OUT_STATUS_EP_CURRENT]);
+    logp(d, pfx, "CsgEpReq", s->csg_out[CSG_OUT_STATUS_EP_REQ]);
+    logp(d, pfx, "CsIrqReq", s->csg_out[CSG_OUT_CS_IRQ_REQ]);
+    logp(d, pfx, "CsIrqAck", s->csg_in[CSG_IN_CS_IRQ_ACK]);
+    logp(d, pfx, "HeapVtStart", out[CS_OUT_HEAP_VT_START]);
+    logp(d, pfx, "HeapVtEnd", out[CS_OUT_HEAP_VT_END]);
+    logp(d, pfx, "HeapFragEnd", out[CS_OUT_HEAP_FRAG_END]);
+    logp(d, pfx, "HeapAddress", get64(out, CS_OUT_HEAP_ADDRESS));
+    logp(d, pfx, "Oom", q->oom_events);
+    logp(d, pfx, "OomGrown", q->oom_grown);
+    logp(d, pfx, "OomRefused", q->oom_refused);
+    logp(d, pfx, "GpuStatus", csf_rd(d, GPU_STATUS));
+    logp(d, pfx, "ShaderReady", csf_rd(d, GPU_SHADER_READY));
+    logp(d, pfx, "ShaderPwrTrans", csf_rd(d, GPU_SHADER_PWRTRANS));
+    logp(d, pfx, "TilerReady", csf_rd(d, GPU_TILER_READY));
+    logp(d, pfx, "L2Ready", csf_rd(d, GPU_L2_READY));
+    logp(d, pfx, "McuStatus", csf_rd(d, MCU_STATUS));
+    logp(d, pfx, "GpuIrqRaw", csf_rd(d, GPU_INT_RAWSTAT));
+    logp(d, pfx, "JobIrqRaw", csf_rd(d, JOB_INT_RAWSTAT));
+    logp(d, pfx, "GlbReq", d->g.glb_in[GLB_IN_REQ]);
+    logp(d, pfx, "GlbAck", d->g.glb_out[GLB_OUT_ACK]);
+}
+
+/*
+ * The head job of q is still running after CSF_UNFETCHED_US. The job before
+ * it has completed, so the CS should be well into its instructions. If
+ * EXTRACT is still before them and the stream's command pointer (after a
+ * STATUS_UPDATE) is in the ring but not past the job's first instruction,
+ * the doorbell went unanswered: ring it again, and the CSG's doorbell
+ * request for the stream, so the firmware looks at the ring once more.
+ * Once per job.
+ */
+static void job_unfetched(struct csf_dev *d, struct csf_queue *q, struct csf_job *j, u64 now)
+{
+    struct csf_slot *s = &d->slots[q->g->slot];
+    u64 start = j->ring_end - (u64)CSF_RING_JOB_INSTRS * 8;
+    u64 soff = start & (q->ring_size - 1), cmd, off;
+
+    j->rerung = 1;
+    if (q->rb_out[RB_OUT_EXTRACT] > start)
+        return;
+    if (!cs_status_update(d, (u32)q->g->slot)) {
+        cmd = get64(s->cs_out[q->index], CS_OUT_STATUS_CMD_PTR);
+        off = cmd - q->ring_va;
+        if (cmd < q->ring_va || off >= q->ring_size)
+            return;         /* in a stream the job CALLed */
+        if (off > soff && off < soff + (u64)CSF_RING_JOB_INSTRS * 8)
+            return;         /* inside the job's own instructions */
+    }
+    d->doorbell_retries++;
+    csf_log(d, "CsfDoorbellRetries", d->doorbell_retries);
+    if (d->doorbell_retries == 1)
+        job_report(d, q, j, "CsfRetry", now);
+    d->os->p.barrier(CTX(d));
+    q->rb_in[RB_IN_INSERT] = q->insert;
+    d->os->p.barrier(CTX(d));
+    csf_wr(d, CSF_DOORBELL((u32)q->g->slot + 1), 1);
+    toggle(s->csg_in, CSG_IN_DOORBELL_REQ, s->csg_out, CSG_OUT_DOORBELL_ACK, 1u << q->index);
+    ring_csg_doorbell(d, (u32)q->g->slot);
+}
+
+/* ---------------------------------------------------------------- */
 /* Firmware events                                                   */
 /* ---------------------------------------------------------------- */
 
@@ -1390,11 +1555,20 @@ void csf_service(struct csf_dev *d)
             for (q = 0; q < g->nqueues; q++) {
                 struct csf_job *j = g->queues[q]->running;
 
-                if (j && now - j->start_us > JOB_TIMEOUT_US) {
+                if (j && job_age(j, now) > JOB_TIMEOUT_US) {
+                    job_report(d, g->queues[q], j, "CsfTo", now);
                     d->jobs_timed_out++;
                     csf_log(d, "CsfJobsTimedOut", d->jobs_timed_out);
                     csf_group_kill(d, g, CSF_GROUP_STATE_TIMEDOUT, -MK_ETIMEDOUT);
                     break;
+                }
+                if (j && !j->rerung && job_age(j, now) > CSF_UNFETCHED_US)
+                    job_unfetched(d, g->queues[q], j, now);
+                if (j && !j->slow && job_age(j, now) > CSF_SLOW_JOB_US) {
+                    j->slow = 1;
+                    d->slow_jobs++;
+                    csf_log(d, "CsfSlowJobs", d->slow_jobs);
+                    job_report(d, g->queues[q], j, "CsfSlow", now);
                 }
             }
         }

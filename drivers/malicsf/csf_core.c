@@ -618,6 +618,22 @@ void csf_vm_kunmap(struct csf_dev *d, struct csf_vm *vm, u64 va, u64 size)
         vma_remove(vm->maps, &vm->nmaps, i);
 }
 
+/* The u64 at va, through the CPU mapping of the BO mapped there (for the
+ * timeout report). -1 for a kernel object or nothing. */
+int csf_vm_peek64(struct csf_vm *vm, u64 va, u64 *v)
+{
+    u32 i = vma_lower(vm->maps, vm->nmaps, va);
+    const struct csf_vma *m;
+
+    if ((va & 7) || i >= vm->nmaps)
+        return -1;
+    m = &vm->maps[i];
+    if (va < m->va || !m->bo || !m->bo->mem.kva || m->bo_off + (va - m->va) + 8 > m->bo->mem.size)
+        return -1;
+    *v = *(volatile const u64 *)((const u8 *)m->bo->mem.kva + m->bo_off + (va - m->va));
+    return 0;
+}
+
 /* Unmap [va, va + size) of the user range, cutting mappings that straddle
  * an end (drm_gpuvm's remap). */
 static int vm_unmap_range(struct csf_dev *d, struct csf_vm *vm, u64 va, u64 size)

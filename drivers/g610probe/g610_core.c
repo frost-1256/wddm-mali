@@ -969,7 +969,8 @@ static void do_glb_cfg(struct g610_dev *d)
 
     d->glb_in[GLB_IN_CORE_EN_MASK_LO] = (u32)d->shader_present;
     d->glb_in[GLB_IN_CORE_EN_MASK_HI] = (u32)(d->shader_present >> 32);
-    d->glb_in[GLB_IN_POWEROFF_TIMER] = g610_conv_timeout(d->p->timer_hz, PWROFF_HYSTERESIS_US);
+    d->glb_in[GLB_IN_POWEROFF_TIMER] =
+        g610_conv_timeout(d->p->timer_hz, d->p->pwroff_us ? d->p->pwroff_us : PWROFF_HYSTERESIS_US);
     d->glb_in[GLB_IN_PROGRESS_TIMER] = (u32)(PROGRESS_TIMEOUT_CYCLES >> PROGRESS_TIMEOUT_SCALE_SHIFT);
     d->glb_in[GLB_IN_IDLE_TIMER] = g610_conv_timeout(d->p->timer_hz, IDLE_HYSTERESIS_US);
     d->glb_in[GLB_IN_ACK_IRQ_MASK] = irq_mask;
