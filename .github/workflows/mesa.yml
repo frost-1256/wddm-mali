@@ -1905,9 +1905,9 @@ jobs:
           $exe = (Resolve-Path out\triangle.exe).Path
           $cdb = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue |
                     Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1).FullName
-          function Run-Triangle($tag, $dir = '.') {
+          function Run-Triangle($tag, $dir = '.', $extra = '') {
             Push-Location $dir
-            $p = Start-Process -FilePath $exe -ArgumentList "`"$dll`"" -NoNewWindow -PassThru `
+            $p = Start-Process -FilePath $exe -ArgumentList "`"$dll`" $extra" -NoNewWindow -PassThru `
                    -RedirectStandardOutput "$tag.out" -RedirectStandardError "$tag.err"
             $hung = -not $p.WaitForExit(120000)
             if ($hung) {
@@ -1938,6 +1938,19 @@ jobs:
             $env:MALIKM_FAKE_KMD_VA = '0'
             $r2 = Run-Triangle 'tri-mesa-va'
             Remove-Item Env:MALIKM_FAKE_KMD_VA
+            # A shared render target, as DWM's primary: Panthor's implicit
+            # sync (dma-buf sync files) on every batch. The board's black
+            # screen: each such batch failed and was dropped.
+            $env:MALIKM_FAKE_SHARED = '1'
+            $rs = Run-Triangle 'tri-shared' '.' 'shared'
+            Remove-Item Env:MALIKM_FAKE_SHARED
+            $sh = (Get-Content tri-shared.out, tri-shared.err -ErrorAction SilentlyContinue) -join "`n"
+            if ($sh -match 'EXPORT_SYNC_FILE failed|IMPORT_SYNC_FILE failed|drmSyncobjExportSyncFile\(\) failed|drmSyncobjImportSyncFile\(\) failed|panfrost_batch_submit failed') {
+              throw 'shared render target: a batch failed in the implicit-sync path'
+            }
+            if ($sh -notmatch 'malikm-fake: dma-buf export sync file') { throw 'shared render target: the implicit-sync path was not taken' }
+            if ($sh -notmatch 'malikm-fake: submit \d+ \(g610\)') { throw 'shared render target: nothing was submitted' }
+            if ($rs -ne 0 -and $rs -ne 2) { throw "triangle.exe shared: $rs" }
           }
 
           New-Item -ItemType Directory -Force trace | Out-Null

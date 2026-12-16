@@ -9,6 +9,11 @@
 // centre, copies to a staging texture and checks the centre is red and a
 // corner is blue. Exit code 0 means pass.
 //
+// shared: the render target is a shared resource (D3D11_RESOURCE_MISC_SHARED),
+// which d3d10umd marks shared in Panfrost, as it does DWM's primaries: every
+// batch then takes Panthor's implicit-sync path (DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+// and IMPORT_SYNC_FILE). With MALIKM_FAKE_SHARED=1 on the emulated G610.
+//
 // nolayout: the same triangle from SV_VertexID, with no input layout and no
 // vertex buffer ever set on the device. The D3D11 runtime draws this way
 // for a clear of part of a view (a DComp surface after BeginDraw), and
@@ -57,6 +62,7 @@ int main(int argc, char **argv)
     const char *dll = argc > 1 ? argv[1] : "libgallium_d3d10.dll";
     bool hw = _stricmp(dll, "hw") == 0;
     bool nolayout = argc > 2 && _stricmp(argv[2], "nolayout") == 0;
+    bool shared = argc > 2 && _stricmp(argv[2], "shared") == 0;
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_10_0, got;
     ID3D11Device *dev = nullptr;
     ID3D11DeviceContext *ctx = nullptr;
@@ -101,6 +107,8 @@ int main(int argc, char **argv)
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (shared)
+        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
     ID3D11Texture2D *rt = nullptr;
     CHECK(dev->CreateTexture2D(&td, nullptr, &rt), "CreateTexture2D(rt)");
     ID3D11RenderTargetView *rtv = nullptr;
@@ -156,6 +164,7 @@ int main(int argc, char **argv)
 
     td.Usage = D3D11_USAGE_STAGING;
     td.BindFlags = 0;
+    td.MiscFlags = 0;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ID3D11Texture2D *st = nullptr;
     CHECK(dev->CreateTexture2D(&td, nullptr, &st), "CreateTexture2D(staging)");

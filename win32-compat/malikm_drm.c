@@ -36,6 +36,7 @@
 #include "maliwddm_abi.h"
 #include "xf86drm.h"
 #include "sys/mman.h"
+#include "poll.h"
 
 /* The Panthor uAPI (Mali-G610), malikm_panthor.c at the end of this file. */
 static int pt_on(int fd);
@@ -383,6 +384,8 @@ relative_timeout(int64_t abs_ns)
    return abs_ns > now ? abs_ns - now : 0;
 }
 
+static int dmabuf_ioctl(int fd, unsigned long request, void *arg);
+
 int
 drmIoctl(int fd, unsigned long request, void *arg)
 {
@@ -405,6 +408,11 @@ drmIoctl(int fd, unsigned long request, void *arg)
       errno = ENOSYS;
       return -1;
    }
+
+   /* A dma-buf's sync-file ioctls (linux/dma-buf.h, type 'b') on an fd
+    * drmPrimeHandleToFD gave out: Panthor's implicit sync for shared BOs. */
+   if (((request >> 8) & 0xff) == 'b')
+      return dmabuf_ioctl(fd, request, arg);
 
    /* A Panthor device (Mali-G610): its own numbers and arrays. */
    if (pt_on(fd))
@@ -553,7 +561,9 @@ drmCloseBufferHandle(int fd, uint32_t handle)
 
 /* Set by the maliwddm backend below: 1 if the BO is the allocation of a
  * runtime resource (a shared resource, created or opened). */
-static int wddm_bo_is_resource(int fd, uint32_t handle);
+static int wddm_bo_is_resource(int fd, uint32_t handle, unsigned *dev);
+static int prime_fd_new(unsigned dev);
+static int fake_shared_on(void);
 
 /* Panfrost exports a BO to mark it as shared: from then on it neither goes
  * back to the BO cache nor is swapped for a fresh one when it is mapped for
@@ -563,9 +573,14 @@ static int wddm_bo_is_resource(int fd, uint32_t handle);
 int
 drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 {
+   unsigned dev = 0;
+
    (void)flags;
-   if (wddm_on() && prime_fd && wddm_bo_is_resource(fd, handle)) {
-      int p = placeholder_fd();
+   /* MALIKM_FAKE_SHARED=1 (CI): every BO of the emulated G610 exports,
+    * so Panthor's implicit-sync calls on shared BOs run without WDDM. */
+   if (prime_fd && ((wddm_on() && wddm_bo_is_resource(fd, handle, &dev)) ||
+                    (fake_on() && fake_shared_on() && pt_on(fd)))) {
+      int p = prime_fd_new(dev);
       if (p >= 0) {
          *prime_fd = p;
          return 0;
@@ -814,6 +829,9 @@ drmFreeDevices(drmDevicePtr devices[], int count)
 
 #define SYNC_FDS 4096
 static uint64_t sync_seq[SYNC_FDS];        /* seq + 1; 0 = unknown */
+static uint8_t prime_fds[SYNC_FDS];        /* 1: an fd drmPrimeHandleToFD gave out (malikm_panthor.c) */
+static uint8_t prime_dev[SYNC_FDS];        /* its BO's device (wdevs index) */
+static uint8_t sync_dev[SYNC_FDS];         /* a sync file's device, for the poll hook */
 static SRWLOCK sync_lock = SRWLOCK_INIT;
 
 int
@@ -830,8 +848,11 @@ drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd)
    if (sfd < 0)
       return -1;
    AcquireSRWLockExclusive(&sync_lock);
-   if (sfd < SYNC_FDS)
+   if (sfd < SYNC_FDS) {
       sync_seq[sfd] = m.s.Seq + 1;
+      prime_fds[sfd] = 0;      /* the number may have been a dma-buf's */
+      sync_dev[sfd] = 0;
+   }
    ReleaseSRWLockExclusive(&sync_lock);
    *sync_file_fd = sfd;
    return 0;
@@ -2745,12 +2766,13 @@ wddm_bo(uint32_t h)
 }
 
 static int
-wddm_bo_is_resource(int fd, uint32_t handle)
+wddm_bo_is_resource(int fd, uint32_t handle, unsigned *dev)
 {
    int ret;
 
    wlock(__func__);
    wselect_fd(fd);
+   *dev = (unsigned)(wactive - wdevs);
    struct wbo *bo = wddm_bo(handle);
    ret = bo && ((bo->rt_resource && !bo->released) || bo->vdec || bo->present);
    wunlock();

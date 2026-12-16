@@ -923,6 +923,13 @@ pt_fake_drm(uint32_t nr, uint8_t *b, uint32_t size)
       ptf_bos[h - 1] = (struct ptf_bo){cpu, sz, a->flags};
       a->size = sz;
       a->handle = h;
+      /* MALIKM_FAKE_SHARED=1: the BO made inside d3d10umd's shared or
+       * primary create stands for a runtime allocation, so d3d10umd marks
+       * it shared (exports it) as on maliwddm. */
+      if (fake_shared_on() && shared_next.mode && shared_next.mode != SHARED_OPEN && !shared_next.done) {
+         shared_next.done = 1;
+         shared_next.allocation = 0x40000000u | h;
+      }
       return 0;
    }
    case MALIKM_NR_PANTHOR_BO_MMAP_OFFSET: {
@@ -1840,10 +1847,25 @@ pt_wddm_drm(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
    case MALIKM_NR_SYNCOBJ_EXPORT_SEQ: {
       MALIKM_SYNCOBJ_SEQ *q = (void *)b;
       struct ptw_so *o = ptw_so(q->Handle);
-      if (!o || o->bin == 0)
-         return -MK_EINVAL;   /* no fence to export, as on Linux */
-      q->Seq = o->bin == 2 && !ptw_seq_done(o->dev, o->bseq) ? o->bseq : 0;
-      return 0;
+      if (!o)
+         return -MK_EINVAL;
+      if (o->bin) {
+         q->Seq = o->bin == 2 && !ptw_seq_done(o->dev, o->bseq) ? o->bseq : 0;
+         return 0;
+      }
+      /* A timeline: its newest point's fence, as Linux exports point 0 of
+       * one (Panthor's attach of a shared BO exports the VM's timeline
+       * syncobj after every submit). None ever attached: no fence. */
+      ptw_refresh(o);
+      if (o->npend) {
+         q->Seq = o->pend[o->npend - 1].seq;
+         return 0;
+      }
+      if (o->done) {
+         q->Seq = 0;
+         return 0;
+      }
+      return -MK_EINVAL;   /* no fence to export, as on Linux */
    }
    case MALIKM_NR_SYNCOBJ_IMPORT_SEQ: {
       MALIKM_SYNCOBJ_SEQ *q = (void *)b;
@@ -1870,5 +1892,153 @@ pt_wddm_map(MALIKM_MAP *m)
          return -MK_ENOMEM;
    }
    m->Address = (uint64_t)(uintptr_t)ptw_flush_page;
+   return 0;
+}
+
+/* ---- dma-buf sync files (Panthor's implicit sync) ----
+ *
+ * Panfrost's Panthor backend reconciles its explicit syncs with the
+ * implicit sync of a shared BO (one it exported or imported): before a
+ * submit it takes the BO's fences (drmPrimeHandleToFD, then
+ * DMA_BUF_IOCTL_EXPORT_SYNC_FILE on that fd, imported into a syncobj the
+ * submit waits on). After the submit it puts the submit's fence into the
+ * BO (drmSyncobjExportSyncFile, then DMA_BUF_IOCTL_IMPORT_SYNC_FILE). A
+ * CPU wait does EXPORT_SYNC_FILE and sync_wait() (poll) on the result.
+ * Without these every batch touching a shared BO failed, and DWM's
+ * primary, which d3d10umd marks shared, was never drawn (board,
+ * 2026-12-16).
+ *
+ * Here a shared BO is a runtime allocation; dxgkrnl orders the work of
+ * different devices on it. So the sync file EXPORT_SYNC_FILE gives is
+ * "everything the BO's device submitted so far": its seq, in sync_seq like
+ * drmSyncobjExportSyncFile's, waited for in queue order by a submit and by
+ * the poll hook on the CPU. IMPORT_SYNC_FILE has nothing to add. */
+
+#define MK_DMA_BUF_EXPORT_SYNC_FILE_NR 2
+#define MK_DMA_BUF_IMPORT_SYNC_FILE_NR 3
+struct mk_dma_buf_sync_file {
+   uint32_t flags;
+   int32_t fd;
+};
+
+static int
+fake_shared_on(void)
+{
+   static int on = -1;
+   if (on < 0) {
+      const char *e = getenv("MALIKM_FAKE_SHARED");
+      on = e && *e && *e != '0';
+   }
+   return on;
+}
+
+static int
+prime_fd_new(unsigned dev)
+{
+   int p = placeholder_fd();
+
+   if (p < 0)
+      return -1;
+   AcquireSRWLockExclusive(&sync_lock);
+   if (p < SYNC_FDS) {
+      prime_fds[p] = 1;
+      prime_dev[p] = (uint8_t)dev;
+      sync_seq[p] = 0;
+   }
+   ReleaseSRWLockExclusive(&sync_lock);
+   return p;
+}
+
+/* poll() on sync files from EXPORT_SYNC_FILE (win32-compat/poll.h): ready
+ * when their device's submissions up to the seq are done. Other fds are
+ * not supported, as before. */
+static int
+malikm_poll(struct pollfd *fds, unsigned long nfds, int timeout)
+{
+   const ULONGLONG end = GetTickCount64() + (timeout > 0 ? (ULONGLONG)timeout : 0);
+
+   for (unsigned long i = 0; i < nfds; i++) {
+      int fd = fds[i].fd;
+      if (fd < 0 || fd >= SYNC_FDS || prime_fds[fd]) {
+         errno = ENOSYS;
+         return -1;
+      }
+   }
+   for (;;) {
+      int ready = 0;
+      wlock(__func__);
+      for (unsigned long i = 0; i < nfds; i++) {
+         int fd = fds[i].fd;
+         uint64_t seq1;
+         AcquireSRWLockShared(&sync_lock);
+         seq1 = sync_seq[fd];
+         ReleaseSRWLockShared(&sync_lock);
+         /* Unknown (not WDDM, or a seq of 0): nothing to wait for. */
+         fds[i].revents = 0;
+         if (seq1 <= 1 || !wddm_on() || ptw_seq_done(sync_dev[fd], seq1 - 1)) {
+            fds[i].revents = (short)(fds[i].events & (POLLIN | POLLOUT));
+            if (!fds[i].revents)
+               fds[i].revents = POLLIN;
+            ready++;
+         }
+      }
+      if (ready || timeout == 0 || (timeout > 0 && GetTickCount64() >= end)) {
+         wunlock();
+         return ready;
+      }
+      wunlock();
+      Sleep(1);
+   }
+}
+
+static int
+dmabuf_ioctl(int fd, unsigned long request, void *arg)
+{
+   struct mk_dma_buf_sync_file *a = arg;
+   unsigned nr = request & 0xff, dev = 0;
+   uint64_t seq = 0;
+   int known, sfd;
+
+   AcquireSRWLockShared(&sync_lock);
+   known = fd >= 0 && fd < SYNC_FDS && prime_fds[fd];
+   if (known)
+      dev = prime_dev[fd];
+   ReleaseSRWLockShared(&sync_lock);
+   if (!known || !a || (nr != MK_DMA_BUF_EXPORT_SYNC_FILE_NR && nr != MK_DMA_BUF_IMPORT_SYNC_FILE_NR)) {
+      errno = ENOTTY;
+      return -1;
+   }
+   if (fake_on()) {
+      static volatile LONG said = 0;
+      if (InterlockedIncrement(&said) <= 8)
+         fprintf(stderr, "malikm-fake: dma-buf %s sync file on fd %d\n",
+                 nr == MK_DMA_BUF_IMPORT_SYNC_FILE_NR ? "import" : "export", fd);
+   }
+   if (nr == MK_DMA_BUF_IMPORT_SYNC_FILE_NR)
+      return 0;        /* the submit's fence: dxgkrnl orders who comes next */
+   if (wddm_on() && dev < WDEV_MAX) {
+      wlock(__func__);
+      if (wdevs[dev].used) {
+         struct wdev *was = wactive;
+         wselect(&wdevs[dev]);
+         seq = wseq;
+         wselect(was);
+      }
+      wunlock();
+   }
+   sfd = placeholder_fd();
+   if (sfd < 0)
+      return -1;
+   AcquireSRWLockExclusive(&sync_lock);
+   if (sfd < SYNC_FDS) {
+      prime_fds[sfd] = 0;
+      sync_dev[sfd] = (uint8_t)dev;
+      /* seq + 1, as drmSyncobjExportSyncFile files it; 0 (unknown) imports
+       * as "everything so far". */
+      sync_seq[sfd] = seq ? seq + 1 : 0;
+   }
+   ReleaseSRWLockExclusive(&sync_lock);
+   malikm_poll_hook = malikm_poll;
+   a->fd = sfd;
    return 0;
 }
