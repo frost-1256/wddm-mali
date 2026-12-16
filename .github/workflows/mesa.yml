@@ -2023,8 +2023,8 @@ jobs:
           $exe = (Resolve-Path out\triangle.exe).Path
           $cdb = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue |
                     Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1).FullName
-          function Run-Triangle($tag) {
-            $p = Start-Process -FilePath $exe -ArgumentList "`"$dll`"" -NoNewWindow -PassThru `
+          function Run-Triangle($tag, $prog = $exe, $extra = '') {
+            $p = Start-Process -FilePath $prog -ArgumentList "`"$dll`" $extra" -NoNewWindow -PassThru `
                    -RedirectStandardOutput "$tag.out" -RedirectStandardError "$tag.err"
             $hung = -not $p.WaitForExit(180000)
             if ($hung) {
@@ -2033,7 +2033,7 @@ jobs:
             }
             $code = if ($hung) { 'hang' } else { $p.ExitCode }
             if ($code -is [int] -and $code -lt 0 -and $cdb) {
-              & $cdb -g -G -y (Split-Path $dll) -c '.lines -e; kn 40; r; q' $exe $dll 2>&1 | Out-File "$tag-crash.txt"
+              & $cdb -g -G -y (Split-Path $dll) -c '.lines -e; kn 40; r; q' $prog $dll 2>&1 | Out-File "$tag-crash.txt"
             }
             Write-Host "${tag}: exit code $code"
             Get-ChildItem . -Filter "$tag*" | ForEach-Object {
@@ -2075,6 +2075,18 @@ jobs:
           if ($s2 -notmatch ' grown [1-9]') { throw 'TILER_OOM never grew the heap' }
           if ($s2 -notmatch ' refused [1-9]') { throw 'TILER_OOM was never refused past max_chunks' }
           if ($s2 -notmatch 'incremental [1-9]') { throw 'Mesa''s OOM handler never rendered incrementally' }
+          Remove-Item Env:pan_csf_chunk_size, Env:pan_csf_initial_chunks, Env:pan_csf_max_chunks, Env:MALICSF_SIM_TILER_BYTES
+
+          # GPU copies mixed with draws (tools/windows/copytest.cpp): dozens of
+          # small jobs, each waiting on the one before through the VM's
+          # timeline syncobj. On the board some ran into the 5 s job timeout;
+          # here every one must finish. Nothing renders: pixels unchecked.
+          $env:MALIKM_TRACE = '1'
+          $r = Run-Triangle 'copy-kmd' (Resolve-Path out\copytest.exe).Path 'nocheck'
+          Remove-Item Env:MALIKM_TRACE
+          $s3 = Check 'copy-kmd' $r
+          if (-not (Select-String -Path copy-kmd.out -Pattern '^done' -Quiet)) { throw 'copytest.exe did not finish' }
+          if ($s3 -notmatch 'submitted (\d+)' -or [int]$Matches[1] -lt 20) { throw 'copytest.exe submitted fewer than 20 jobs' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
