@@ -1697,6 +1697,25 @@ pt_wddm_drm(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
       if (!a->group_handle || a->group_handle > PTW_GROUPS || !ptw_groups[a->group_handle - 1].used ||
           !PTW_ARRAY_OK(len, &a->queue_submits, struct drm_panthor_queue_submit))
          return -MK_EINVAL;
+      /* A group made before the KMD's last reset is dead, as a group
+       * panthor killed: refused, so Panfrost asks GROUP_GET_STATE (TIMEDOUT)
+       * and re-initializes the context, with a new group and a new tiler
+       * heap. Accepted, it kept its old heap, which a full reset had freed:
+       * on the board every frame faulted at the old heap's VA and dxgkrnl
+       * reset again and again. Not refused while the KMD's group is only
+       * hung: the TDR that resets it has not come yet, and a context made
+       * now would be refused again after it. */
+      {
+         MW_ESCAPE_CSF_DATA info = {0};
+         if (ptw_escape(MW_CSF_OP_INFO, 0, NULL, 0, &info) == 0 &&
+             info.ResetGen != ptw_groups[a->group_handle - 1].gen) {
+            static volatile LONG said = 0;
+            if (InterlockedIncrement(&said) <= 8)
+               DebugPrintf("panthor-wddm: group %u made before reset %u: refused, the context starts again\n",
+                           a->group_handle, info.ResetGen);
+            return -MK_EINVAL;
+         }
+      }
       for (uint32_t i = 0; i < a->queue_submits.count; i++) {
          const struct drm_panthor_queue_submit *qs =
             (const void *)(b + a->queue_submits.array + (size_t)i * a->queue_submits.stride);
