@@ -91,6 +91,7 @@ struct _MW_CSF {
     volatile LONG StopTracer, TraceRunning;
     volatile LONG WantPublish, WantOwnerPublish;
     ULONG WorkMaxMs;                    /* the longest Work() round */
+    ULONG PublishRounds;                /* of the 5 s trace */
 
     struct csf_os Os;
     struct csf_dev Dev;
@@ -682,12 +683,15 @@ static void Work(MW_CSF *c)
     if (c->W.jobs != c->PublishedJobs && KeQueryInterruptTime() - c->PublishedAt > 5ull * 10000000) {
         c->PublishedAt = KeQueryInterruptTime();
         c->PublishedJobs = c->W.jobs;
-        Log(c, L"CsfJobs", c->W.jobs);
-        Log(c, L"CsfLastCompleted", c->W.last_completed);
-        Log(c, L"CsfState", c->W.state);
-        Log(c, L"CsfIrqs", (ULONG)c->Irqs);
-        Log(c, L"CsfRecoveries", c->W.recoveries);
-        Log(c, L"CsfStale", c->W.stale);
+        /* All the counters, by the trace writer (MwCsfPublish). Until
+         * 2026-12-16 only these six went out between resets, so a run with
+         * no TDR had no CsfCsFatals, CsfSubmits, ... at all (the trace of
+         * the previous start is deleted at StartDevice). The first time
+         * and every 30 s: each value is a flush of the SYSTEM hive. */
+        if (c->PublishRounds++ % 6 == 0)
+            MwCsfPublish(c);
+        else
+            Log(c, L"CsfJobs", c->W.jobs);
     }
     /* The owner's trace (the present trace), every 5 s whether jobs ran or
      * not: a black screen with no GPU work is a case too. */

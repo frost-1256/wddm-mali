@@ -98,6 +98,8 @@ static void TraceClearStale(MW_ADAPTER *A)
         ZwClose(sub);
     }
     ZwClose(key);
+    /* A run with no TDR says so: TdrCount is written at each TDR only. */
+    MwLog(A, L"TdrCount", 0);
 }
 
 void MwLog(MW_ADAPTER *A, PCWSTR Name, ULONG Value)
