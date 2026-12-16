@@ -1,0 +1,35 @@
+diff --git a/src/gallium/frontends/d3d10umd/ShaderTGSI.c b/src/gallium/frontends/d3d10umd/ShaderTGSI.c
+index 1dfe114..412f570 100644
+--- a/src/gallium/frontends/d3d10umd/ShaderTGSI.c
++++ b/src/gallium/frontends/d3d10umd/ShaderTGSI.c
+@@ -1343,7 +1343,12 @@ const struct tgsi_token *
+ Shader_tgsi_translate(const unsigned *code,
+                       unsigned *output_mapping)
+ {
+-   struct Shader_xlate sx;
++   /* About 90 KB (4096 temporaries and 4096 indexable temp offsets): on
++    * the heap. On the stack it took most of a DWM render thread's stack,
++    * and the TGSI log below (C:\\mali\\log) went past the end of it
++    * (dwm.exe 0xC00000FD on the TaishanPi 4M, 2026-12-16). */
++   struct Shader_xlate *sxp = (struct Shader_xlate *)CALLOC_STRUCT(Shader_xlate);
++#define sx (*sxp)
+    struct Shader_parser parser;
+    struct ureg_program *ureg = NULL;
+    struct Shader_opcode opcode;
+@@ -1353,6 +1358,8 @@ Shader_tgsi_translate(const unsigned *code,
+    bool inside_sub = false;
+    uint i, j;
+ 
++   if (!sxp)
++      return NULL;
+    memset(&sx, 0, sizeof sx);
+ 
+    Shader_parse_init(&parser, code);
+@@ -2475,5 +2482,7 @@ Shader_tgsi_translate(const unsigned *code,
+       tgsi_dump(tokens, 0);
+    }
+ 
++   FREE(sxp);
+    return tokens;
++#undef sx
+ }

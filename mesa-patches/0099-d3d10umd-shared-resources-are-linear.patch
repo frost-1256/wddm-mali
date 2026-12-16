@@ -1,0 +1,32 @@
+diff --git a/src/gallium/frontends/d3d10umd/Resource.cpp b/src/gallium/frontends/d3d10umd/Resource.cpp
+index 7a594c9..b4b9c82 100644
+--- a/src/gallium/frontends/d3d10umd/Resource.cpp
++++ b/src/gallium/frontends/d3d10umd/Resource.cpp
+@@ -650,7 +650,16 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+       Device *pDevice = CastDevice(hDevice);
+       SharedResourceDesc desc;
+ 
++      /* Linear as well. The opening process builds its pipe_resource from
++       * this description on the same memory, and for an AFBC layout the
++       * driver writes fresh AFBC headers into a buffer it creates
++       * (panfrost_resource_init_afbc_headers): over the creator's frame,
++       * which then shows as blocks of one colour (the Start menu on the
++       * Mali-G610, whose Panfrost uses AFBC; the G52's does not). Nor does
++       * the driver's per-process AFBC state travel with the surface. */
+       templat.bind |= PIPE_BIND_SHARED;
++      if (!util_format_is_compressed(templat.format))
++         templat.bind |= PIPE_BIND_LINEAR;
+ 
+       memset(&desc, 0, sizeof desc);
+       desc.Magic0 = SHARED_DESC_MAGIC0;
+@@ -956,7 +965,10 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
+    templat.last_level = desc.LastLevel;
+    templat.nr_samples = desc.NrSamples;
+    templat.nr_storage_samples = desc.NrStorageSamples;
++   /* Linear whatever the creator's description says (CreateResource). */
+    templat.bind       = desc.Bind | PIPE_BIND_SHARED;
++   if (!util_format_is_compressed(templat.format))
++      templat.bind |= PIPE_BIND_LINEAR;
+    templat.usage      = (enum pipe_resource_usage)desc.Usage;
+ 
+    pResource->Format = (DXGI_FORMAT)desc.DxgiFormat;
