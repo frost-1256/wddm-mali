@@ -751,7 +751,8 @@ static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl,
         srcPitch = (LONG)(Op->Src->Pitch ? Op->Src->Pitch : Op->Src->Width * 4);
         /* A cached source the GPU drew into: the CPU's caches hold the
          * frame before it (cache.asm). The rows this present reads. */
-        if ((Op->Src->Flags & (MW_ALLOC_CACHED | MW_ALLOC_CPU)) == MW_ALLOC_CACHED && srcW > 0 && srcH > 0) {
+        if (((Op->Src->Flags & (MW_ALLOC_CACHED | MW_ALLOC_CPU)) == MW_ALLOC_CACHED ||
+             (A->Csf != NULL && !(Op->Src->Flags & MW_ALLOC_CPU))) && srcW > 0 && srcH > 0) {
             LONG top = Op->SrcRect.top < 0 ? 0 : Op->SrcRect.top;
             LONG bottom = Op->SrcRect.bottom > srcH ? srcH : Op->SrcRect.bottom;
             if (bottom > top)
@@ -1303,6 +1304,20 @@ static void ShowPrimary(MW_ADAPTER *A, MW_ALLOCATION *P)
         return;
     }
     src += (SIZE_T)P->MdlPage << PAGE_SHIFT;
+    /* The kernel's view of the primary is a cached mapping
+     * (MmGetSystemAddressForMdlSafe), and the GPU writes memory behind the
+     * CPU's caches (no coherency on the RK3588 or RK3576). Lines the last
+     * copy left in the caches would be read again instead of this frame:
+     * stale 64-byte blocks where the picture changes (the Start menu on
+     * the 4M, 2026-12-16). Out of the caches first, as the blt present
+     * does for a cached source. A primary only the CPU writes has nothing
+     * to lose. */
+    if (A->Csf != NULL && !(P->Flags & MW_ALLOC_CPU) && P->Size != 0) {
+        SIZE_T len = P->Size;
+        if (P->MdlPages != 0 && len > ((SIZE_T)P->MdlPages << PAGE_SHIFT))
+            len = (SIZE_T)P->MdlPages << PAGE_SHIFT;
+        MwDcCleanInvalidate(src, len);
+    }
     {
         UINT deg = MwFlipDegrees(A, P);
         if (deg != 0) {
