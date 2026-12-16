@@ -1546,8 +1546,27 @@ ptw_render(const MW_CSF_COMMAND *cmds, uint32_t n)
    (!(a)->count || ((a)->stride >= sizeof(elem) && (a)->array && (a)->array <= (len) && \
                     (uint64_t)(a)->count * (a)->stride <= (len) - (a)->array))
 
+static int pt_wddm_drm_one(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len);
+
+/* Every Panthor call over maliwddm. A failure is logged (the first 32, and
+ * not a wait's -ETIME): Panfrost asserts on several of them in a context's
+ * re-initialization after a TDR (csf_cleanup_context, csf_init_context),
+ * and the UMD log is where the board run shows which. */
 static int
 pt_wddm_drm(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
+{
+   int r = pt_wddm_drm_one(nr, b, size, len);
+
+   if (r && r != -MK_ETIME && nr != MALIKM_NR_GET_CAP) {
+      static volatile LONG said = 0;
+      if (InterlockedIncrement(&said) <= 32)
+         DebugPrintf("panthor-wddm: call 0x%x failed: %d\n", nr, r);
+   }
+   return r;
+}
+
+static int
+pt_wddm_drm_one(uint32_t nr, uint8_t *b, uint32_t size, uint32_t len)
 {
    if (len < size)
       return -MK_EINVAL;
