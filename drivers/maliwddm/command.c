@@ -595,6 +595,30 @@ void MwPtPublish(MW_ADAPTER *A)
     MwLog(A, L"PtFlipCopies", A->FlipCopies);
     MwLog(A, L"PtFlipCopySkips", A->FlipCopySkips);
     MwLog(A, L"PtLastPath", A->LastPath);
+    /* The RK3588's thermal monitor (adapter.c ThermMonDpc), with the
+     * rest of the 5 s trace. */
+    if (A->ThermMonOn) {
+        MwLog(A, L"GpuTempMilliC", (ULONG)A->ThermMonMilliC);
+        MwLog(A, L"GpuTempMaxMilliC", (ULONG)A->ThermMonMaxMilliC);
+        MwLog(A, L"GpuTempHot", (ULONG)A->ThermMonHot);
+        MwLog(A, L"GpuTempHotEvents", (ULONG)A->ThermMonHotEvents);
+        MwLog(A, L"GpuTempInvalid", (ULONG)A->ThermMonInvalid);
+        MwLog(A, L"PerfAnswers25", (ULONG)A->PerfAnswers[1]);
+    }
+    /* What a flip copy costs (ShowPrimary, the CPU copy into the
+     * firmware's framebuffer) and how many flips a second there were
+     * since the last publish. */
+    if (A->PerfHz != 0) {
+        ULONG64 now = MwTick();
+        MwLog(A, L"PtFlipCopyUsAvg",
+              A->FlipCopies ? (ULONG)(A->FlipCopyTicks / A->FlipCopies * 1000000ull / A->PerfHz) : 0);
+        MwLog(A, L"PtFlipCopyUsMax", (ULONG)(A->FlipCopyMaxTicks * 1000000ull / A->PerfHz));
+        if (A->Pt.RateTick != 0 && now > A->Pt.RateTick)
+            MwLog(A, L"PtFlipsPerSecX10",
+                  (ULONG)((ULONG64)(A->Flips - A->Pt.RateFlips) * 10ull * A->PerfHz / (now - A->Pt.RateTick)));
+        A->Pt.RateTick = now;
+        A->Pt.RateFlips = A->Flips;
+    }
 }
 
 /* MW_CSF_OP_PROBE (docs/G610-M4.md): does the GPU write the primary where

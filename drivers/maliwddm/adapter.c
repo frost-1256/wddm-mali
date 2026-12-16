@@ -413,6 +413,11 @@ static VOID ClkLogWork(PVOID IoObject, PVOID Context, PIO_WORKITEM Item)
     MwLog(a, L"GpuClkFaultLocked", a->Therm.FaultLocked ? 1 : 0);
     MwLog(a, L"GpuClkSwitches", a->ClkSwitches);
     MwLog(a, L"GpuClkDeferred", a->ClkDeferred);
+    if (a->ThermMonOn) {
+        MwLog(a, L"GpuTempMilliC", (ULONG)a->ThermMonMilliC);
+        MwLog(a, L"GpuTempHot", (ULONG)a->ThermMonHot);
+        MwLog(a, L"GpuTempHotEvents", (ULONG)a->ThermMonHotEvents);
+    }
     TdrLogNew(a);
     InterlockedExchange(&a->ClkLogQueued, 0);
 }
@@ -466,6 +471,48 @@ static VOID ThermDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
         changed = TRUE;
     }
     KeReleaseSpinLock(&a->ClkLock, old);
+    if (changed)
+        ClkLogQueue(a);
+}
+
+/*
+ * The RK3588's GPU temperature, once a second (thermal monitoring without
+ * control). The 4M's firmware sets the GPU clock through SCMI to 300 MHz,
+ * the lowest entry of rk3588's gpu_opp_table, and this driver has no way to
+ * change it (no CRU writes, no SCMI channel of its own): there is nothing
+ * to step down. What it keeps is the state a passive trip would act on,
+ * 85 C up and 75 C down (mainline's gpu-alert; TSHUT at 110 C and ACPI
+ * _CRT at 105 C are the firmware's), for the trace and Task Manager.
+ */
+#define MW_THERMMON_HOT_MC      85000
+#define MW_THERMMON_COOL_MC     75000
+
+static VOID ThermMonDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
+{
+    MW_ADAPTER *a = (MW_ADAPTER *)Context;
+    long mc = 0;
+    BOOLEAN changed = FALSE;
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(Arg1);
+    UNREFERENCED_PARAMETER(Arg2);
+
+    if (!a->ThermMonOn || a->TsadcVa == NULL)
+        return;
+    if (!MwGpuTempMilliC(a, &mc)) {
+        InterlockedIncrement(&a->ThermMonInvalid);
+        return;
+    }
+    InterlockedExchange(&a->ThermMonMilliC, (LONG)mc);
+    if ((LONG)mc > a->ThermMonMaxMilliC)
+        InterlockedExchange(&a->ThermMonMaxMilliC, (LONG)mc);
+    if (!a->ThermMonHot && mc >= MW_THERMMON_HOT_MC) {
+        InterlockedExchange(&a->ThermMonHot, 1);
+        InterlockedIncrement(&a->ThermMonHotEvents);
+        changed = TRUE;
+    } else if (a->ThermMonHot && mc < MW_THERMMON_COOL_MC) {
+        InterlockedExchange(&a->ThermMonHot, 0);
+        changed = TRUE;
+    }
     if (changed)
         ClkLogQueue(a);
 }
@@ -581,6 +628,18 @@ common:
         A->ThermOn = TRUE;
     }
     MwLog(A, L"GpuClkThermalGuard", A->ThermOn ? 1 : 0);
+    A->ThermMonOn = FALSE;
+    A->ThermMonHot = 0;
+    A->ThermMonMaxMilliC = 0;
+    if (!A->ThermOn && A->TsadcVa != NULL && A->TsadcGpuOnly) {
+        LARGE_INTEGER due;
+        KeInitializeTimer(&A->ThermTimer);
+        KeInitializeDpc(&A->ThermDpc, ThermMonDpc, A);
+        due.QuadPart = -10000LL * 1000;
+        A->ThermMonOn = TRUE;
+        KeSetTimerEx(&A->ThermTimer, due, 1000, &A->ThermDpc);
+    }
+    MwLog(A, L"GpuThermalMonitor", A->ThermMonOn ? 1 : 0);
 }
 
 /* The supply the rate needs, by the table GpuClkHigh picks; 0 when no
@@ -1093,8 +1152,9 @@ static void StopGpu(MW_ADAPTER *A)
         A->Gpu.Regs = NULL;
     }
     A->GpuUp = FALSE;
-    if (A->ThermOn) {
+    if (A->ThermOn || A->ThermMonOn) {
         A->ThermOn = FALSE;
+        A->ThermMonOn = FALSE;
         KeMemoryBarrier();
         KeCancelTimer(&A->ThermTimer);
         KeFlushQueuedDpcs();

@@ -649,6 +649,10 @@ struct _MW_ADAPTER {
     ULONG GpuClkWanted;
     PUCHAR TsadcVa;             /* mapped only once the CRU says the TSADC runs */
     BOOLEAN TsadcGpuOnly;       /* RK3588: the GPU is channel 5 alone (adapter.c) */
+    /* RK3588 thermal monitor (ThermMonDpc): no clock to step, only state. */
+    volatile BOOLEAN ThermMonOn;
+    volatile LONG ThermMonMilliC, ThermMonMaxMilliC;
+    volatile LONG ThermMonHot, ThermMonHotEvents, ThermMonInvalid;
     volatile BOOLEAN ThermOn;   /* the timer runs */
     KTIMER ThermTimer;
     KDPC ThermDpc;
@@ -713,6 +717,8 @@ struct _MW_ADAPTER {
         ULONG FenceDone, FenceSubmitted;        /* at the copy */
         ULONG FlushTried, FlushLit;     /* black flip sources: GPU caches cleaned, sampled again */
         ULONG FlushFailed;
+        ULONG64 RateTick;       /* MwTick at the last publish, for PtFlipsPerSecX10 */
+        ULONG RateFlips;
     } Pt;
     BOOLEAN PresentGpuFlush;    /* setting PresentGpuFlush */
     /* display.c MwVopPeek: the RK3588 VOP2's windows, read only. */
