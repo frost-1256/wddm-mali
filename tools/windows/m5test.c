@@ -31,6 +31,10 @@
  * m5test renderprobe submits renders with no GPU work in eight variants and
  * prints where D3DKMTRender fails (docs/WDDM2.md 16.9).
  *
+ * m5test csf [hang], on the RK3588's Mali-G610: the CSF backend's state, and
+ * with hang the TDR test (docs/G610-M4.md). The default run (M1's job) is a
+ * G52 job and does not apply there.
+ *
  * Build: cl /W4 /I include tools\windows\m5test.c
  */
 #include <windows.h>
@@ -923,6 +927,50 @@ static int render_probe(D3DKMT_HANDLE adapter)
     return bad ? 2 : 0;
 }
 
+/* csf: the Mali-G610 backend's state (MW_ESCAPE_CSF, docs/G610-M4.md).
+ * csf hang: a job that never finishes goes on the GPU's queue (the setting
+ * CsfHangTest 1 in Device Parameters allows it); the next thing the desktop
+ * draws waits behind it until dxgkrnl's TDR (TdrDelay, 2 s) resets the
+ * group, and ResetGen goes up by one. */
+static int csf(D3DKMT_HANDLE adapter, int hang)
+{
+    MW_ESCAPE_CSF_DATA d = {0};
+    unsigned gen;
+    NTSTATUS st;
+
+    d.Code = MW_ESCAPE_CSF;
+    d.Op = MW_CSF_OP_INFO;
+    st = escape(adapter, 0, &d, sizeof(d));
+    if (st < 0)
+        return fail("CSF escape (a job-manager Mali, the GPU off, or an older KMD)", st);
+    printf("csf: GPU_ID 0x%08x, state 0x%x (1 up, 2 hung), %u resets so far\n", d.GpuId, d.State, d.ResetGen);
+    if (!hang)
+        return 0;
+    gen = d.ResetGen;
+    memset(&d, 0, sizeof(d));
+    d.Code = MW_ESCAPE_CSF;
+    d.Op = MW_CSF_OP_HANG;
+    st = escape(adapter, 0, &d, sizeof(d));
+    if (st < 0)
+        return fail("CSF hang test (CsfHangTest must be 1 in Device Parameters)", st);
+    printf("csf: hang test job queued (result %d); move a window: the screen stops for about 2 s\n", d.Result);
+    if (d.Result != 0)
+        return 2;
+    for (int i = 0; i < 300; i++) {
+        Sleep(100);
+        memset(&d, 0, sizeof(d));
+        d.Code = MW_ESCAPE_CSF;
+        d.Op = MW_CSF_OP_INFO;
+        if (escape(adapter, 0, &d, sizeof(d)) >= 0 && d.ResetGen != gen) {
+            printf("csf: reset %u about %d ms later, state 0x%x -> %s\n", d.ResetGen, (i + 1) * 100, d.State,
+                   (d.State & 1) ? "PASS" : "FAIL (the GPU did not come back)");
+            return (d.State & 1) ? 0 : 2;
+        }
+    }
+    printf("csf: no reset in 30 s; nothing was drawn after the job? -> FAIL\n");
+    return 2;
+}
+
 int main(int argc, char **argv)
 {
     D3DKMT_HANDLE adapter;
@@ -1032,6 +1080,8 @@ int main(int argc, char **argv)
             printf("  below 75 C for %u s now\n", d.CoolForSec);
         return st < 0 ? 1 : 0;
     }
+    if (argc >= 2 && strcmp(argv[1], "csf") == 0)
+        return csf(adapter, argc >= 3 && strcmp(argv[2], "hang") == 0);
     if (argc >= 2 && strcmp(argv[1], "mem") == 0)
         return mem(adapter);
     if (argc >= 2 && strcmp(argv[1], "wddm") == 0)

@@ -1946,6 +1946,10 @@ static NTSTATUS APIENTRY MwEscape(IN_CONST_HANDLE hAdapter, const DXGKARG_ESCAPE
          * GPU refuses the code, as a KMD that does not know it would. */
         if (a->Csf == NULL)
             return STATUS_NOT_SUPPORTED;
+        if (Esc->PrivateDriverDataSize >= sizeof(MW_ESCAPE_CSF_DATA) &&
+            ((const MW_ESCAPE_CSF_DATA *)Esc->pPrivateDriverData)->Op == MW_CSF_OP_HANG &&
+            MwSetting(a, L"CsfHangTest", 0) != 1)
+            return STATUS_ACCESS_DENIED;
         return MwCsfEscape(a->Csf, Esc->hDevice, Esc->pPrivateDriverData, Esc->PrivateDriverDataSize);
     case MW_ESCAPE_GPU_INFO:
         if (Esc->PrivateDriverDataSize < sizeof(MW_ESCAPE_GPU_INFO_DATA))

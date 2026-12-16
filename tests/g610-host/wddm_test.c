@@ -250,6 +250,28 @@ static void test_tdr(void)
     CHECK_EQ(poll_for(&t, 4, 100), 16);
     CHECK_EQ(((u32 *)data.mem.kva)[0], 9);
 
+    puts("== csf_wddm: the TDR test job (MW_CSF_OP_HANG) holds every fence after it until the reset");
+    CHECK_EQ(csf_wddm_hang(&t.w), 0);
+    CHECK_EQ(csf_wddm_hang(&t.w), -MK_EBUSY);
+    c.stream_size = stream_store(&cs, VA_DATA, 11);
+    CHECK_EQ(csf_wddm_submit(&t.w, 30, &c, 1), 0);
+    CHECK_EQ(csf_wddm_submit(&t.w, 31, NULL, 0), 0);
+    CHECK_EQ(poll_for(&t, 20, 1000), 0);
+    {
+        int slot = t.w.f.groups[t.w.group - 1]->slot;
+
+        CHECK(slot >= 0);
+        if (slot >= 0)
+            CHECK_EQ(t.h.sim.csg[slot].cs[0].blocked, SIM_BLOCK_SYNC);     /* on the SYNC_WAIT64 */
+    }
+    CHECK_EQ(csf_wddm_reset(&t.w), 0);
+    CHECK_EQ(t.w.hang.size, 0);
+    CHECK_EQ(t.w.hangs, 1);
+    c.stream_size = stream_store(&cs, VA_DATA, 12);
+    CHECK_EQ(csf_wddm_submit(&t.w, 32, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 32);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 12);
+
     puts("== csf_wddm: TERMINATE never acknowledged: the MCU is rebooted, the VM rebuilt");
     CHECK_EQ(csf_wddm_submit(&t.w, 17, &h, 1), 0);
     CHECK_EQ(poll_for(&t, 2, 1000), 0);
@@ -258,7 +280,7 @@ static void test_tdr(void)
     t.h.sim.cfg.csg_no_terminate_ack = 0;
     CHECK_EQ(t.w.resets_full, 1);
     CHECK_EQ(t.w.state, CSF_WDDM_UP);
-    CHECK_EQ(t.w.reset_gen, 3);
+    CHECK_EQ(t.w.reset_gen, 4);
     CHECK_EQ(t.w.nmaps, 3);
     c.stream_size = stream_store(&cs, VA_DATA, 10);
     CHECK_EQ(csf_wddm_submit(&t.w, 18, &c, 1), 0);

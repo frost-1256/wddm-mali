@@ -109,6 +109,8 @@ typedef char mw_csf_command_size[(sizeof(MW_CSF_COMMAND) == 2 * sizeof(MW_COMMAN
  */
 #define MW_CSF_OP_INFO          0
 #define MW_CSF_OP_DRM           1
+#define MW_CSF_OP_HANG          2       /* test: a job that never finishes, so the next fences need a TDR;
+                                         * refused unless the setting CsfHangTest is 1 (m5test csf hang) */
 
 #define MW_CSF_STATE_UP         0x1u    /* the MCU runs and the KMD's group exists */
 #define MW_CSF_STATE_HUNG       0x2u    /* the group was ended (fault or timeout); a TDR will reset it */

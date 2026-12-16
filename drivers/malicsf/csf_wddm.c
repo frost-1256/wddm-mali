@@ -9,6 +9,8 @@
 
 #define CTX(d)          ((d)->os->p.ctx)
 
+static void hang_free(struct csf_wddm *w, struct csf_vm *vm);
+
 static u32 popcount64(u64 x)
 {
     u32 n = 0;
@@ -118,6 +120,7 @@ void csf_wddm_fini(struct csf_wddm *w)
         csf_file_close(w->d, &w->f);
         w->file_open = 0;
     }
+    hang_free(w, NULL);
     csf_fini(w->d);
     for (i = 0; i < w->nmaps; i++)
         csf_free(w->d, w->maps[i].pa);
@@ -347,6 +350,68 @@ u32 csf_wddm_busy(const struct csf_wddm *w)
 /* TDR                                                               */
 /* ---------------------------------------------------------------- */
 
+/* csf_wddm_hang's buffer, once its job is gone (the group ended). With
+ * vm NULL the VM went with the kernel file. */
+static void hang_free(struct csf_wddm *w, struct csf_vm *vm)
+{
+    if (!w->hang.size)
+        return;
+    if (vm && w->hang_va)
+        csf_vm_kunmap(w->d, vm, w->hang_va, w->hang.size);
+    w->os->mem_free(CTX(w->d), &w->hang);
+    memset(&w->hang, 0, sizeof(w->hang));
+    w->hang_va = 0;
+}
+
+int csf_wddm_hang(struct csf_wddm *w)
+{
+    struct csf_vm *vm = csf_wddm_vm(w);
+    struct {
+        struct csf_group_submit_args a;
+        struct csf_queue_submit qs;
+    } m;
+    u64 *s;
+    s32 r;
+
+    if (!vm || !w->group || !(w->state & CSF_WDDM_UP))
+        return -MK_ENODEV;
+    if (w->hang.size)
+        return -MK_EBUSY;
+    if (w->os->mem_alloc(CTX(w->d), 4096, 0, &w->hang))
+        return -MK_ENOMEM;
+    r = csf_vm_kmap(w->d, vm, &w->hang, CSF_BIND_MAP_NOEXEC | CSF_BIND_MAP_UNCACHED, &w->hang_va);
+    if (r) {
+        w->os->mem_free(CTX(w->d), &w->hang);
+        memset(&w->hang, 0, sizeof(w->hang));
+        w->hang_va = 0;
+        return r;
+    }
+    /* Until [va + 0x800] > 1: that word stays 0. */
+    s = w->hang.kva;
+    s[0] = g610_cs_move48(80, w->hang_va + 0x800);
+    s[1] = g610_cs_move48(82, 1);
+    s[2] = ((u64)53 << 56) | ((u64)80 << 40) | ((u64)82 << 32) | ((u64)1 << 28);    /* SYNC_WAIT64, greater */
+    w->os->p.barrier(CTX(w->d));
+    memset(&m, 0, sizeof(m));
+    m.a.group_handle = w->group;
+    m.a.queue_submits.stride = sizeof(m.qs);
+    m.a.queue_submits.count = 1;
+    m.a.queue_submits.array = (u64)((u8 *)&m.qs - (u8 *)&m);
+    m.qs.stream_addr = w->hang_va;
+    m.qs.stream_size = 3 * 8;
+    m.qs.latest_flush = flush_id(w);
+    r = csf_group_submit(w->d, &w->f, (u8 *)&m, sizeof(m));
+    if (r) {
+        hang_free(w, vm);
+        return r;
+    }
+    /* Every submission from now on comes after it. */
+    w->last_seqno = wqueue(w)->submitted;
+    w->hangs++;
+    csf_log(w->d, "CsfWddmHangTest", w->hangs);
+    return 0;
+}
+
 /* The MCU again: it is stopped first, so that the kernel file's objects
  * (a group whose TERMINATE was never acknowledged among them) can go with
  * nothing running; then the firmware is booted from scratch and the VM
@@ -363,6 +428,7 @@ static int full_reset(struct csf_wddm *w)
         csf_file_close(d, &w->f);
         w->file_open = 0;
     }
+    hang_free(w, NULL);
     w->group = w->vm_id = 0;
     r = csf_init(d, w->os, w->fw, w->fw_size);
     if (!r)
@@ -405,6 +471,7 @@ int csf_wddm_reset(struct csf_wddm *w)
         } else {
             (void)csf_group_destroy(d, &w->f, w->group);
             w->group = 0;
+            hang_free(w, csf_wddm_vm(w));
         }
     }
     if (!full) {

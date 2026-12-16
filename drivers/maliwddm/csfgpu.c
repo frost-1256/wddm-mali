@@ -69,6 +69,8 @@ struct _MW_CSF {
     MW_CSF_IN WorkIn;                   /* the worker's copy of the one it takes */
     ULONG InRefused, BadCommands, Completions;
     volatile ULONG LastCompleted;
+    ULONG64 PublishedAt;                /* interrupt time of the last live trace */
+    ULONG PublishedJobs;
 
     struct csf_os Os;
     struct csf_dev Dev;
@@ -576,6 +578,16 @@ static void Work(MW_CSF *c)
     idle = c->Busy == 0;
     if (idle && c->Hooks.Idle != NULL)
         c->Hooks.Idle(c->Hooks.Owner);
+    /* A few values every 5 s while jobs run, for a look from outside
+     * (every registry write is flushed: not more often). */
+    if (c->W.jobs != c->PublishedJobs && KeQueryInterruptTime() - c->PublishedAt > 5ull * 10000000) {
+        c->PublishedAt = KeQueryInterruptTime();
+        c->PublishedJobs = c->W.jobs;
+        Log(c, L"CsfJobs", c->W.jobs);
+        Log(c, L"CsfLastCompleted", c->W.last_completed);
+        Log(c, L"CsfState", c->W.state);
+        Log(c, L"CsfIrqs", (ULONG)c->Irqs);
+    }
 }
 
 static VOID Worker(PVOID Ctx)
@@ -880,6 +892,13 @@ NTSTATUS MwCsfEscape(MW_CSF *c, const void *Owner, void *Data, ULONG Size)
         OsLock(c);
         d->Result = csf_wddm_drm(&c->W, Owner, d->Nr, (u8 *)(d + 1), d->Size);
         OsUnlock(c);
+        return STATUS_SUCCESS;
+    case MW_CSF_OP_HANG:
+        /* maliwddm checked CsfHangTest. */
+        OsLock(c);
+        d->Result = csf_wddm_hang(&c->W);
+        OsUnlock(c);
+        Log(c, L"CsfHangTestResult", (ULONG)d->Result);
         return STATUS_SUCCESS;
     default:
         return STATUS_INVALID_PARAMETER;

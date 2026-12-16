@@ -78,11 +78,13 @@ struct csf_wddm {
     struct csf_wddm_map *maps;  /* sorted by va */
     u32 nmaps, cap;
     struct csf_wddm_heap heaps[CSF_HEAP_MAX];
+    struct csf_mem hang;        /* csf_wddm_hang's stream, until the reset */
+    u64 hang_va;
 
     /* Counters. */
     u32 reset_gen, resets_group, resets_full, reset_failures;
     u32 submits, jobs, completions, refused, hung_seen;
-    u32 cs_faults_seen, mmu_faults_seen;
+    u32 cs_faults_seen, mmu_faults_seen, hangs;
 };
 
 /* csf_init with the firmware, then the file, the VM and the group. 0 or a
@@ -120,6 +122,12 @@ int csf_wddm_reset(struct csf_wddm *w);
 /* MW_CSF_OP_DRM: DEV_QUERY, TILER_HEAP_CREATE, TILER_HEAP_DESTROY,
  * VM_GET_STATE. owner is the WDDM device the request came from. */
 s32 csf_wddm_drm(struct csf_wddm *w, const void *owner, u32 nr, u8 *b, usize len);
+
+/* A test of the TDR path (docs/G610-M4.md): a job that never finishes, a
+ * SYNC_WAIT64 on a word nothing writes, goes on the queue now, so every
+ * fence after it waits until dxgkrnl's TDR resets the group. 0 or a
+ * negative errno. */
+int csf_wddm_hang(struct csf_wddm *w);
 
 /* The device is gone: its heaps go too. */
 void csf_wddm_owner_gone(struct csf_wddm *w, const void *owner);
