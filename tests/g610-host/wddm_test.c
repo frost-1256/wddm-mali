@@ -36,6 +36,7 @@ static struct sim_cfg good_cfg(void)
     c.group_num = 8;
     c.check_frees = 1;
     c.clock_step_us = 1;                /* the clock moves between reads, as on the board */
+    c.mmu_fault_stalls = 1;           /* the faulting access waits for the AS, as on the board */
     return c;
 }
 
@@ -496,6 +497,55 @@ static void test_mmu_fault(void)
     alloc_free(&t, &cs);
     alloc_free(&t, &data);
     stop(&t);
+
+    /* The hardware: the faulting access is held until the AS is disabled,
+     * and the CSG cannot acknowledge TERMINATE before that. The board
+     * (2026-12-16): without the disable every MMU fault became a full
+     * reset, which loses the UMDs' tiler heaps, whose VAs they keep using
+     * (faults at 0x8000058xxxxx, TDR after TDR). */
+    puts("== csf_wddm: an MMU fault on hardware that holds the access: a group reset, heaps kept");
+    {
+        struct sim_cfg cfg = good_cfg();
+        struct csf_heap_create_args hc;
+        static int owner;
+        struct csf_vm *vm;
+
+        cfg.mmu_fault_stalls = 1;
+        CHECK_EQ(start(&t, cfg), 0);
+        CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+        CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+        memset(&hc, 0, sizeof(hc));
+        hc.initial_chunk_count = 1;
+        hc.chunk_size = 256 << 10;
+        hc.max_chunks = 4;
+        hc.target_in_flight = 1;
+        CHECK_EQ(csf_wddm_drm(&t.w, &owner, MALIKM_NR_PANTHOR_TILER_HEAP_CREATE, (u8 *)&hc, sizeof(hc)), 0);
+        c.stream_addr = VA_STREAM;
+        c.stream_size = stream_store(&cs, 0x7000000000ull, 1);
+        c.queue = 0;
+        CHECK_EQ(csf_wddm_submit(&t.w, 1, &c, 1), 0);
+        CHECK_EQ(poll_for(&t, 4, 1000), 0);
+        CHECK_EQ(t.h.dev.mmu_faults, 1);
+        CHECK_EQ(t.w.state, CSF_WDDM_UP | CSF_WDDM_HUNG);
+        CHECK_EQ(csf_wddm_reset(&t.w), 0);
+        CHECK_EQ(t.w.resets_group, 1);
+        CHECK_EQ(t.w.resets_full, 0);
+        vm = csf_wddm_vm(&t.w);
+        CHECK(vm != NULL);
+        if (vm) {
+            CHECK_EQ(vm->heaps[hc.handle & 0xffff].used, 1);
+            CHECK_EQ(csf_vm_lookup(&t.h.dev, vm, hc.tiler_heap_ctx_gpu_va) != 0, 1);
+            CHECK_EQ(csf_vm_lookup(&t.h.dev, vm, hc.first_heap_chunk_gpu_va) != 0, 1);
+        }
+        /* The AS translates again: the next job runs. */
+        c.stream_size = stream_store(&cs, VA_DATA, 4);
+        CHECK_EQ(csf_wddm_submit(&t.w, 2, &c, 1), 0);
+        CHECK_EQ(poll_for(&t, 4, 100), 2);
+        CHECK_EQ(((u32 *)data.mem.kva)[0], 4);
+        alloc_free(&t, &cs);
+        alloc_free(&t, &data);
+        stop(&t);
+    }
 }
 
 static void test_escape(void)

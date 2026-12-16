@@ -475,7 +475,11 @@ void csf_vm_as_put(struct csf_dev *d, struct csf_vm *vm)
     vm->as = -1;
 }
 
-/* An MMU fault: the VM is unusable from now on, its groups end. */
+/* An MMU fault: the VM is unusable from now on, its groups end. The AS is
+ * disabled first, as panthor_mmu_irq_handler() does: the GPU holds the
+ * faulting access until then, the stream cannot stop and its CSG never
+ * acknowledges the TERMINATE. The AS comes back with the next group on
+ * the VM (csf_vm_as_get, once the killed groups have let go of it). */
 void csf_vm_fault(struct csf_dev *d, struct csf_vm *vm)
 {
     struct csf_file *f;
@@ -484,6 +488,8 @@ void csf_vm_fault(struct csf_dev *d, struct csf_vm *vm)
     if (vm->unusable)
         return;
     vm->unusable = 1;
+    if (vm->as >= 0)
+        (void)as_disable(d, (u32)vm->as);
     for (f = d->files; f; f = f->next)
         for (i = 0; i < CSF_FILE_GROUPS; i++)
             if (f->groups[i] && f->groups[i]->vm == vm)

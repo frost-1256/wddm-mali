@@ -54,6 +54,9 @@ struct sim_cfg {
     int flush2_ignored;         /* stores stay in the "L2" until a GPU_CMD flush; FLUSH_CACHE2 does nothing */
     u32 clock_step_us;          /* now_us moves this much at every read of the clock */
     u32 drop_user_doorbells;    /* this many user doorbells are lost (the ring is not looked at) */
+    int mmu_fault_stalls;       /* a translation fault stalls the stream, as the hardware does, until
+                                 * its AS is disabled (UPDATE to UNMAPPED); the CSG does not
+                                 * acknowledge TERMINATE meanwhile */
 };
 
 /* An MMU address space as the hardware latches it. */
@@ -91,6 +94,7 @@ struct sim_cs {
     int dead;                   /* stopped by a fatal error */
     int error;                  /* a fault: until the next ERROR_BARRIER */
     int blocked;                /* SIM_BLOCK_* */
+    u64 xlat_va;                /* SIM_BLOCK_XLAT: the address that faulted */
     u32 doorbell;
     u64 ring_base, ring_in, ring_out;
     u32 ring_size, as;
@@ -115,6 +119,7 @@ enum {
     SIM_BLOCK_FAULT,            /* CS_FAULT raised, waiting for the ack */
     SIM_BLOCK_SYNC,             /* SYNC_WAIT not satisfied */
     SIM_BLOCK_STALL,            /* cfg.stall_runs */
+    SIM_BLOCK_XLAT,             /* cfg.mmu_fault_stalls: the access waits for its AS */
 };
 
 struct sim_csg {

@@ -40,6 +40,7 @@ static struct sim_cfg good_cfg(void)
     c.group_num = 8;
     c.check_frees = 1;
     c.clock_step_us = 1;
+    c.mmu_fault_stalls = 1;           /* the faulting access waits for the AS, as on the board */
     return c;
 }
 

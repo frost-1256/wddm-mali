@@ -571,7 +571,29 @@ static void cs_xlat_fault(struct sim *s, u32 g, u32 c, u64 va)
     s->as[cs->as].fault_status = 0xc3;
     s->as[cs->as].fault_addr = va;
     s->mmu_raw |= 1u << cs->as;
+    if (s->cfg.mmu_fault_stalls) {
+        /* The hardware holds the access until software resolves the fault
+         * or disables the AS (panthor_mmu_irq_handler's as_disable). */
+        cs->blocked = SIM_BLOCK_XLAT;
+        cs->xlat_va = va;
+        return;
+    }
     cs_raise(s, g, c, 0, 0xc3, va);
+}
+
+/* The AS no longer translates: accesses held on it complete with their
+ * fault, which the streams then raise. */
+static void as_release_stalls(struct sim *s, u32 as)
+{
+    for (u32 g = 0; g < SIM_GROUPS; g++)
+        for (u32 c = 0; c < SIM_STREAMS; c++) {
+            struct sim_cs *cs = &s->csg[g].cs[c];
+
+            if (cs->blocked == SIM_BLOCK_XLAT && cs->as == as) {
+                cs->blocked = SIM_BLOCK_NONE;
+                cs_raise(s, g, c, 0, 0xc3, cs->xlat_va);
+            }
+        }
 }
 
 static void csg_signal_sync(struct sim *s, u32 g)
@@ -1489,6 +1511,10 @@ static void csg_process(struct sim *s, u32 g)
         case 0:                                 /* TERMINATE */
             if (s->cfg.csg_no_terminate_ack)
                 return;
+            /* A stream held on a translation fault cannot stop. */
+            for (c = 0; c < SIM_STREAMS; c++)
+                if (cg->cs[c].blocked == SIM_BLOCK_XLAT)
+                    return;
             cg->running = 0;
             cg->suspended = 0;
             cg->terminates++;
@@ -1681,6 +1707,8 @@ static void as_wr(struct sim *s, u32 as, u32 r, u32 v)
         a->act_memattr = a->memattr;
         a->act_transcfg = a->transcfg;
         a->updates++;
+        if ((a->act_transcfg & 0xf) == AS_TRANSCFG_ADRMODE_UNMAPPED)
+            as_release_stalls(s, as);
         return;
     case AS_COMMAND_LOCK: {
         u32 w = (u32)(a->lockaddr & 0x3f);
