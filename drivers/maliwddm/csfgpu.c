@@ -41,6 +41,14 @@ typedef struct {
     MW_CSF_COMMAND Cmds[MW_MAX_CSF_COMMANDS];
 } MW_CSF_IN;
 
+/* A registry value waiting for the trace writer. */
+#define TRACE_DEPTH     128
+#define TRACE_NAME      48
+typedef struct {
+    WCHAR Name[TRACE_NAME];
+    ULONG Value;
+} MW_TRACE_ENT;
+
 struct _MW_CSF {
     MW_CSF_HOOKS Hooks;
     volatile UCHAR *Regs;
@@ -73,6 +81,17 @@ struct _MW_CSF {
     ULONG PublishedJobs;
     ULONG64 OwnerPublishedAt;           /* interrupt time of the last Hooks.Publish */
 
+    /* The trace writer (Tracer): every registry value the worker, the
+     * core or the reset path wants written goes through it. */
+    KSPIN_LOCK TraceLock;
+    MW_TRACE_ENT Trace[TRACE_DEPTH];
+    ULONG TraceCount, TraceDropped;
+    KEVENT TraceEvent;                  /* synchronization */
+    PKTHREAD Tracer;
+    volatile LONG StopTracer, TraceRunning;
+    volatile LONG WantPublish, WantOwnerPublish;
+    ULONG WorkMaxMs;                    /* the longest Work() round */
+
     struct csf_os Os;
     struct csf_dev Dev;
     struct csf_wddm W;
@@ -87,21 +106,87 @@ static MW_CSF *C(void *Ctx)
 /* Log                                                               */
 /* ---------------------------------------------------------------- */
 
+/*
+ * A registry value is written by the trace writer, never by the thread
+ * that has it. Every value maliwddm writes is flushed to disk (ZwFlushKey
+ * of the SYSTEM hive), which on the 4M's eMMC during logon takes long
+ * enough to matter: until 2026-12-16 the worker wrote the core's values
+ * under the core's lock, the counters and the present trace (some 80
+ * values, every 5 s) itself. The board run of 6a04043 had the worker away
+ * for 4.7 s and 11 s (DMA buffers still queued for it, fences of plain
+ * presents never done, a preemption request unanswered, two TDRs), and a
+ * laggy desktop: VidMm's maps wait for the same lock.
+ *
+ * Values queue here (the newest value of a name replaces the one waiting)
+ * and the writer writes them; before it runs (MwCsfBoot) and after it
+ * stops (MwCsfStop) they are written at once.
+ */
+static BOOLEAN SameName(PCWSTR A, PCWSTR B)
+{
+    for (ULONG i = 0; i < TRACE_NAME; i++) {
+        if (A[i] != B[i])
+            return FALSE;
+        if (A[i] == 0)
+            return TRUE;
+    }
+    return TRUE;
+}
+
+static void Defer(MW_CSF *c, PCWSTR Name, ULONG Value)
+{
+    KIRQL irql;
+    ULONG i;
+
+    KeAcquireSpinLock(&c->TraceLock, &irql);
+    for (i = 0; i < c->TraceCount; i++)
+        if (SameName(c->Trace[i].Name, Name))
+            break;
+    if (i == c->TraceCount) {
+        if (c->TraceCount == TRACE_DEPTH) {
+            c->TraceDropped++;
+            KeReleaseSpinLock(&c->TraceLock, irql);
+            return;
+        }
+        (void)RtlStringCchCopyW(c->Trace[i].Name, TRACE_NAME, Name);
+        c->TraceCount++;
+    }
+    c->Trace[i].Value = Value;
+    KeReleaseSpinLock(&c->TraceLock, irql);
+    KeSetEvent(&c->TraceEvent, IO_NO_INCREMENT, FALSE);
+}
+
+/* Written by this thread now: before the writer runs, after it stopped,
+ * and on the writer itself. */
+static BOOLEAN WriteNow(MW_CSF *c)
+{
+    return !c->TraceRunning || KeGetCurrentThread() == c->Tracer;
+}
+
+static void Log(MW_CSF *c, PCWSTR Name, ULONG Value)
+{
+    if (c->Hooks.Log == NULL || KeGetCurrentIrql() > DISPATCH_LEVEL)
+        return;
+    if (WriteNow(c)) {
+        if (KeGetCurrentIrql() == PASSIVE_LEVEL)
+            c->Hooks.Log(c->Hooks.Owner, Name, Value);
+        return;
+    }
+    Defer(c, Name, Value);
+}
+
 static void PlatLog(void *Ctx, const char *Name, u64 Val)
 {
     MW_CSF *c = C(Ctx);
-    WCHAR wname[64];
+    WCHAR wname[TRACE_NAME];
     ULONG i;
 
     if (MwKdPrintOn)
         DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "maliwddm csf: %s = 0x%llx\n", Name,
                    (unsigned long long)Val);
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL || c->Hooks.Log == NULL)
-        return;
     for (i = 0; Name[i] && i + 1 < ARRAYSIZE(wname); i++)
         wname[i] = (WCHAR)(UCHAR)Name[i];
     wname[i] = 0;
-    c->Hooks.Log(c->Hooks.Owner, wname, (ULONG)(Val > 0xffffffffull ? 0xffffffffu : Val));
+    Log(c, wname, (ULONG)(Val > 0xffffffffull ? 0xffffffffu : Val));
 }
 
 static void PlatMsg(void *Ctx, const char *Text)
@@ -109,12 +194,6 @@ static void PlatMsg(void *Ctx, const char *Text)
     UNREFERENCED_PARAMETER(Ctx);
     if (MwKdPrintOn)
         DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "maliwddm csf: %s\n", Text);
-}
-
-static void Log(MW_CSF *c, PCWSTR Name, ULONG Value)
-{
-    if (c->Hooks.Log != NULL && KeGetCurrentIrql() == PASSIVE_LEVEL)
-        c->Hooks.Log(c->Hooks.Owner, Name, Value);
 }
 
 /* ---------------------------------------------------------------- */
@@ -593,10 +672,8 @@ static void Work(MW_CSF *c)
         c->LastCompleted = fence;
         c->Hooks.Completed(c->Hooks.Owner, fence);
     }
-    /* Every registry value is flushed: all of them for the first few, then
-     * the 5 s trace below. */
-    if (recovered && c->W.recoveries <= 8)
-        MwCsfPublish(c);
+    if (recovered)
+        MwCsfPublish(c);        /* by the trace writer */
     idle = c->Busy == 0;
     if (idle && c->Hooks.Idle != NULL)
         c->Hooks.Idle(c->Hooks.Owner);
@@ -616,7 +693,12 @@ static void Work(MW_CSF *c)
      * not: a black screen with no GPU work is a case too. */
     if (c->Hooks.Publish != NULL && KeQueryInterruptTime() - c->OwnerPublishedAt > 5ull * 10000000) {
         c->OwnerPublishedAt = KeQueryInterruptTime();
-        c->Hooks.Publish(c->Hooks.Owner);
+        if (WriteNow(c)) {
+            c->Hooks.Publish(c->Hooks.Owner);
+        } else {
+            InterlockedExchange(&c->WantOwnerPublish, 1);
+            KeSetEvent(&c->TraceEvent, IO_NO_INCREMENT, FALSE);
+        }
     }
 }
 
@@ -678,9 +760,109 @@ static VOID Worker(PVOID Ctx)
         (void)KeWaitForSingleObject(&c->WorkEvent, Executive, KernelMode, FALSE, &to);
         if (c->StopWorker)
             break;
-        Work(c);
+        {
+            ULONG64 t0 = KeQueryInterruptTime();
+            ULONG ms;
+
+            Work(c);
+            /* A round should take well under a millisecond: what it was
+             * kept from by (a lock, a registry flush) shows here. */
+            ms = (ULONG)((KeQueryInterruptTime() - t0) / 10000);
+            if (ms > c->WorkMaxMs) {
+                c->WorkMaxMs = ms;
+                if (ms >= 100)
+                    Log(c, L"CsfWorkMaxMs", ms);
+            }
+        }
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void PublishNow(MW_CSF *c);
+
+static VOID Tracer(PVOID Ctx)
+{
+    MW_CSF *c = C(Ctx);
+
+    for (;;) {
+        LARGE_INTEGER to;
+        BOOLEAN stop = c->StopTracer != 0;
+
+        for (;;) {
+            MW_TRACE_ENT e;
+            KIRQL irql;
+            BOOLEAN got = FALSE;
+
+            KeAcquireSpinLock(&c->TraceLock, &irql);
+            if (c->TraceCount != 0) {
+                e = c->Trace[0];
+                c->TraceCount--;
+                if (c->TraceCount != 0)
+                    RtlMoveMemory(&c->Trace[0], &c->Trace[1], c->TraceCount * sizeof(c->Trace[0]));
+                got = TRUE;
+            }
+            KeReleaseSpinLock(&c->TraceLock, irql);
+            if (!got)
+                break;
+            if (c->Hooks.Log != NULL)
+                c->Hooks.Log(c->Hooks.Owner, e.Name, e.Value);
+        }
+        if (InterlockedExchange(&c->WantPublish, 0))
+            PublishNow(c);
+        if (InterlockedExchange(&c->WantOwnerPublish, 0) && c->Hooks.Publish != NULL)
+            c->Hooks.Publish(c->Hooks.Owner);
+        if (stop)
+            break;
+        to.QuadPart = -10LL * 1000 * 1000;      /* 1 s */
+        (void)KeWaitForSingleObject(&c->TraceEvent, Executive, KernelMode, FALSE, &to);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* The trace writer, at a priority below the worker's. */
+static NTSTATUS TracerStart(MW_CSF *c)
+{
+    OBJECT_ATTRIBUTES oa;
+    HANDLE h;
+    NTSTATUS st;
+
+    InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, Tracer, c);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&c->Tracer, NULL);
+    ZwClose(h);
+    if (!NT_SUCCESS(st)) {
+        /* Running, with nothing to wait for it with: told to stop (it holds
+         * nothing between rounds) and given time to. */
+        LARGE_INTEGER d;
+
+        c->Tracer = NULL;
+        InterlockedExchange(&c->StopTracer, 1);
+        KeSetEvent(&c->TraceEvent, IO_NO_INCREMENT, FALSE);
+        d.QuadPart = -10LL * 1000 * 200;
+        KeDelayExecutionThread(KernelMode, FALSE, &d);
+        return st;
+    }
+    (void)KeSetPriorityThread(c->Tracer, LOW_REALTIME_PRIORITY - 10);
+    InterlockedExchange(&c->TraceRunning, 1);
+    return STATUS_SUCCESS;
+}
+
+/* Everything still queued is written, then the writer ends; values after
+ * this are written at once. */
+static void TracerStop(MW_CSF *c)
+{
+    if (c->Tracer == NULL)
+        return;
+    InterlockedExchange(&c->StopTracer, 1);
+    KeSetEvent(&c->TraceEvent, IO_NO_INCREMENT, FALSE);
+    (void)KeWaitForSingleObject(c->Tracer, Executive, KernelMode, FALSE, NULL);
+    InterlockedExchange(&c->TraceRunning, 0);
+    ObDereferenceObject(c->Tracer);
+    c->Tracer = NULL;
+    if (c->TraceDropped != 0)
+        Log(c, L"CsfTraceDropped", c->TraceDropped);
 }
 
 /* ---------------------------------------------------------------- */
@@ -766,6 +948,8 @@ NTSTATUS MwCsfCreate(volatile ULONG *Regs, SIZE_T RegsLength, const MW_CSF_HOOKS
     KeInitializeEvent(&c->WorkEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent(&c->ProgressEvent, NotificationEvent, FALSE);
     KeInitializeSpinLock(&c->InLock);
+    KeInitializeSpinLock(&c->TraceLock);
+    KeInitializeEvent(&c->TraceEvent, SynchronizationEvent, FALSE);
     st = ExInitializeResourceLite(&c->Lock);
     if (!NT_SUCCESS(st)) {
         ExFreePoolWithTag(c, CSF_TAG);
@@ -800,6 +984,10 @@ NTSTATUS MwCsfBoot(MW_CSF *c)
         MwCsfQuiesce(c);
         return STATUS_DEVICE_HARDWARE_ERROR;
     }
+
+    /* No registry writes on the worker from here on (Defer). Without the
+     * writer they are written where they come from, as before. */
+    Log(c, L"CsfTracerStart", (ULONG)TracerStart(c));
 
     InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, Worker, c);
@@ -850,6 +1038,7 @@ void MwCsfStop(MW_CSF *c)
         ObDereferenceObject(c->Worker);
         c->Worker = NULL;
     }
+    TracerStop(c);
     if (c->W.d != NULL) {
         MwCsfPublish(c);
         OsLock(c);
@@ -991,6 +1180,16 @@ void MwCsfOwnerGone(MW_CSF *c, const void *Owner)
 
 void MwCsfPublish(MW_CSF *c)
 {
+    if (WriteNow(c)) {
+        PublishNow(c);
+        return;
+    }
+    InterlockedExchange(&c->WantPublish, 1);
+    KeSetEvent(&c->TraceEvent, IO_NO_INCREMENT, FALSE);
+}
+
+static void PublishNow(MW_CSF *c)
+{
     const struct csf_wddm *w = &c->W;
     const struct csf_dev *d = &c->Dev;
 
@@ -1021,6 +1220,8 @@ void MwCsfPublish(MW_CSF *c)
     Log(c, L"CsfRecoveries", w->recoveries);
     Log(c, L"CsfOomGrown", d->oom_grown);
     Log(c, L"CsfOomRefused", d->oom_refused);
+    Log(c, L"CsfWorkMaxMs", c->WorkMaxMs);
+    Log(c, L"CsfTraceDropped", c->TraceDropped);
 }
 
 void MwCsfDescribe(MW_CSF *c, PCHAR Buf, SIZE_T Size)
