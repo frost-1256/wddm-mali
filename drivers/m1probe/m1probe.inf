@@ -52,7 +52,7 @@ KmdfService = m1probe, M1_wdfsect
 KmdfLibraryVersion = 1.33
 
 [Strings]
-ProviderName  = "wddm-mali-g52"
+ProviderName  = "wddm-mali"
 DiskName      = "Mali-G52 M1 probe"
 M1.DeviceDesc = "Arm Mali-G52 (M1 probe)"
 M1.SvcDesc    = "Arm Mali-G52 M1 probe"

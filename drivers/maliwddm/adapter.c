@@ -918,6 +918,7 @@ static void PublishIdentity(MW_ADAPTER *A)
     static const WCHAR dac[] = L"Rockchip VOP2, HDMI";
     static const WCHAR dsi[] = L"Rockchip VOP2, MIPI DSI";   /* an internal panel, backlight.c */
     static const WCHAR fwfb[] = L"Firmware framebuffer";      /* no display hardware of ours (docs/RK3566.md) */
+    static const WCHAR vopfb[] = L"Rockchip VOP2 (firmware framebuffer)";   /* RK3588: the VOP2 the firmware set up */
     static const WCHAR r68dsi[] = L"Rockchip VOP2, MIPI DSI and HDMI";   /* RK3566, rk356x.c */
     static const WCHAR r68hdmi[] = L"Rockchip VOP2, HDMI";
     const MK_SOC *soc = A->Gpu.Soc;
@@ -939,6 +940,9 @@ static void PublishIdentity(MW_ADAPTER *A)
     if (A->Hdmi.R68) {
         v[2].Text = A->Hdmi.R68Dsi ? r68dsi : r68hdmi;
         v[2].Bytes = A->Hdmi.R68Dsi ? sizeof(r68dsi) : sizeof(r68hdmi);
+    } else if (soc != NULL && soc->Id == MK_SOC_RK3588) {
+        v[2].Text = vopfb;
+        v[2].Bytes = sizeof(vopfb);
     } else if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY)) {
         v[2].Text = fwfb;
         v[2].Bytes = sizeof(fwfb);

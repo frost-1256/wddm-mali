@@ -54,7 +54,7 @@ KmdfService = g610probe, G610_wdfsect
 KmdfLibraryVersion = 1.33
 
 [Strings]
-ProviderName     = "wddm-mali-g52"
+ProviderName     = "wddm-mali"
 DiskName         = "Mali-G610 M1 probe"
 G610.DeviceDesc  = "Arm Mali-G610 (M1 probe)"
 G610.SvcDesc     = "Arm Mali-G610 M1 probe"

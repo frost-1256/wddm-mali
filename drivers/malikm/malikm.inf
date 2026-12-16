@@ -58,7 +58,7 @@ KmdfService = malikm, MK_wdfsect
 KmdfLibraryVersion = 1.33
 
 [Strings]
-ProviderName  = "wddm-mali-g52"
+ProviderName  = "wddm-mali"
 DiskName      = "Mali-G52 kernel driver"
 MK.DeviceDesc = "Arm Mali-G52 (Panfrost uAPI)"
 MK.SvcDesc    = "Arm Mali-G52 kernel driver"

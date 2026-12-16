@@ -33,5 +33,5 @@ PnpLockdown = 1
 AddService = ,0x00000002 ; SPSVCINST_ASSOCSERVICE with no service: the null driver
 
 [Strings]
-ProviderName   = "wddm-mali-g52"
+ProviderName   = "wddm-mali"
 VOP.DeviceDesc = "Rockchip RK3576 VOP2 display controller (driven by the Mali-G52 WDDM driver)"

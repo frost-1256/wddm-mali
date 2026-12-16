@@ -247,7 +247,7 @@ ServiceBinary  = %13%\maliwddm.sys
 LoadOrderGroup = Video
 
 [Strings]
-ProviderName  = "wddm-mali-g52"
+ProviderName  = "wddm-mali"
 DiskName      = "RK3576 Mali-G52 WDDM driver"
 MW.DeviceDesc = "Rockchip RK3576 Mali-G52 (WDDM)"
 MW.DeviceDesc66 = "Rockchip RK3566 Mali-G52 2EE (WDDM)"
