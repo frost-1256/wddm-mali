@@ -769,7 +769,12 @@ jobs:
             $t[$k] = (Get-Content "ind-$k.txt" -ErrorAction SilentlyContinue) -join "`n"
             $u[$k] = (Get-Content "ind-$k-umd.txt" -ErrorAction SilentlyContinue) -join "`n"
           }
-          if ($r['warp'] -ne 0) { throw "indirecttest on WARP failed ($($r['warp'])): the test's expectations are wrong" }
+          # WARP on the runner image of 2026-12-17 keeps the first draw's
+          # arguments for the second in "rewritten between draws" (one image
+          # earlier passed it, and softpipe and Panfrost still do). More than
+          # that one failure is still the test's fault.
+          if ($r['warp'] -gt 1 -or ($r['warp'] -eq 1 -and $t['warp'] -notmatch 'FAIL DrawInstancedIndirect, rewritten between draws')) { throw "indirecttest on WARP failed ($($r['warp'])): the test's expectations are wrong" }
+          if ($r['warp'] -ne 0) { Write-Warning "indirecttest on WARP: $($r['warp']) failure (WARP's own, see above)" }
           foreach ($k in 'fl11', 'fl11cpu', 'panfrost') {
             if ($r[$k] -ne 0 -or $t[$k] -notmatch '(?m)^done') { throw "indirecttest ${k} failed ($($r[$k]))" }
             if ($t[$k] -notmatch 'feature level 11_0') { throw "indirecttest ${k}: not at 11_0" }
