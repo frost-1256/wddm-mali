@@ -66,6 +66,9 @@ static const char kHlsl[] =
     "  o.uv = float2(dot(p, pal[k.x + 1].xy) + pal[k.x + 1].z, dot(p, pal[k.x + 2].xy) + pal[k.x + 2].z);\n"
     "  return o; }\n"
     "float4 ps_dwm_tex(V i) : SV_Target { return t0.Sample(s0, i.uv) * i.c.a; }\n"
+    // Instanced quads: corner per vertex, rectangle and colour per instance.
+    "V vs_inst(float2 c : CORNER, float4 r : RECT, float4 col : COLOR, uint id : SV_InstanceID) {\n"
+    "  V o; o.p = float4(lerp(r.xy, r.zw, c), 0, 1); o.uv = float2(id / 16.0, 0); o.c = col; return o; }\n"
     // A big Buffer<uint> read at misc.x + pixel index (D2D's glyph and
     // geometry data is such a buffer, 512 KiB in LogonUI).
     "float4 ps_bigbuf(V i) : SV_Target { uint k = (uint)misc.x + (uint)i.p.x + 256u * (uint)i.p.y;\n"
@@ -93,8 +96,8 @@ struct Dev {
     ComPtr<ID3D11DeviceContext> c;
     ComPtr<ID3D11DeviceContext1> c1;
     ComPtr<IDXGIAdapter> adapter;
-    ComPtr<ID3D11VertexShader> vs_quad, vs_vb, vs_dwm;
-    ComPtr<ID3D11InputLayout> il_vb, il_dwm;
+    ComPtr<ID3D11VertexShader> vs_quad, vs_vb, vs_dwm, vs_inst;
+    ComPtr<ID3D11InputLayout> il_vb, il_dwm, il_inst;
     bool clearview = false;
     ComPtr<ID3D11PixelShader> ps_tex, ps_tex_mod, ps_lvl, ps_arr, ps_col, ps_vcol, ps_mask, ps_a2rgb, ps_buf, ps_dwm_tex, ps_bigbuf;
     ComPtr<ID3D11SamplerState> s_point, s_linear, s_wrap, s_border, s_mip;
@@ -210,6 +213,14 @@ static bool make_shaders(Dev &v)
         {"KEY", 0, DXGI_FORMAT_R16G16_SINT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
     v.d->CreateInputLayout(eld, 2, vd->GetBufferPointer(), vd->GetBufferSize(), &v.il_dwm);
+    auto vi = compile("vs_inst", "vs_4_0");
+    v.d->CreateVertexShader(vi->GetBufferPointer(), vi->GetBufferSize(), nullptr, &v.vs_inst);
+    D3D11_INPUT_ELEMENT_DESC eli[] = {
+        {"CORNER", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"RECT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    };
+    v.d->CreateInputLayout(eli, 3, vi->GetBufferPointer(), vi->GetBufferSize(), &v.il_inst);
     {
         D3D11_FEATURE_DATA_D3D11_OPTIONS o = {};
         if (SUCCEEDED(v.d->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &o, sizeof(o))))
@@ -1730,12 +1741,66 @@ static void c_big_buffer(Dev &v)
     }
 }
 
+// Instanced draws with a nonzero start instance, as Direct2D draws large
+// glyphs: instance data appended behind earlier draws' in one buffer.
+static void c_start_instance(Dev &v)
+{
+    struct Inst { float r[4]; UINT c; };
+    std::vector<Inst> in(64);
+    for (int i = 0; i < 64; i++) {
+        float x = (i % 8) / 4.f - 1, y = 1 - (i / 8) / 4.f;
+        in[i] = {{x + 0.02f, y - 0.02f, x + 0.22f, y - 0.22f},
+                 0xff000000u | (i * 37 & 0xff) | (i * 59 & 0xff) << 8 | (255 - i * 3) << 16};
+    }
+    float corners[8] = {0, 0, 1, 0, 0, 1, 1, 1};
+    USHORT idx[6] = {0, 1, 2, 1, 3, 2};
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    ComPtr<ID3D11Buffer> vb0, vb1, ib;
+    D3D11_SUBRESOURCE_DATA d0 = {corners, 0, 0}, d1 = {in.data(), 0, 0}, di = {idx, 0, 0};
+    bd.ByteWidth = sizeof(corners), bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    HR(v.d->CreateBuffer(&bd, &d0, &vb0));
+    bd.ByteWidth = (UINT)(in.size() * sizeof(Inst));
+    HR(v.d->CreateBuffer(&bd, &d1, &vb1));
+    bd.ByteWidth = sizeof(idx), bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    HR(v.d->CreateBuffer(&bd, &di, &ib));
+    for (int mode = 0; mode < 2; mode++) {
+        Target T(v);
+        ID3D11Buffer *vbs[2] = {vb0.Get(), vb1.Get()};
+        UINT strides[2] = {8, sizeof(Inst)}, offs[2] = {0, 0};
+        v.c->IASetVertexBuffers(0, 2, vbs, strides, offs);
+        v.c->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R16_UINT, 0);
+        v.c->IASetInputLayout(v.il_inst.Get());
+        v.c->IASetPrimitiveTopology(mode ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        v.c->VSSetShader(v.vs_inst.Get(), nullptr, 0);
+        v.c->PSSetShader(v.ps_vcol.Get(), nullptr, 0);
+        v.c->OMSetRenderTargets(1, T.rt.GetAddressOf(), nullptr);
+        D3D11_VIEWPORT vp = {0, 0, W, H, 0, 1};
+        v.c->RSSetViewports(1, &vp);
+        v.c->RSSetState(v.rs.Get());
+        v.c->OMSetBlendState(v.b_none.Get(), nullptr, 0xffffffff);
+        v.c->OMSetDepthStencilState(v.ds_off.Get(), 0);
+        // Instances 0..9, then 10..25 from start 10, then 40..63 from 40.
+        if (mode == 0) {
+            v.c->DrawIndexedInstanced(6, 10, 0, 0, 0);
+            v.c->DrawIndexedInstanced(6, 16, 0, 0, 10);
+            v.c->DrawIndexedInstanced(6, 24, 0, 0, 40);
+        } else {
+            v.c->DrawInstanced(4, 10, 0, 0);
+            v.c->DrawInstanced(4, 16, 0, 10);
+            v.c->DrawInstanced(4, 24, 0, 40);
+        }
+        out(mode ? "start_instance_draw" : "start_instance_indexed", readback(v, T.t.Get()));
+    }
+}
+
 struct Case {
     const char *name;
     void (*fn)(Dev &);
 };
 
 static const Case kCases[] = {
+    {"start_instance", c_start_instance},
     {"big_buffer", c_big_buffer},
     {"xaml_atlas", c_xaml_atlas},
     {"clear", c_clear},
