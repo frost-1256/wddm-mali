@@ -39,6 +39,7 @@ static const char kHlsl[] =
     "Texture2D t0 : register(t0);\n"
     "Texture2DArray ta : register(t1);\n"
     "Buffer<float4> tb : register(t2);\n"
+    "Buffer<uint> tu : register(t3);\n"
     "SamplerState s0 : register(s0);\n"
     "V vs_quad(uint id : SV_VertexID) {\n"
     "  float2 t = float2(id & 1, id >> 1); V o;\n"
@@ -64,7 +65,11 @@ static const char kHlsl[] =
     "  o.c = pal[k.x] * (k.y * (1.0 / 255));\n"
     "  o.uv = float2(dot(p, pal[k.x + 1].xy) + pal[k.x + 1].z, dot(p, pal[k.x + 2].xy) + pal[k.x + 2].z);\n"
     "  return o; }\n"
-    "float4 ps_dwm_tex(V i) : SV_Target { return t0.Sample(s0, i.uv) * i.c.a; }\n";
+    "float4 ps_dwm_tex(V i) : SV_Target { return t0.Sample(s0, i.uv) * i.c.a; }\n"
+    // A big Buffer<uint> read at misc.x + pixel index (D2D's glyph and
+    // geometry data is such a buffer, 512 KiB in LogonUI).
+    "float4 ps_bigbuf(V i) : SV_Target { uint k = (uint)misc.x + (uint)i.p.x + 256u * (uint)i.p.y;\n"
+    "  uint v = tu.Load(k); return float4((v & 255) / 255.0, ((v >> 8) & 255) / 255.0, ((v >> 16) & 255) / 255.0, 1); }\n";
 
 #define W 256
 #define H 256
@@ -91,7 +96,7 @@ struct Dev {
     ComPtr<ID3D11VertexShader> vs_quad, vs_vb, vs_dwm;
     ComPtr<ID3D11InputLayout> il_vb, il_dwm;
     bool clearview = false;
-    ComPtr<ID3D11PixelShader> ps_tex, ps_tex_mod, ps_lvl, ps_arr, ps_col, ps_vcol, ps_mask, ps_a2rgb, ps_buf, ps_dwm_tex;
+    ComPtr<ID3D11PixelShader> ps_tex, ps_tex_mod, ps_lvl, ps_arr, ps_col, ps_vcol, ps_mask, ps_a2rgb, ps_buf, ps_dwm_tex, ps_bigbuf;
     ComPtr<ID3D11SamplerState> s_point, s_linear, s_wrap, s_border, s_mip;
     ComPtr<ID3D11BlendState> b_none, b_premul, b_straight, b_add, b_mask_rgb, b_factor;
     ComPtr<ID3D11RasterizerState> rs, rs_scissor, rs_ms;
@@ -216,7 +221,7 @@ static bool make_shaders(Dev &v)
     } pss[] = {{"ps_tex", &v.ps_tex}, {"ps_tex_mod", &v.ps_tex_mod}, {"ps_lvl", &v.ps_lvl},
                {"ps_arr", &v.ps_arr}, {"ps_col", &v.ps_col},         {"ps_vcol", &v.ps_vcol},
                {"ps_mask", &v.ps_mask}, {"ps_a2rgb", &v.ps_a2rgb},   {"ps_buf", &v.ps_buf},
-               {"ps_dwm_tex", &v.ps_dwm_tex}};
+               {"ps_dwm_tex", &v.ps_dwm_tex}, {"ps_bigbuf", &v.ps_bigbuf}};
     for (auto &p : pss) {
         auto b = compile(p.n, "ps_4_0");
         if (FAILED(v.d->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &*p.p))) {
@@ -390,8 +395,8 @@ static void draw(Dev &v, ID3D11RenderTargetView *rt, int tw, int th, const Quad 
     v.c->VSSetConstantBuffers(0, 1, v.cb.GetAddressOf());
     v.c->PSSetShader(ps, nullptr, 0);
     v.c->PSSetConstantBuffers(0, 1, v.cb.GetAddressOf());
-    ID3D11ShaderResourceView *none[3] = {};
-    v.c->PSSetShaderResources(0, 3, none);
+    ID3D11ShaderResourceView *none[4] = {};
+    v.c->PSSetShaderResources(0, 4, none);
     if (t)
         v.c->PSSetShaderResources(slot, 1, &t);
     ID3D11SamplerState *ss = s ? s : v.s_point.Get();
@@ -400,7 +405,7 @@ static void draw(Dev &v, ID3D11RenderTargetView *rt, int tw, int th, const Quad 
     v.c->OMSetBlendState(bs ? bs : v.b_none.Get(), factor ? factor : one, 0xffffffff);
     v.c->OMSetDepthStencilState(dss ? dss : v.ds_off.Get(), sref);
     v.c->Draw(4, 0);
-    v.c->PSSetShaderResources(0, 3, none);
+    v.c->PSSetShaderResources(0, 4, none);
     ID3D11RenderTargetView *nrt = nullptr;
     v.c->OMSetRenderTargets(1, &nrt, nullptr);
 }
@@ -1682,12 +1687,56 @@ static void c_xaml_atlas(Dev &v)
     }
 }
 
+// A 512 KiB Buffer<uint> (R32_UINT, 131072 elements), filled with
+// initial data and then UpdateSubresource boxes at high offsets, read
+// in 256x256 windows starting at element 0, 60000, 65536 and 131072-65536.
+static void c_big_buffer(Dev &v)
+{
+    const UINT n = 131072;
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = n * 4;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::vector<UINT> d(n);
+    g_seed = 77;
+    for (auto &e : d)
+        e = rnd() | 0xff000000u;
+    D3D11_SUBRESOURCE_DATA init = {d.data(), 0, 0};
+    ComPtr<ID3D11Buffer> b;
+    HR(v.d->CreateBuffer(&bd, &init, &b));
+    for (int i = 0; i < 4; i++) {
+        UINT at = 70000 + i * 13001, len = 3000;
+        std::vector<UINT> u(len);
+        for (auto &e : u)
+            e = rnd();
+        D3D11_BOX bx = {at * 4, 0, 0, (at + len) * 4, 1, 1};
+        v.c->UpdateSubresource(b.Get(), 0, &bx, u.data(), 0, 0);
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = DXGI_FORMAT_R32_UINT;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sd.Buffer.FirstElement = 0, sd.Buffer.NumElements = n;
+    ComPtr<ID3D11ShaderResourceView> sv;
+    HR(v.d->CreateShaderResourceView(b.Get(), &sd, &sv));
+    UINT starts[] = {0, 60000, 65536, n - 65536};
+    for (int i = 0; i < 4; i++) {
+        Target T(v);
+        Quad q;
+        q.lod = (float)starts[i];
+        draw(v, T.rt.Get(), W, H, q, v.ps_bigbuf.Get(), sv.Get(), nullptr, nullptr, nullptr, 3);
+        char name[64];
+        snprintf(name, sizeof(name), "big_buffer_from_%u", starts[i]);
+        out(name, readback(v, T.t.Get()));
+    }
+}
+
 struct Case {
     const char *name;
     void (*fn)(Dev &);
 };
 
 static const Case kCases[] = {
+    {"big_buffer", c_big_buffer},
     {"xaml_atlas", c_xaml_atlas},
     {"clear", c_clear},
     {"clearview", c_clearview},
