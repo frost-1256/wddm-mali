@@ -12,6 +12,7 @@ on:
       - 'tools/windows/copytest.cpp'
       - 'tools/windows/emucheck.cpp'
       - 'tools/windows/d3d11diff.cpp'
+      - 'tools/windows/d2ddiff.cpp'
       - 'tools/windows/scrcap.c'
       - 'tools/windows/abicheck.py'
       - 'include/**'
@@ -66,6 +67,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'd3d11diff build failed' }
           .\out\d3d11diff.exe -b -o "$env:RUNNER_TEMP\d3d11diff"
           if ($LASTEXITCODE) { throw "d3d11diff WARP against WARP: $LASTEXITCODE" }
+          # d2ddiff: Direct2D (text at several sizes, paths, layers) the same way.
+          cl /nologo /W3 /EHsc /O2 /MT tools\windows\d2ddiff.cpp /Fe:out\d2ddiff.exe
+          if ($LASTEXITCODE) { throw 'd2ddiff build failed' }
+          .\out\d2ddiff.exe -b -o "$env:RUNNER_TEMP\d2ddiff"
+          if ($LASTEXITCODE) { throw "d2ddiff WARP against WARP: $LASTEXITCODE" }
           cl /nologo /W3 /O2 /MT tools\windows\scrcap.c /Fe:out\scrcap.exe
           if ($LASTEXITCODE) { throw 'scrcap build failed' }
       - uses: actions/upload-artifact@v4
