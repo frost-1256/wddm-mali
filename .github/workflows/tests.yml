@@ -11,6 +11,8 @@ on:
       - 'tools/windows/gsso.cpp'
       - 'tools/windows/copytest.cpp'
       - 'tools/windows/emucheck.cpp'
+      - 'tools/windows/d3d11diff.cpp'
+      - 'tools/windows/scrcap.c'
       - 'tools/windows/abicheck.py'
       - 'include/**'
       - '.github/workflows/tests.yml'
@@ -58,6 +60,14 @@ jobs:
           if ($LASTEXITCODE) { throw 'copytest build failed' }
           .\out\copytest.exe warp bench 60
           if ($LASTEXITCODE) { throw "copytest on WARP failed ($LASTEXITCODE)" }
+          # d3d11diff: each scene on the Mali against WARP. The runner has
+          # no Mali, so WARP against WARP: every case must match itself.
+          cl /nologo /W3 /EHsc /O2 /MT tools\windows\d3d11diff.cpp /Fe:out\d3d11diff.exe
+          if ($LASTEXITCODE) { throw 'd3d11diff build failed' }
+          .\out\d3d11diff.exe -b -o "$env:RUNNER_TEMP\d3d11diff"
+          if ($LASTEXITCODE) { throw "d3d11diff WARP against WARP: $LASTEXITCODE" }
+          cl /nologo /W3 /O2 /MT tools\windows\scrcap.c /Fe:out\scrcap.exe
+          if ($LASTEXITCODE) { throw 'scrcap build failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: board-tests-arm64
