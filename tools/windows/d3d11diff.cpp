@@ -1746,11 +1746,18 @@ static void c_big_buffer(Dev &v)
 static void c_start_instance(Dev &v)
 {
     struct Inst { float r[4]; UINT c; };
-    std::vector<Inst> in(64);
-    for (int i = 0; i < 64; i++) {
-        float x = (i % 8) / 4.f - 1, y = 1 - (i / 8) / 4.f;
+    // Data for 64 rectangles at instances 0..63, and again at 4000..4063
+    // (offsets past 64 KiB, as Direct2D's ring buffer reaches).
+    std::vector<Inst> in(4064);
+    for (int i = 0; i < 4064; i++) {
+        int k = i % 64;
+        float x = (k % 8) / 4.f - 1, y = 1 - (k / 8) / 4.f;
+        if (i >= 64 && i < 4000) {
+            in[i] = {{0, 0, 0, 0}, 0};
+            continue;
+        }
         in[i] = {{x + 0.02f, y - 0.02f, x + 0.22f, y - 0.22f},
-                 0xff000000u | (i * 37 & 0xff) | (i * 59 & 0xff) << 8 | (255 - i * 3) << 16};
+                 0xff000000u | (k * 37 & 0xff) | (k * 59 & 0xff) << 8 | (255 - k * 3) << 16};
     }
     float corners[8] = {0, 0, 1, 0, 0, 1, 1, 1};
     USHORT idx[6] = {0, 1, 2, 1, 3, 2};
@@ -1764,14 +1771,15 @@ static void c_start_instance(Dev &v)
     HR(v.d->CreateBuffer(&bd, &d1, &vb1));
     bd.ByteWidth = sizeof(idx), bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
     HR(v.d->CreateBuffer(&bd, &di, &ib));
-    for (int mode = 0; mode < 2; mode++) {
+    for (int mode = 0; mode < 4; mode++) {
+        UINT base = mode >= 2 ? 4000 : 0;
         Target T(v);
         ID3D11Buffer *vbs[2] = {vb0.Get(), vb1.Get()};
         UINT strides[2] = {8, sizeof(Inst)}, offs[2] = {0, 0};
         v.c->IASetVertexBuffers(0, 2, vbs, strides, offs);
         v.c->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R16_UINT, 0);
         v.c->IASetInputLayout(v.il_inst.Get());
-        v.c->IASetPrimitiveTopology(mode ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        v.c->IASetPrimitiveTopology((mode & 1) ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         v.c->VSSetShader(v.vs_inst.Get(), nullptr, 0);
         v.c->PSSetShader(v.ps_vcol.Get(), nullptr, 0);
         v.c->OMSetRenderTargets(1, T.rt.GetAddressOf(), nullptr);
@@ -1781,16 +1789,18 @@ static void c_start_instance(Dev &v)
         v.c->OMSetBlendState(v.b_none.Get(), nullptr, 0xffffffff);
         v.c->OMSetDepthStencilState(v.ds_off.Get(), 0);
         // Instances 0..9, then 10..25 from start 10, then 40..63 from 40.
-        if (mode == 0) {
-            v.c->DrawIndexedInstanced(6, 10, 0, 0, 0);
-            v.c->DrawIndexedInstanced(6, 16, 0, 0, 10);
-            v.c->DrawIndexedInstanced(6, 24, 0, 0, 40);
+        if (!(mode & 1)) {
+            v.c->DrawIndexedInstanced(6, 10, 0, 0, base + 0);
+            v.c->DrawIndexedInstanced(6, 16, 0, 0, base + 10);
+            v.c->DrawIndexedInstanced(6, 24, 0, 0, base + 40);
         } else {
-            v.c->DrawInstanced(4, 10, 0, 0);
-            v.c->DrawInstanced(4, 16, 0, 10);
-            v.c->DrawInstanced(4, 24, 0, 40);
+            v.c->DrawInstanced(4, 10, 0, base + 0);
+            v.c->DrawInstanced(4, 16, 0, base + 10);
+            v.c->DrawInstanced(4, 24, 0, base + 40);
         }
-        out(mode ? "start_instance_draw" : "start_instance_indexed", readback(v, T.t.Get()));
+        static const char *names[] = {"start_instance_indexed", "start_instance_draw", "start_instance_indexed_past_64k",
+                                      "start_instance_draw_past_64k"};
+        out(names[mode], readback(v, T.t.Get()));
     }
 }
 
