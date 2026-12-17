@@ -75,8 +75,11 @@ setlocal enableextensions
 set HERE=%~dp0
 set PARAMS=HKLM\SYSTEM\CurrentControlSet\Services\maliwddm\Parameters
 set JOURNAL=HKLM\SYSTEM\CurrentControlSet\Services\maliwddm\Probe
-set DEVKEY="HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters\maliwddm"
-set DEV=ACPI\RKCP7402\0
+rem The GPU's device: RK3576 (RKCP7402), RK3588 (RKCP7410) or RK3566 (RKCP6402).
+set HID=RKCP7402
+for %%h in (RKCP7410 RKCP6402) do reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\%%h\0" >nul 2>&1 && set HID=%%h
+set DEVKEY="HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\%HID%\0\Device Parameters\maliwddm"
+set DEV=ACPI\%HID%\0
 set SESSION=wddm-mali-g52-dxgkrnl
 set AUTO=HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\%SESSION%
 set DIR=C:\mali\probe

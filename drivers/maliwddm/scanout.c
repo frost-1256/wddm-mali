@@ -395,10 +395,9 @@ void MwScanStart(MW_ADAPTER *A)
     A->WinVir = A->Fb.Pitch / 4;
     MwLog(A, L"ScanSlotBytes", A->ScanSlotBytes);
     /* On from the start unless the setting says 0 (m5test scan 4, or
-     * reg add ... /v ScanOut /d 0). On the RK3588 off until a board run
-     * has shown it: m5test scan 1 turns it on while running, scan 5 for
-     * every start. */
-    A->ScanSetting = MwSetting(A, L"ScanOut", A->ScanR88 ? 0 : 1) != 0;
+     * reg add ... /v ScanOut /d 0), on the RK3588 too since the 4M ran
+     * with it for every start of 2026-12-17. */
+    A->ScanSetting = MwSetting(A, L"ScanOut", 1) != 0;
     MwLog(A, L"ScanOutSetting", A->ScanSetting);
     if (A->ScanSetting) {
         MW_ESCAPE_SCANOUT_DATA d = {0};

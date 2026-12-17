@@ -1774,6 +1774,15 @@ static NTSTATUS APIENTRY MwQueryAdapterInfo(IN_CONST_HANDLE hAdapter, const DXGK
         RtlZeroMemory(Info->pOutputData, Info->OutputDataSize);
         st = STATUS_SUCCESS;
         break;
+    case 20: /* DXGKQAITYPE_DISPLAYID_DESCRIPTOR */
+        /* Asked from WDDM 2.3 on, for each monitor as it is created
+         * (dxgkrnl's DpiQueryDisplayIDDescriptor, which returns our status
+         * as its own). STATUS_NOT_SUPPORTED failed the whole adapter start
+         * at 2.4 on the RK3588 (event 549, StartAdapter_DpiFdoCreate-
+         * RelatedObjectsFailed); "no descriptor" is what dxgkrnl itself
+         * answers below 2.3, and the monitor then comes from the EDID. */
+        st = STATUS_MONITOR_NO_DESCRIPTOR;
+        break;
     default:
         st = STATUS_NOT_SUPPORTED;
         break;
