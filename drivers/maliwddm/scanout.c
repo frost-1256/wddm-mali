@@ -177,10 +177,10 @@ static BOOLEAN WaitStatus(MW_ADAPTER *A, ULONG Mask, ULONG Want)
 #define R88_VOP_PA              0xFDD90000u
 #define R88_VOP_SIZE            0x8000u
 #define R88_ESMART_BASE(n)      (0x1800u + (n) * 0x200u)
-#define R88_WIN_CTRL0           0x00u
+#define R88_WIN_REGION0_CTRL    0x10u   /* bit 0: WIN0_EN (mainline RK3568_SMART_REGION0_CTRL) */
 #define R88_WIN_YRGB_MST        0x14u
 #define R88_WIN_VIR             0x1Cu
-#define R88_OVL_PORT_SEL        0x604u
+#define R88_OVL_PORT_SEL        0x608u  /* 0x604 is OVL_LAYER_SEL */
 
 static BOOLEAN R88Window(MW_ADAPTER *A)
 {
@@ -197,7 +197,7 @@ static BOOLEAN R88Window(MW_ADAPTER *A)
     if (v == NULL)
         return FALSE;
     for (ULONG n = 0; n < 4 && win == 4; n++) {
-        ULONG ctrl = READ_REGISTER_ULONG((PULONG)(v + R88_ESMART_BASE(n) + R88_WIN_CTRL0));
+        ULONG ctrl = READ_REGISTER_ULONG((PULONG)(v + R88_ESMART_BASE(n) + R88_WIN_REGION0_CTRL));
         ULONG mst = READ_REGISTER_ULONG((PULONG)(v + R88_ESMART_BASE(n) + R88_WIN_YRGB_MST));
         if ((ctrl & 1) && mst == fbLo)
             win = n;
