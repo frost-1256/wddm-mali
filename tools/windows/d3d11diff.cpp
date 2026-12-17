@@ -888,7 +888,9 @@ static void c_copy(Dev &v)
     auto bcd = pattern(DXGI_FORMAT_BC1_UNORM, 64, 64, bp, 555);
     D3D11_SUBRESOURCE_DATA bi = {bcd.data(), bp, 0};
     auto bcs = tex2d(v, 64, 64, DXGI_FORMAT_BC1_UNORM, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 1, 1, &bi);
-    auto bcdst = tex2d(v, 128, 64, DXGI_FORMAT_BC1_UNORM, D3D11_BIND_SHADER_RESOURCE);
+    std::vector<BYTE> bz(row_bytes(DXGI_FORMAT_BC1_UNORM, 128) * 16, 0);
+    D3D11_SUBRESOURCE_DATA bzi = {bz.data(), row_bytes(DXGI_FORMAT_BC1_UNORM, 128), 0};
+    auto bcdst = tex2d(v, 128, 64, DXGI_FORMAT_BC1_UNORM, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 1, 1, &bzi);
     if (g_fatal)
         return;
     D3D11_BOX bb1 = {8, 4, 0, 40, 36, 1};

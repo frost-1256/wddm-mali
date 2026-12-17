@@ -12,6 +12,9 @@
 //                                 the console session on the Winlogon
 //                                 desktop, which can also read the logon and
 //                                 lock screens, and waits for it
+//   scrcap.exe key <vk>           a key press and release on the input desktop
+//   scrcap.exe systemkey <vk>     the same from SYSTEM, on the Winlogon desktop
+//                                 (Space takes the lock screen to the logon tiles)
 //
 // Exit code 0 when the file was written.
 //
@@ -21,6 +24,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -176,7 +180,21 @@ static int enable(const char *priv)
     return GetLastError() == ERROR_SUCCESS;
 }
 
-static int system_(const char *path)
+static int key(const char *vk)
+{
+    HDESK d = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    if (d)
+        SetThreadDesktop(d);
+    INPUT in[2] = {0};
+    in[0].type = in[1].type = INPUT_KEYBOARD;
+    in[0].ki.wVk = in[1].ki.wVk = (WORD)strtoul(vk, NULL, 0);
+    in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    UINT n = SendInput(2, in, sizeof(INPUT));
+    printf("SendInput: %u\n", n);
+    return n == 2 ? 0 : 1;
+}
+
+static int system_(const char *mode, const char *path)
 {
     HANDLE t, p;
     DWORD sess = WTSGetActiveConsoleSessionId();
@@ -194,7 +212,7 @@ static int system_(const char *path)
     }
     char exe[MAX_PATH], cmd[2 * MAX_PATH + 16];
     GetModuleFileNameA(NULL, exe, MAX_PATH);
-    snprintf(cmd, sizeof(cmd), "\"%s\" gdi \"%s\"", exe, path);
+    snprintf(cmd, sizeof(cmd), "\"%s\" %s \"%s\"", exe, mode, path);
     STARTUPINFOA si = {sizeof(si)};
     si.lpDesktop = "winsta0\\winlogon";
     PROCESS_INFORMATION pi;
@@ -221,7 +239,11 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "dup"))
         return dup(argv[2]);
     if (!strcmp(argv[1], "system"))
-        return system_(argv[2]);
+        return system_("gdi", argv[2]);
+    if (!strcmp(argv[1], "key"))
+        return key(argv[2]);
+    if (!strcmp(argv[1], "systemkey"))
+        return system_("key", argv[2]);
     printf("unknown mode %s\n", argv[1]);
     return 2;
 }
