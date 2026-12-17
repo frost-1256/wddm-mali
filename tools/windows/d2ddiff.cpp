@@ -18,6 +18,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <d2d1_1.h>
+#include <d2d1effects.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 #include <math.h>
@@ -31,6 +32,7 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "dxguid.lib")
 
 using Microsoft::WRL::ComPtr;
 
@@ -304,6 +306,93 @@ static void d_bitmap_in_ellipse(ID2D1DeviceContext *dc)
     dc->FillGeometry(e.Get(), bb.Get());
 }
 
+static ComPtr<ID2D1Bitmap1> photo(ID2D1DeviceContext *dc, int w, int h)
+{
+    std::vector<UINT> px(w * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            px[y * w + x] = 0xff000000u | (((x * 7) ^ (y * 3)) & 0xff) << 16 | ((x * y / 5) & 0xff) << 8 |
+                            ((x + 2 * y) & 0xff);
+    ComPtr<ID2D1Bitmap1> b;
+    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    dc->CreateBitmap(D2D1::SizeU(w, h), px.data(), w * 4, &bp, &b);
+    return b;
+}
+static void d_blur(ID2D1DeviceContext *dc)
+{
+    auto b = photo(dc, 256, 256);
+    ComPtr<ID2D1Effect> e;
+    if (FAILED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &e)))
+        return;
+    e->SetInput(0, b.Get());
+    e->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 12.0f);
+    e->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+    dc->DrawImage(e.Get(), D2D1::Point2F(128, 128));
+}
+static void d_layer_mask_opacity(ID2D1DeviceContext *dc)
+{
+    auto b = photo(dc, 512, 512);
+    dc->DrawBitmap(b.Get());
+    ComPtr<ID2D1EllipseGeometry> e;
+    g_f->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(256, 256), 200, 120), &e);
+    dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), e.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                         D2D1::IdentityMatrix(), 0.5f),
+                  nullptr);
+    dc->FillRectangle(D2D1::RectF(0, 0, 512, 512), brush(dc, 1, 1, 1, 0.8f).Get());
+    dc->FillRoundedRectangle({D2D1::RectF(100, 200, 400, 300), 12, 12}, brush(dc, 0.1f, 0.4f, 1).Get());
+    dc->PopLayer();
+}
+static void d_axis_clip(ID2D1DeviceContext *dc)
+{
+    auto b = photo(dc, 512, 512);
+    dc->PushAxisAlignedClip(D2D1::RectF(30.5f, 40.25f, 300.75f, 410), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    dc->DrawBitmap(b.Get());
+    dc->PopAxisAlignedClip();
+    dc->PushAxisAlignedClip(D2D1::RectF(320, 60, 500, 300), D2D1_ANTIALIAS_MODE_ALIASED);
+    dc->FillRectangle(D2D1::RectF(0, 0, 512, 512), brush(dc, 1, 0.5f, 0.2f, 0.7f).Get());
+    dc->PopAxisAlignedClip();
+}
+static void d_bitmap_interp(ID2D1DeviceContext *dc)
+{
+    auto b = photo(dc, 64, 64);
+    D2D1_INTERPOLATION_MODE m[] = {D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_INTERPOLATION_MODE_LINEAR,
+                                   D2D1_INTERPOLATION_MODE_CUBIC, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC};
+    for (int i = 0; i < 4; i++) {
+        float x = (i % 2) * 256.f, y = (i / 2) * 256.f;
+        dc->DrawBitmap(b.Get(), D2D1::RectF(x + 8, y + 8, x + 248, y + 248), 0.9f, m[i]);
+    }
+}
+static void d_bitmap_brush_extend(ID2D1DeviceContext *dc)
+{
+    auto b = photo(dc, 48, 48);
+    D2D1_EXTEND_MODE e[] = {D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_MIRROR};
+    for (int i = 0; i < 3; i++) {
+        ComPtr<ID2D1BitmapBrush1> bb;
+        dc->CreateBitmapBrush(b.Get(), D2D1::BitmapBrushProperties1(e[i], e[i]), &bb);
+        bb->SetTransform(D2D1::Matrix3x2F::Translation(20.f + i * 160, 20));
+        dc->FillRectangle(D2D1::RectF(i * 170.f, 0, i * 170.f + 160, 512), bb.Get());
+    }
+}
+static void d_premul_over(ID2D1DeviceContext *dc)
+{
+    auto b = photo(dc, 512, 512);
+    dc->DrawBitmap(b.Get());
+    // A translucent premultiplied bitmap composited over it.
+    std::vector<UINT> px(256 * 256);
+    for (int y = 0; y < 256; y++)
+        for (int x = 0; x < 256; x++) {
+            UINT a = (x + y) / 2, c = a * 200 / 255;
+            px[y * 256 + x] = a << 24 | c << 16 | (c / 2) << 8 | (c / 3);
+        }
+    ComPtr<ID2D1Bitmap1> o;
+    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    dc->CreateBitmap(D2D1::SizeU(256, 256), px.data(), 1024, &bp, &o);
+    dc->DrawBitmap(o.Get(), D2D1::RectF(100, 100, 356, 356));
+    dc->DrawBitmap(o.Get(), D2D1::RectF(200, 150, 456, 406), 0.6f);
+}
+
 struct Case {
     const char *name;
     DrawFn fn;
@@ -326,6 +415,12 @@ static const Case kCases[] = {
     {"layer", d_layer},
     {"opacity_mask", d_opacity_mask},
     {"bitmap_in_ellipse", d_bitmap_in_ellipse},
+    {"blur", d_blur},
+    {"layer_mask_opacity", d_layer_mask_opacity},
+    {"axis_clip", d_axis_clip},
+    {"bitmap_interp", d_bitmap_interp},
+    {"bitmap_brush_extend", d_bitmap_brush_extend},
+    {"premul_over", d_premul_over},
 };
 
 static void save_bmp(const std::string &path, const Img &im)
@@ -386,7 +481,7 @@ static int compare(const char *name, const Img &a, const Img &b, const std::stri
 
 int main(int argc, char **argv)
 {
-    const char *filter = nullptr;
+    const char *filter = nullptr, *list = nullptr;
     std::string dir = "d2ddiff-out";
     int iters = 1;
     bool bothwarp = false;
@@ -398,6 +493,8 @@ int main(int argc, char **argv)
             iters = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-b"))
             bothwarp = true;
+        else if (!strcmp(argv[i], "-k") && i + 1 < argc)
+            list = argv[++i];
         else
             filter = argv[i];
     }
@@ -412,9 +509,28 @@ int main(int argc, char **argv)
     if (!make_dev(hw, bothwarp) || !make_dev(warp, true))
         return 100;
     int failed = 0, run = 0;
-    for (auto &c : kCases) {
-        if (filter && !strstr(c.name, filter))
-            continue;
+    // -k a,b,c: exactly these cases, in this order.
+    std::vector<const Case *> order;
+    if (list) {
+        std::string l = list;
+        size_t p = 0;
+        while (p <= l.size()) {
+            size_t q = l.find(',', p);
+            std::string n = l.substr(p, q == std::string::npos ? std::string::npos : q - p);
+            for (auto &c : kCases)
+                if (n == c.name)
+                    order.push_back(&c);
+            if (q == std::string::npos)
+                break;
+            p = q + 1;
+        }
+    } else {
+        for (auto &c : kCases)
+            if (!filter || strstr(c.name, filter))
+                order.push_back(&c);
+    }
+    for (const Case *cp : order) {
+        const Case &c = *cp;
         for (int it = 0; it < iters; it++) {
             Img a = render(hw, c.fn), b = render(warp, c.fn);
             failed += compare(c.name, a, b, dir);
