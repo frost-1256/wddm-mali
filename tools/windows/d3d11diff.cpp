@@ -1610,12 +1610,85 @@ static void c_dwm_batch(Dev &v)
     }
 }
 
+// What LogonUI does with the account picture (its UMD log, 2026-12-17):
+// a 258x258 staging texture written through Map, copied into a shared
+// 1024x1024 DirectComposition atlas at 0,1 (and 9x9 pieces of it next to
+// that), and the atlas read by another device, as DWM reads it. Read once
+// by the drawing device and once by a second device.
+static void c_xaml_atlas(Dev &v)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        auto atlas = tex2d(v, 1024, 1024, DXGI_FORMAT_B8G8R8A8_UNORM,
+                           D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 1, 1, nullptr,
+                           D3D11_RESOURCE_MISC_SHARED);
+        auto st = tex2d(v, 258, 258, DXGI_FORMAT_B8G8R8A8_UNORM, 0, D3D11_USAGE_STAGING, 1, 1, nullptr, 0, 1,
+                        D3D11_CPU_ACCESS_WRITE | D3D11_CPU_ACCESS_READ);
+        UINT one = 0xff808080u;
+        D3D11_SUBRESOURCE_DATA oi = {&one, 4, 0};
+        auto px = tex2d(v, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE, 1, 1,
+                        &oi);
+        if (g_fatal)
+            return;
+        auto art = rtv(v, atlas.Get());
+        clear(v, art.Get(), 0, 0, 0, 0);
+        v.c->CopySubresourceRegion(atlas.Get(), 0, 0, 0, 0, px.Get(), 0, nullptr);
+        D3D11_MAPPED_SUBRESOURCE m;
+        HR(v.c->Map(st.Get(), 0, D3D11_MAP_WRITE, 0, &m));
+        auto d = pattern(DXGI_FORMAT_B8G8R8A8_UNORM, 258, 258, 258 * 4, 6000 + pass);
+        for (int y = 0; y < 258; y++)
+            memcpy((BYTE *)m.pData + y * m.RowPitch, &d[y * 258 * 4], 258 * 4);
+        v.c->Unmap(st.Get(), 0);
+        v.c->CopySubresourceRegion(atlas.Get(), 0, 0, 1, 0, st.Get(), 0, nullptr);
+        D3D11_BOX b9 = {0, 0, 0, 9, 9, 1};
+        for (int i = 0; i < 6; i++)
+            v.c->CopySubresourceRegion(atlas.Get(), 0, 258 + 9 * i, 1, 0, st.Get(), 0, &b9);
+        v.c->Flush();
+        D3D11_BOX rb = {0, 0, 0, 320, 260, 1};
+        ComPtr<ID3D11Texture2D> part;
+        if (pass == 0) {
+            part = tex2d(v, 320, 260, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+            if (!part)
+                return;
+            v.c->CopySubresourceRegion(part.Get(), 0, 0, 0, 0, atlas.Get(), 0, &rb);
+            out("xaml_atlas_read_by_writer", readback(v, part.Get()));
+            continue;
+        }
+        ComPtr<IDXGIResource> dr;
+        HR(atlas.As(&dr));
+        HANDLE h;
+        HR(dr->GetSharedHandle(&h));
+        D3D_FEATURE_LEVEL fl = v.d->GetFeatureLevel();
+        ComPtr<ID3D11Device> d2;
+        ComPtr<ID3D11DeviceContext> c2;
+        DXGI_ADAPTER_DESC ad;
+        v.adapter->GetDesc(&ad);
+        bool warp = wcsstr(ad.Description, L"Basic Render") != nullptr;
+        HR(D3D11CreateDevice(warp ? nullptr : v.adapter.Get(), warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_UNKNOWN,
+                             nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d2, nullptr, &c2));
+        ComPtr<ID3D11Texture2D> o;
+        HR(d2->OpenSharedResource(h, IID_PPV_ARGS(&o)));
+        Dev v2;
+        v2.name = "second";
+        v2.d = d2, v2.c = c2;
+        if (!make_shaders(v2))
+            return;
+        // Sampled by the second device into its own target, as DWM composes.
+        auto osv = srv(v2, o.Get());
+        Target T(v2, DXGI_FORMAT_B8G8R8A8_UNORM, 320, 260);
+        Quad q;
+        q.x1 = 320, q.y1 = 260, q.u1 = 320.f / 1024, q.v1 = 260.f / 1024;
+        draw(v2, T.rt.Get(), 320, 260, q, v2.ps_tex.Get(), osv.Get(), v2.s_point.Get());
+        out("xaml_atlas_sampled_by_second_device", readback(v2, T.t.Get()));
+    }
+}
+
 struct Case {
     const char *name;
     void (*fn)(Dev &);
 };
 
 static const Case kCases[] = {
+    {"xaml_atlas", c_xaml_atlas},
     {"clear", c_clear},
     {"clearview", c_clearview},
     {"init", c_formats},
