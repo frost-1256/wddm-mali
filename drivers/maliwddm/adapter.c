@@ -1021,6 +1021,93 @@ static void CsfDetach(MW_ADAPTER *A)
     MwCsfStop(c);
 }
 
+/* ---- the RK3588's GPU clock ----
+ *
+ * The firmware leaves clk_gpu_src at its boot rate (300 MHz on the 4M).
+ * CRU_CLKSEL_CON158 (0xFD7C0578) is the RK3576's CLKSEL_CON165 again: mux
+ * in [7:5] (0 GPLL, 1 CPLL, 2 AUPLL, 3 NPLL, 4 SPLL), divider minus one in
+ * [4:0], write-enable masks in [31:16] (mainline clk-rk3588.c,
+ * CLK_GPU_SRC). Mainline's OPP table (rk3588-opp.dtsi) runs 300 to
+ * 600 MHz at 675 mV; the 4M's firmware sets vdd_gpu (RK806 BUCK1) to
+ * 750 mV and nothing changes it, so up to 600 MHz needs no supply change.
+ * The setting GpuClkR88 (MHz, default 594, 0 leaves the firmware's rate)
+ * picks GPLL divided down to at most it, and never above 600. The write
+ * is made here, before the MCU boots, so no job runs across it; the order
+ * of the mux and divider writes is MwClkSteps' (gpuclk_calc.h). Anything
+ * in [15:8] of the register (a path this does not know) leaves it alone.
+ * Read back into the trace: GpuClkR88Fw*, GpuClkR88Hz. */
+#define R88_CRU_PA          0xFD7C0000u
+#define R88_CLKSEL158       0x578u
+#define R88_CLKSEL159       0x57Cu
+#define R88_MODE_CON0       0x280u
+#define R88_GPU_MAX_MHZ     600u
+
+static ULONG R88PllHz(PUCHAR Cru, ULONG Off)
+{
+    ULONG c0 = READ_REGISTER_ULONG((volatile ULONG *)(Cru + Off));
+    ULONG c1 = READ_REGISTER_ULONG((volatile ULONG *)(Cru + Off + 4));
+    ULONG c2 = READ_REGISTER_ULONG((volatile ULONG *)(Cru + Off + 8));
+    ULONG m = c0 & 0x3FFu, p = c1 & 0x3Fu, sh = (c1 >> 6) & 7u;
+    LONG k = (LONG)(SHORT)(c2 & 0xFFFFu);
+    LONG64 hz;
+
+    if (p == 0 || (c1 & (1u << 13)))
+        return 0;                       /* powered down */
+    hz = 24000000LL * m / p + (24000000LL * k) / ((LONG64)p * 65536);
+    return (ULONG)(hz >> sh);
+}
+
+static void R88GpuClock(MW_ADAPTER *A)
+{
+    PHYSICAL_ADDRESS pa;
+    PUCHAR cru;
+    unsigned long pll[8] = {0}, steps[2];
+    ULONG cur, mode, want, div, next, n, after;
+
+    pa.QuadPart = R88_CRU_PA;
+    cru = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (cru == NULL)
+        return;
+    cur = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158));
+    mode = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_MODE_CON0));
+    pll[0] = R88PllHz(cru, 0x1C0);      /* GPLL, PLL_CON(112) */
+    pll[1] = R88PllHz(cru, 0x1A0);      /* CPLL, PLL_CON(104) */
+    pll[2] = R88PllHz(cru, 0x180);      /* AUPLL, PLL_CON(96) */
+    pll[3] = R88PllHz(cru, 0x1E0);      /* NPLL, PLL_CON(120) */
+    /* SPLL belongs to the secure side: unknown here. */
+    MwLog(A, L"GpuClkR88FwSel", cur);
+    MwLog(A, L"GpuClkR88FwStacks", READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL159)));
+    MwLog(A, L"GpuClkR88ModeCon", mode);
+    MwLog(A, L"GpuClkR88GpllHz", (ULONG)pll[0]);
+    MwLog(A, L"GpuClkR88CpllHz", (ULONG)pll[1]);
+    MwLog(A, L"GpuClkR88FwHz", (ULONG)MwClkRate(cur & 0xFFu, pll));
+    want = MwSetting(A, L"GpuClkR88", 594);
+    if (want > R88_GPU_MAX_MHZ)
+        want = R88_GPU_MAX_MHZ;
+    /* GPLL in normal mode ([3:2] of MODE_CON0 is 1) and at a sane rate. */
+    if (want != 0 && (cur & 0xFF00u) == 0 && ((mode >> 2) & 3u) == 1 && pll[0] >= 800000000ul &&
+        pll[0] <= 1600000000ul) {
+        div = (ULONG)((pll[0] + want * 1000000ul - 1) / (want * 1000000ul));
+        if (div < 1)
+            div = 1;
+        if (div <= 32) {
+            next = MwClkVal(0, div);
+            n = MwClkSteps(cur & 0xFFu, next, pll, steps);
+            for (ULONG i = 0; i < n; i++) {
+                WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), steps[i]);
+                KeStallExecutionProcessor(10);
+            }
+            MwLog(A, L"GpuClkR88Writes", n);
+        }
+    } else {
+        MwLog(A, L"GpuClkR88Left", want == 0 ? 1 : 2);
+    }
+    after = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158));
+    MwLog(A, L"GpuClkR88Sel", after);
+    MwLog(A, L"GpuClkR88Hz", (ULONG)MwClkRate(after & 0xFFu, pll));
+    MmUnmapIoSpace(cru, PAGE_SIZE);
+}
+
 static NTSTATUS StartCsf(MW_ADAPTER *A)
 {
     MW_CSF_HOOKS h;
@@ -1040,6 +1127,8 @@ static NTSTATUS StartCsf(MW_ADAPTER *A)
     MwLog(A, L"CsfGpuId", id);
     if (!MkSocGpuIdOk(A->Gpu.Soc, id) || MW_GPU_ARCH_MAJOR(id >> 16) < MW_GPU_ARCH_CSF)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
+    /* Before the MCU boots: nothing runs on the GPU yet. */
+    R88GpuClock(A);
     MwCsfHooks(A, &h);
     st = MwCsfCreate(A->Gpu.Regs, A->Gpu.RegsLength, &h, &c);
     if (!NT_SUCCESS(st))
