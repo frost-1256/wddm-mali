@@ -1120,6 +1120,7 @@ static void R88GpuClock(MW_ADAPTER *A)
                     WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), steps[i]);
             }
             KeStallExecutionProcessor(10);
+            MwLog(A, L"GpuClkR88Left", 0);
         }
     } else {
         MwLog(A, L"GpuClkR88Left", want == 0 ? 1 : 2);
