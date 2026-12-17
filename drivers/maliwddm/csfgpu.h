@@ -35,6 +35,11 @@ typedef struct _MW_CSF_HOOKS {
      * fence queued completes, instead of waiting for dxgkrnl's TDR. 0: the
      * fences wait for the TDR, as before. */
     ULONG Recover;
+    /* The setting CsfFlushMode (A/B of the GPU's cache maintenance):
+     * bit 0 every job's start flush is made (never skipped by flush ID);
+     * bit 1 a full L2 and LSC clean and invalidate before every DMA buffer;
+     * bit 2 the same after every aperture map and unmap. */
+    ULONG FlushMode;
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,

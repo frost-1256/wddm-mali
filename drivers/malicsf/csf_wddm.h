@@ -91,7 +91,13 @@ struct csf_wddm {
     u32 cs_faults_seen, mmu_faults_seen, hangs, probes;
     u32 stale;                  /* DMA buffers not run: built before the last reset */
     u32 recoveries;             /* groups replaced by csf_wddm_recover, without a TDR */
+    /* CSF_WDDM_FLUSH_*: set by the caller after csf_wddm_init. */
+    u32 flush_mode;
 };
+
+/* Every job's start flush is made: LATEST_FLUSH_ID is not passed, so the
+ * GPU never skips it. */
+#define CSF_WDDM_FLUSH_NO_SKIP  0x1u
 
 /* csf_wddm_probe's answer. */
 struct csf_wddm_probe {

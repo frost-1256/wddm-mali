@@ -250,8 +250,11 @@ static int remap_all(struct csf_wddm *w)
  * refuses (bits 24 to 30) become 0, which always flushes. */
 static u32 flush_id(struct csf_wddm *w)
 {
-    u32 v = csf_rd(w->d, CSF_GPU_LATEST_FLUSH_ID);
+    u32 v;
 
+    if (w->flush_mode & CSF_WDDM_FLUSH_NO_SKIP)
+        return 0;
+    v = csf_rd(w->d, CSF_GPU_LATEST_FLUSH_ID);
     return (v & 0x7f000000u) ? 0 : v;
 }
 

@@ -636,6 +636,8 @@ static void Work(MW_CSF *c)
             cmds[i].queue = in->Cmds[i].Queue;
             cmds[i].gen = in->Cmds[i].Gen;
         }
+        if ((c->Hooks.FlushMode & 2) && n)
+            (void)csf_gpu_flush(&c->Dev);
         r = csf_wddm_submit(&c->W, in->Fence, cmds, n);
         if (r == -MK_EINVAL) {
             /* Render checked them; still, the fence must come in order. */
@@ -982,7 +984,9 @@ NTSTATUS MwCsfBoot(MW_CSF *c)
 
     OsLock(c);
     r = csf_wddm_init(&c->W, &c->Dev, &c->Os, c->Fw, c->FwSize);
+    c->W.flush_mode = (c->Hooks.FlushMode & 1) ? CSF_WDDM_FLUSH_NO_SKIP : 0;
     OsUnlock(c);
+    Log(c, L"CsfFlushMode", c->Hooks.FlushMode);
     Log(c, L"CsfInitResult", (ULONG)r);
     if (r) {
         MwCsfQuiesce(c);
@@ -1106,6 +1110,8 @@ NTSTATUS MwCsfMap(MW_CSF *c, ULONG64 Va, const PFN_NUMBER *Pfn, ULONG Pages)
         pa[i] = (u64)Pfn[i] << PAGE_SHIFT;
     OsLock(c);
     r = csf_wddm_map(&c->W, Va, pa, Pages, 0);     /* read, write, execute, GPU-cached */
+    if (c->Hooks.FlushMode & 4)
+        (void)csf_gpu_flush(&c->Dev);
     OsUnlock(c);
     ExFreePoolWithTag(pa, CSF_TAG);
     if (r == -MK_ENOMEM)
@@ -1117,6 +1123,8 @@ void MwCsfUnmap(MW_CSF *c, ULONG64 Va)
 {
     OsLock(c);
     csf_wddm_unmap(&c->W, Va);
+    if (c->Hooks.FlushMode & 4)
+        (void)csf_gpu_flush(&c->Dev);
     OsUnlock(c);
 }
 
