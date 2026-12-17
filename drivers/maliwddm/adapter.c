@@ -1023,23 +1023,30 @@ static void CsfDetach(MW_ADAPTER *A)
 
 /* ---- the RK3588's GPU clock ----
  *
- * The firmware leaves clk_gpu_src at its boot rate (300 MHz on the 4M).
- * CRU_CLKSEL_CON158 (0xFD7C0578) is the RK3576's CLKSEL_CON165 again: mux
- * in [7:5] (0 GPLL, 1 CPLL, 2 AUPLL, 3 NPLL, 4 SPLL), divider minus one in
- * [4:0], write-enable masks in [31:16] (mainline clk-rk3588.c,
- * CLK_GPU_SRC). Mainline's OPP table (rk3588-opp.dtsi) runs 300 to
- * 600 MHz at 675 mV; the 4M's firmware sets vdd_gpu (RK806 BUCK1) to
- * 750 mV and nothing changes it, so up to 600 MHz needs no supply change.
- * The setting GpuClkR88 (MHz, default 594, 0 leaves the firmware's rate)
- * picks GPLL divided down to at most it, and never above 600. The write
- * is made here, before the MCU boots, so no job runs across it; the order
- * of the mux and divider writes is MwClkSteps' (gpuclk_calc.h). Anything
- * in [15:8] of the register (a path this does not know) leaves it alone.
- * Read back into the trace: GpuClkR88Fw*, GpuClkR88Hz. */
+ * The firmware (TF-A's SCMI GPU clock, rk3588_clk.c) leaves the GPU on its
+ * PVTPLL at 300 MHz: CRU_CLKSEL_CON158 (0xFD7C0578) bit 14 selects the
+ * PVTPLL, whose rate GPUGRF's PVTPLL_STATUS (0xFD5A0018, [13:0] in MHz)
+ * shows. Bit 14 clear selects the normal path: mux in [7:5] (0 GPLL, 1
+ * CPLL, 2 AUPLL, 3 NPLL, 4 SPLL), divider minus one in [4:0], write masks
+ * in [31:16] (mainline clk-rk3588.c CLK_GPU_SRC). TF-A's own switch to it
+ * writes the divider, then the GPLL mux, then clears bit 14; this does
+ * the same. TF-A touches the clock again only for an SCMI request (none
+ * from Windows) and before a reset.
+ *
+ * Mainline's OPP table (rk3588-opp.dtsi) runs 300 to 600 MHz at 675 mV;
+ * the 4M's firmware sets vdd_gpu (RK806 BUCK1) to 750 mV and nothing
+ * changes it, so up to 600 MHz needs no supply change. The setting
+ * GpuClkR88 (MHz, default 594, 0 leaves the firmware's clock) picks GPLL
+ * divided down to at most it, never above 600. It is written here, before
+ * the MCU boots, so no job runs across the switch. Trace: GpuClkR88Fw*,
+ * GpuClkR88Hz. */
 #define R88_CRU_PA          0xFD7C0000u
+#define R88_GPUGRF_PA       0xFD5A0000u
+#define R88_PVTPLL_STATUS   0x18u
 #define R88_CLKSEL158       0x578u
 #define R88_CLKSEL159       0x57Cu
 #define R88_MODE_CON0       0x280u
+#define R88_PVTPLL_SEL      (1u << 14)
 #define R88_GPU_MAX_MHZ     600u
 
 static ULONG R88PllHz(PUCHAR Cru, ULONG Off)
@@ -1057,17 +1064,28 @@ static ULONG R88PllHz(PUCHAR Cru, ULONG Off)
     return (ULONG)(hz >> sh);
 }
 
+/* The GPU clock now: the PVTPLL's measured rate, or the normal path's. */
+static ULONG R88GpuHz(PUCHAR Grf, ULONG Sel, const unsigned long Pll[8])
+{
+    if (Sel & R88_PVTPLL_SEL)
+        return Grf != NULL ? (READ_REGISTER_ULONG((volatile ULONG *)(Grf + R88_PVTPLL_STATUS)) & 0x3FFFu) * 1000000u
+                           : 0;
+    return (ULONG)MwClkRate(Sel & 0xFFu, Pll);
+}
+
 static void R88GpuClock(MW_ADAPTER *A)
 {
     PHYSICAL_ADDRESS pa;
-    PUCHAR cru;
-    unsigned long pll[8] = {0}, steps[2];
-    ULONG cur, mode, want, div, next, n, after;
+    PUCHAR cru, grf;
+    unsigned long pll[8] = {0};
+    ULONG cur, mode, want, div, after;
 
     pa.QuadPart = R88_CRU_PA;
     cru = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (cru == NULL)
         return;
+    pa.QuadPart = R88_GPUGRF_PA;
+    grf = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     cur = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158));
     mode = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_MODE_CON0));
     pll[0] = R88PllHz(cru, 0x1C0);      /* GPLL, PLL_CON(112) */
@@ -1080,31 +1098,37 @@ static void R88GpuClock(MW_ADAPTER *A)
     MwLog(A, L"GpuClkR88ModeCon", mode);
     MwLog(A, L"GpuClkR88GpllHz", (ULONG)pll[0]);
     MwLog(A, L"GpuClkR88CpllHz", (ULONG)pll[1]);
-    MwLog(A, L"GpuClkR88FwHz", (ULONG)MwClkRate(cur & 0xFFu, pll));
+    MwLog(A, L"GpuClkR88FwHz", R88GpuHz(grf, cur, pll));
     want = MwSetting(A, L"GpuClkR88", 594);
     if (want > R88_GPU_MAX_MHZ)
         want = R88_GPU_MAX_MHZ;
     /* GPLL in normal mode ([3:2] of MODE_CON0 is 1) and at a sane rate. */
-    if (want != 0 && (cur & 0xFF00u) == 0 && ((mode >> 2) & 3u) == 1 && pll[0] >= 800000000ul &&
-        pll[0] <= 1600000000ul) {
+    if (want != 0 && ((mode >> 2) & 3u) == 1 && pll[0] >= 800000000ul && pll[0] <= 1600000000ul) {
         div = (ULONG)((pll[0] + want * 1000000ul - 1) / (want * 1000000ul));
-        if (div < 1)
-            div = 1;
-        if (div <= 32) {
-            next = MwClkVal(0, div);
-            n = MwClkSteps(cur & 0xFFu, next, pll, steps);
-            for (ULONG i = 0; i < n; i++) {
-                WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), steps[i]);
+        if (div >= 1 && div <= 32) {
+            /* TF-A's order: divider, GPLL mux, then off the PVTPLL. On
+             * the normal path already, MwClkSteps' order instead. */
+            if (cur & R88_PVTPLL_SEL) {
+                WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), (0x1Fu << 16) | (div - 1));
+                WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), (0xE0u << 16));
                 KeStallExecutionProcessor(10);
+                WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), R88_PVTPLL_SEL << 16);
+            } else {
+                unsigned long steps[2];
+                ULONG n = MwClkSteps(cur & 0xFFu, MwClkVal(0, div), pll, steps);
+                for (ULONG i = 0; i < n; i++)
+                    WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), steps[i]);
             }
-            MwLog(A, L"GpuClkR88Writes", n);
+            KeStallExecutionProcessor(10);
         }
     } else {
         MwLog(A, L"GpuClkR88Left", want == 0 ? 1 : 2);
     }
     after = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158));
     MwLog(A, L"GpuClkR88Sel", after);
-    MwLog(A, L"GpuClkR88Hz", (ULONG)MwClkRate(after & 0xFFu, pll));
+    MwLog(A, L"GpuClkR88Hz", R88GpuHz(grf, after, pll));
+    if (grf != NULL)
+        MmUnmapIoSpace(grf, PAGE_SIZE);
     MmUnmapIoSpace(cru, PAGE_SIZE);
 }
 
