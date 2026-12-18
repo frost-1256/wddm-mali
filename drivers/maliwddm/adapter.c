@@ -487,6 +487,8 @@ static VOID ThermDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
 #define MW_THERMMON_HOT_MC      85000
 #define MW_THERMMON_COOL_MC     75000
 
+#define R88_HOT_CLKSEL158   0x578u   /* CRU CLKSEL_CON(158), R88_CLKSEL158 below */
+
 static VOID ThermMonDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)Context;
@@ -505,6 +507,14 @@ static VOID ThermMonDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
     InterlockedExchange(&a->ThermMonMilliC, (LONG)mc);
     if ((LONG)mc > a->ThermMonMaxMilliC)
         InterlockedExchange(&a->ThermMonMaxMilliC, (LONG)mc);
+    /* Above 600 MHz on CPLL (the 750 MHz trial): back to GPLL at 85 C,
+     * mux and divider in one write; it stays there until the next start. */
+    if (mc >= MW_THERMMON_HOT_MC && a->R88High && a->R88Cru != NULL) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)(a->R88Cru + R88_HOT_CLKSEL158), (0xFFu << 16) | a->R88HotSel);
+        InterlockedExchange(&a->R88High, 0);
+        InterlockedIncrement(&a->R88HotDrops);
+        changed = TRUE;
+    }
     if (!a->ThermMonHot && mc >= MW_THERMMON_HOT_MC) {
         InterlockedExchange(&a->ThermMonHot, 1);
         InterlockedIncrement(&a->ThermMonHotEvents);
@@ -1037,7 +1047,10 @@ static void CsfDetach(MW_ADAPTER *A)
  * the 4M's firmware sets vdd_gpu (RK806 BUCK1) to 750 mV and nothing
  * changes it, so up to 600 MHz needs no supply change. The setting
  * GpuClkR88 (MHz, default 594, 0 leaves the firmware's clock) picks GPLL
- * divided down to at most it, never above 600. It is written here, before
+ * divided down to at most it, never above 600; a setting above 600 (a
+ * trial, at most 750) takes CPLL divided down instead (1500 / 2), inside
+ * mainline's 800 MHz point at 750 mV, and the thermal monitor drops it
+ * back to GPLL at 85 C. It is written here, before
  * the MCU boots, so no job runs across the switch. Trace: GpuClkR88Fw*,
  * GpuClkR88Hz. */
 #define R88_CRU_PA          0xFD7C0000u
@@ -1047,7 +1060,8 @@ static void CsfDetach(MW_ADAPTER *A)
 #define R88_CLKSEL159       0x57Cu
 #define R88_MODE_CON0       0x280u
 #define R88_PVTPLL_SEL      (1u << 14)
-#define R88_GPU_MAX_MHZ     600u
+#define R88_GPU_MAX_MHZ     600u     /* GPLL, mainline's 600 MHz point */
+#define R88_GPU_TRIAL_MHZ   750u     /* CPLL/2, inside mainline's 800 MHz at 750 mV */
 
 static ULONG R88PllHz(PUCHAR Cru, ULONG Off)
 {
@@ -1100,27 +1114,44 @@ static void R88GpuClock(MW_ADAPTER *A)
     MwLog(A, L"GpuClkR88CpllHz", (ULONG)pll[1]);
     MwLog(A, L"GpuClkR88FwHz", R88GpuHz(grf, cur, pll));
     want = MwSetting(A, L"GpuClkR88", 594);
-    if (want > R88_GPU_MAX_MHZ)
-        want = R88_GPU_MAX_MHZ;
+    if (want > R88_GPU_TRIAL_MHZ)
+        want = R88_GPU_TRIAL_MHZ;
     /* GPLL in normal mode ([3:2] of MODE_CON0 is 1) and at a sane rate. */
     if (want != 0 && ((mode >> 2) & 3u) == 1 && pll[0] >= 800000000ul && pll[0] <= 1600000000ul) {
-        div = (ULONG)((pll[0] + want * 1000000ul - 1) / (want * 1000000ul));
+        ULONG mux = 0, low = want > R88_GPU_MAX_MHZ ? R88_GPU_MAX_MHZ : want;
+
+        div = (ULONG)((pll[0] + low * 1000000ul - 1) / (low * 1000000ul));
+        /* Above 600 MHz (the trial setting only): CPLL divided down, if it
+         * runs at a sane rate and gives more than GPLL does. */
+        if (want > R88_GPU_MAX_MHZ && pll[1] >= 800000000ul && pll[1] <= 1600000000ul) {
+            ULONG dc = (ULONG)((pll[1] + want * 1000000ul - 1) / (want * 1000000ul));
+            if (dc >= 1 && dc <= 32 && pll[1] / dc > pll[0] / div) {
+                A->R88HotSel = MwClkVal(0, div);
+                mux = 1;
+                div = dc;
+            }
+        }
         if (div >= 1 && div <= 32) {
-            /* TF-A's order: divider, GPLL mux, then off the PVTPLL. On
-             * the normal path already, MwClkSteps' order instead. */
+            /* TF-A's order: divider, mux, then off the PVTPLL. On the
+             * normal path already, MwClkSteps' order instead. */
             if (cur & R88_PVTPLL_SEL) {
                 WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), (0x1Fu << 16) | (div - 1));
-                WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), (0xE0u << 16));
+                WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), (0xE0u << 16) | (mux << 5));
                 KeStallExecutionProcessor(10);
                 WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), R88_PVTPLL_SEL << 16);
             } else {
                 unsigned long steps[2];
-                ULONG n = MwClkSteps(cur & 0xFFu, MwClkVal(0, div), pll, steps);
+                ULONG n = MwClkSteps(cur & 0xFFu, MwClkVal(mux, div), pll, steps);
                 for (ULONG i = 0; i < n; i++)
                     WRITE_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158), steps[i]);
             }
             KeStallExecutionProcessor(10);
             MwLog(A, L"GpuClkR88Left", 0);
+            if (mux == 1) {
+                /* Kept mapped: the thermal monitor drops the clock. */
+                A->R88Cru = cru;
+                InterlockedExchange(&A->R88High, 1);
+            }
         }
     } else {
         MwLog(A, L"GpuClkR88Left", want == 0 ? 1 : 2);
@@ -1128,9 +1159,11 @@ static void R88GpuClock(MW_ADAPTER *A)
     after = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158));
     MwLog(A, L"GpuClkR88Sel", after);
     MwLog(A, L"GpuClkR88Hz", R88GpuHz(grf, after, pll));
+    MwLog(A, L"GpuClkR88High", (ULONG)A->R88High);
     if (grf != NULL)
         MmUnmapIoSpace(grf, PAGE_SIZE);
-    MmUnmapIoSpace(cru, PAGE_SIZE);
+    if (A->R88Cru != cru)
+        MmUnmapIoSpace(cru, PAGE_SIZE);
 }
 
 static NTSTATUS StartCsf(MW_ADAPTER *A)
@@ -1292,6 +1325,11 @@ static void StopGpu(MW_ADAPTER *A)
     if (A->TsadcVa != NULL) {
         MmUnmapIoSpace(A->TsadcVa, PAGE_SIZE);
         A->TsadcVa = NULL;
+    }
+    if (A->R88Cru != NULL) {
+        InterlockedExchange(&A->R88High, 0);
+        MmUnmapIoSpace(A->R88Cru, PAGE_SIZE);
+        A->R88Cru = NULL;
     }
     A->GpuClkWanted = 0;
     /* A clock above 600 MHz is allowed by this start's checks only: the

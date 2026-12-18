@@ -653,6 +653,12 @@ struct _MW_ADAPTER {
     ULONG GpuClkWanted;
     PUCHAR TsadcVa;             /* mapped only once the CRU says the TSADC runs */
     BOOLEAN TsadcGpuOnly;       /* RK3588: the GPU is channel 5 alone (adapter.c) */
+    /* RK3588 above 600 MHz (R88GpuClock, CPLL): the CRU stays mapped so the
+     * thermal monitor can drop the clock to GPLL/2 at 85 C. */
+    PUCHAR R88Cru;
+    ULONG R88HotSel;            /* CLKSEL158 low byte to drop to */
+    volatile LONG R88High;      /* 1 while above 600 MHz */
+    volatile LONG R88HotDrops;
     /* RK3588 thermal monitor (ThermMonDpc): no clock to step, only state. */
     volatile BOOLEAN ThermMonOn;
     volatile LONG ThermMonMilliC, ThermMonMaxMilliC;

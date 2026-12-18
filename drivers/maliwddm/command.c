@@ -603,6 +603,8 @@ void MwPtPublish(MW_ADAPTER *A)
         MwLog(A, L"GpuTempHot", (ULONG)A->ThermMonHot);
         MwLog(A, L"GpuTempHotEvents", (ULONG)A->ThermMonHotEvents);
         MwLog(A, L"GpuTempInvalid", (ULONG)A->ThermMonInvalid);
+        MwLog(A, L"GpuClkR88HighNow", (ULONG)A->R88High);
+        MwLog(A, L"GpuClkR88HotDrops", (ULONG)A->R88HotDrops);
         MwLog(A, L"PerfAnswers25", (ULONG)A->PerfAnswers[1]);
     }
     /* What a flip copy costs (ShowPrimary, the CPU copy into the
