@@ -1,0 +1,43 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] wgl: Panfrost's color buffers without the display target bind
+
+Panfrost gives a PIPE_BIND_DISPLAY_TARGET resource a linear layout, as
+a resource to share. The WGL color buffers on maliwddm are not shared:
+wgl_panfrost_present maps them for reading, which for a compressed
+buffer is a GPU staging blit. Without the bind they are AFBC like any
+render target. On the Mali-G610, an incremental render (the tiler OOM
+handler's fragment pass) into a linear render target never completes;
+FurMark, drawing into its window, reset the GPU queue every few seconds.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/wgl/stw_st.c b/src/gallium/frontends/wgl/stw_st.c
+index e95c5fa..71c600f 100644
+--- a/src/gallium/frontends/wgl/stw_st.c
++++ b/src/gallium/frontends/wgl/stw_st.c
+@@ -28,6 +28,7 @@
+ #include "util/u_memory.h"
+ #include "util/u_inlines.h"
+ #include "util/u_atomic.h"
++#include <string.h>
+ #include "pipe/p_state.h"
+ 
+ #include "state_tracker/st_context.h"
+@@ -219,6 +220,17 @@ stw_st_framebuffer_validate_locked(struct st_context *st,
+                 PIPE_BIND_SAMPLER_VIEW |
+                 PIPE_BIND_RENDER_TARGET;
+ 
++         /* Panfrost makes a display target linear, for sharing. On Windows
++          * nothing shares the WGL color buffers: the present maps them (a
++          * GPU staging blit for a compressed buffer), so they can take the
++          * layout Panfrost picks for a render target (AFBC). An incremental
++          * render (tiler heap exhausted) into a linear target hangs the
++          * Mali-G610's queue.
++          */
++         if (stw_dev->screen->get_name &&
++             strstr(stw_dev->screen->get_name(stw_dev->screen), "Panfrost"))
++            bind &= ~PIPE_BIND_DISPLAY_TARGET;
++
+ #ifdef GALLIUM_ZINK
+          if (stw_dev->zink) {
+             /* Covers the case where we have already created a drawable that
