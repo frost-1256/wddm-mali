@@ -1,0 +1,87 @@
+From 0327e124df425706bb3acb64625959b87ef9af49 Mon Sep 17 00:00:00 2001
+From: Xianzhong Li <xianzhong.li@nxp.com>
+Date: Fri, 28 Aug 2026 16:49:35 +0800
+Subject: [PATCH] panfrost/csf: initialize flush_id to zero in the tiler OOM
+ handler
+
+csf_oom_handler_init() passed an uninitialized register(r58) to cs_flush_caches.
+
+The handler runs as a tiler-OOM exception handler, so it executes on top
+of the interrupted command stream's register state. The IDVS draw setup
+uses r58 as scratch (observed holding 0x1FFFF), so FLUSH_CACHE2 was
+issued with a garbage flush id and the following cs_wait_slot() could
+block forever, hanging the queue.
+  Line   38:   00 02 00 00 00 3a 00 24    FLUSH_CACHE2.nop_l2.nop_lsc.invalidate_other r58, #0, #0
+  Line  437:   ff ff 01 00 00 00 3a 02    MOVE32 r58, #0x1FFFF
+
+Alias zero32 onto the low 32 bits of the zero64 register(r56), zero32 is
+used as flush_id in cs_flush_caches(), zero64 is reused for the polygon-list
+and completed-chunks zero-stores that follow.
+
+Fixes: dEQP-GLES31.functional.draw_indirect.compute_interop.*
+
+Signed-off-by: Xianzhong Li <xianzhong.li@nxp.com>
+Suggested-by: Boris Brezillon <boris.brezillon@collabora.com>
+Reviewed-by: Boris Brezillon <boris.brezillon@collabora.com>
+Reviewed-by: Jakob Sinclair <jakob.sinclair@arm.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44109>
+---
+ src/gallium/drivers/panfrost/pan_csf.c | 25 ++++++++++++++++++-------
+ 1 file changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/src/gallium/drivers/panfrost/pan_csf.c b/src/gallium/drivers/panfrost/pan_csf.c
+index c821d5de6e78..97dfb45474b0 100644
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -303,14 +303,26 @@ csf_oom_handler_init(struct panfrost_context *ctx)
+    cs_function_def(&b, &handler, handler_ctx) {
+       struct cs_index tiler_oom_ctx = cs_reg64(&b, TILER_OOM_CTX_REG);
+       struct cs_index counter = cs_reg32(&b, 31);
+-      struct cs_index zero = cs_reg64(&b, 56);
+-      struct cs_index flush_id = cs_reg32(&b, 58);
++      struct cs_index zero64 = cs_reg64(&b, 56);
++      /* zero32 aliases the low 32 bits of zero64 (both map to r56).
++       * Both are initialized to 0 immediately below; do not assign any
++       * other value to zero64/zero32 between here and cs_flush_caches(),
++       * and do not re-order cs_flush_caches() ahead of that initialization.
++       * A non-zero flush_id makes the hardware treat the cache flush as
++       * already completed and skip the invalidate.
++       */
++      struct cs_index zero32 = cs_reg32(&b, 56);
+       struct cs_index tiler_ctx = cs_reg64(&b, 60);
+       struct cs_index completed_top = cs_reg64(&b, 64);
+       struct cs_index completed_bottom = cs_reg64(&b, 66);
+       struct cs_index completed_chunks = cs_reg_tuple(&b, 64, 4);
+       struct cs_index fbd_pointer = cs_sr_reg64(&b, FRAGMENT, FBD_POINTER);
+ 
++      /* Initialize zero64/zero32 to 0, zero32 is used as flush_id
++       * in cs_flush_caches() below, and zero64 is reused for the
++       * polygon-list and completed-chunks stores that follow. */
++      cs_move64_to(&b, zero64, 0);
++
+       /* Ensure that the OTHER endpoint is valid */
+ #if PAN_ARCH >= 11
+       cs_set_state_imm32(&b, MALI_CS_SET_STATE_TYPE_SB_SEL_OTHER, 0);
+@@ -361,15 +373,14 @@ csf_oom_handler_init(struct panfrost_context *ctx)
+       cs_finish_fragment(&b, false, completed_top, completed_bottom, cs_now());
+ 
+       /* Zero out polygon list, completed_top and completed_bottom */
+-      cs_move64_to(&b, zero, 0);
+-      cs_store64(&b, zero, tiler_ctx, 0);
+-      cs_store64(&b, zero, tiler_ctx, 10 * 4);
+-      cs_store64(&b, zero, tiler_ctx, 12 * 4);
++      cs_store64(&b, zero64, tiler_ctx, 0);
++      cs_store64(&b, zero64, tiler_ctx, 10 * 4);
++      cs_store64(&b, zero64, tiler_ctx, 12 * 4);
+ 
+       /* We need to flush the texture caches so future preloads see the new
+        * content. */
+       cs_flush_caches(&b, MALI_CS_FLUSH_MODE_NONE, MALI_CS_FLUSH_MODE_NONE,
+-                      MALI_CS_OTHER_FLUSH_MODE_INVALIDATE, flush_id,
++                      MALI_CS_OTHER_FLUSH_MODE_INVALIDATE, zero32,
+                       cs_defer(0, 0));
+ 
+       cs_wait_slot(&b, PANFROST_SB_LS);
+-- 
+GitLab
+
