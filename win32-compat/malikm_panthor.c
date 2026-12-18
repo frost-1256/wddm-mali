@@ -1550,7 +1550,7 @@ ptw_render(const MW_CSF_COMMAND *cmds, uint32_t n)
    for (uint32_t i = 0; i < wbo_cap; i++)
       if (wbo[i].h && wbo[i].listed == mark)
          wbo[i].used = wseq;
-   if (ddi.on && !ddi.last_unsignalled)
+   if (ddi.last_event && !ddi.last_unsignalled)
       wring_push(wseq, ddi.last_event);
    return 0;
 }
