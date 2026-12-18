@@ -500,6 +500,8 @@ struct _MW_ADAPTER {
      * cycles of the PWM clock; BlLevel is Windows' level in percent (the
      * firmware's until Windows sets one). BlLock guards the rest. */
     PUCHAR BlVa;
+    ULONG BlMapSize;            /* what MmMapIoSpaceEx mapped at BlVa */
+    BOOLEAN BlPwmV2;            /* RK3588: Rockchip PWM v2 channel, not PWM v4 */
     ULONG BlPeriod, BlDuty, BlTarget, BlFrom, BlTick;
     UCHAR BlLevel;
     BOOLEAN BlSmooth, BlOff;

@@ -40,6 +40,17 @@
  * brightness chosen in its setup, which is where Windows starts from: the
  * level is read back from DUTY / PERIOD.
  *
+ * The RK3588 (TaishanPi 4M, edk2-rk3588) has the older Rockchip PWM, the
+ * layout of mainline pwm-rockchip's "v2" data: per channel 16 bytes, CNT
+ * at 0x0, PERIOD_HPR at 0x4, DUTY_LPR at 0x8, CTRL at 0xC (bit 0 enable,
+ * bits 2:1 mode with 1 = continuous, bit 3 duty polarity with 1 = positive,
+ * bit 6 LOCK). Its firmware hands over that channel's 16 bytes, not a 4 KiB
+ * block. A new duty is written as Linux writes it: LOCK set in CTRL, DUTY,
+ * LOCK cleared, so the channel takes PERIOD and DUTY together at the end
+ * of a period. PERIOD, the clock and the polarity stay as the firmware set
+ * them (25000 ns at 24 MHz, positive). The SoC decides which layout
+ * (MK_SOC_RK3588); the RK3576 path is the PWM v4 one above, unchanged.
+ *
  * Smooth steps: a change is spread over BL_RAMP_TICKS timer ticks (about
  * 120 ms) unless Windows turns smoothing off (SetBrightnessState). The
  * driver says it smooths (DXGK_BRIGHTNESS_CAPS.SmoothBrightness), so Windows
@@ -61,6 +72,17 @@
 #define BL_ENABLE_COMMIT        0x00040004u     /* CTRL_UPDATE_EN, with its write mask */
 #define BL_MAP_SIZE             0x1000u
 
+/* Rockchip PWM v2 (RK3588), per channel. */
+#define BL2_PERIOD              0x004
+#define BL2_DUTY                0x008
+#define BL2_CTRL                0x00C
+#define BL2_CTRL_ENABLE         0x01u
+#define BL2_CTRL_MODE_MASK      0x06u
+#define BL2_CTRL_CONTINUOUS     0x02u
+#define BL2_CTRL_DUTY_POSITIVE  0x08u
+#define BL2_CTRL_LOCK           0x40u
+#define BL2_SIZE                0x10u
+
 #define BL_LEVEL_MIN            10u
 #define BL_LEVEL_MAX            100u
 #define BL_RAMP_TICKS           8u
@@ -76,6 +98,16 @@ static __inline void BlWrite(MW_ADAPTER *A, ULONG Off, ULONG V)
     WRITE_REGISTER_ULONG((volatile ULONG *)(A->BlVa + Off), V);
 }
 
+static __inline ULONG BlRead(MW_ADAPTER *A, ULONG Off)
+{
+    return READ_REGISTER_ULONG((volatile ULONG *)(A->BlVa + Off));
+}
+
+static BOOLEAN BlIsRk3588(MW_ADAPTER *A)
+{
+    return A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588;
+}
+
 /* DUTY, committed. The period in progress runs out on the old duty or is
  * cut short on the new one, depending on when the block latches the shadow;
  * either way it is one period of 25 us, not a visible step. */
@@ -83,8 +115,15 @@ static void BlSetDuty(MW_ADAPTER *A, ULONG Duty)
 {
     if (Duty == A->BlDuty)
         return;
-    BlWrite(A, BL_DUTY, Duty);
-    BlWrite(A, BL_ENABLE, BL_ENABLE_COMMIT);
+    if (A->BlPwmV2) {
+        ULONG ctrl = BlRead(A, BL2_CTRL);
+        BlWrite(A, BL2_CTRL, ctrl | BL2_CTRL_LOCK);
+        BlWrite(A, BL2_DUTY, Duty);
+        BlWrite(A, BL2_CTRL, ctrl & ~BL2_CTRL_LOCK);
+    } else {
+        BlWrite(A, BL_DUTY, Duty);
+        BlWrite(A, BL_ENABLE, BL_ENABLE_COMMIT);
+    }
     A->BlDuty = Duty;
 }
 
@@ -317,8 +356,8 @@ BOOLEAN MwBacklightPresent(MW_ADAPTER *A)
     PHYSICAL_ADDRESS pa;
     ULONG len = 0;
 
-    /* The channel is the RK3576's PWM v4 (malisoc.h). */
-    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY))
+    /* The RK3576's PWM v4 channel, or the RK3588's PWM v2 one (malisoc.h). */
+    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !BlIsRk3588(A))
         return FALSE;
     return BlFindResource(A, &pa, &len);
 }
@@ -345,6 +384,39 @@ void MwBacklightStart(MW_ADAPTER *A)
         MwLog(A, L"Backlight", 0);
         return;
     }
+    if (BlIsRk3588(A)) {
+        ULONG ctrl;
+
+        /* 16 bytes at any 16-byte boundary: map just those. */
+        if (len < BL2_SIZE) {
+            MwLog(A, L"Fail_Backlight", 1);
+            return;
+        }
+        va = (PUCHAR)MmMapIoSpaceEx(pa, BL2_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+        if (va == NULL) {
+            MwLog(A, L"Fail_Backlight", 2);
+            return;
+        }
+        period = READ_REGISTER_ULONG((volatile ULONG *)(va + BL2_PERIOD));
+        duty = READ_REGISTER_ULONG((volatile ULONG *)(va + BL2_DUTY));
+        ctrl = READ_REGISTER_ULONG((volatile ULONG *)(va + BL2_CTRL));
+        MwLog(A, L"BacklightVersion", 2);
+        MwLog(A, L"BacklightAddress", (ULONG)pa.QuadPart);
+        MwLog(A, L"BacklightEnable", ctrl);
+        MwLog(A, L"BacklightPeriod", period);
+        MwLog(A, L"BacklightDuty", duty);
+        /* Enabled, continuous, positive duty, with a period: as the
+         * firmware leaves it. Anything else and nothing is written. */
+        if ((ctrl & BL2_CTRL_ENABLE) == 0 || (ctrl & BL2_CTRL_MODE_MASK) != BL2_CTRL_CONTINUOUS ||
+            (ctrl & BL2_CTRL_DUTY_POSITIVE) == 0 || period == 0 || duty > period) {
+            MmUnmapIoSpace(va, BL2_SIZE);
+            MwLog(A, L"Fail_Backlight", 3);
+            return;
+        }
+        A->BlPwmV2 = TRUE;
+        A->BlMapSize = BL2_SIZE;
+        goto mapped;
+    }
     if (len < 0x18) {
         MwLog(A, L"Fail_Backlight", 1);
         return;
@@ -370,6 +442,9 @@ void MwBacklightStart(MW_ADAPTER *A)
         MwLog(A, L"Fail_Backlight", 3);
         return;
     }
+    A->BlPwmV2 = FALSE;
+    A->BlMapSize = BL_MAP_SIZE;
+mapped:
     A->BlPeriod = period;
     A->BlDuty = duty;
     A->BlTarget = duty;
@@ -408,7 +483,7 @@ void MwBacklightStop(MW_ADAPTER *A)
     MwLog(A, L"BacklightSets", A->BlSets);
     MwLog(A, L"BacklightRamps", A->BlRamps);
     MwLog(A, L"BacklightLastLevel", A->BlLevel);
-    MmUnmapIoSpace(va, BL_MAP_SIZE);
+    MmUnmapIoSpace(va, A->BlMapSize);
 }
 
 /* The panel's power, from SetPowerState on the child: off when Windows
