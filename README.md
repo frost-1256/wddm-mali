@@ -36,7 +36,7 @@ milestones ran on the ArmSoM CM5-IO. Switches and defaults:
 | Vulkan 1.0 (panvk, not conformant, opt-in) | board-tested, windows at about 6 frames a second | [VULKAN.md](docs/VULKAN.md) |
 | DisplayPort over USB-C as a second display (`UsbcDp`) | off by default, not board-tested | [USBC-DP.md](docs/USBC-DP.md) |
 | RK3566 (TaishanPi 1M, `RKCP6402`): rendering on the Mali-G52 2EE; the DSI screen and HDMI (up to 1080p, hot-plug) as two displays, each frame copied by the CPU | board-tested (Windows 11 22631) | [RK3566.md](docs/RK3566.md) |
-| RK3588 (TaishanPi 4M, `RKCP7410`): rendering on the Mali-G610 (CSF), the desktop composed on the GPU; the display stays at the firmware's mode, no hot-plug yet; FurMark still hits tiler heap faults | board-tested (Windows 11 26H2) | [G610-M4.md](docs/G610-M4.md), [G610-M6.md](docs/G610-M6.md) |
+| RK3588 (TaishanPi 4M, `RKCP7410`): rendering on the Mali-G610 (CSF), the desktop composed on the GPU; the display stays at the firmware's mode, no hot-plug yet; FurMark runs without GPU resets at 750 MHz, still work in progress | board-tested (Windows 11 26H2) | [G610-M4.md](docs/G610-M4.md), [G610-M6.md](docs/G610-M6.md) |
 
 Known limit: a heavy program makes the whole desktop wait.
 After a board test, update this table: it is the one place that says what works.
