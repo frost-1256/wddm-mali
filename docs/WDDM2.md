@@ -9,7 +9,7 @@ Settings: see [SETTINGS.md](SETTINGS.md). The WDDM version switches
 (`WddmProbe`, `Wddm2*`, `Probe*`) live in
 `HKLM\SYSTEM\CurrentControlSet\Services\maliwddm\Parameters`, not in the
 device's Device Parameters key, and are read in DriverEntry, so each change
-needs a full reboot. History: [history.md](history.md).
+needs a full reboot.
 
 Section numbers are those of the original design study, because code
 comments cite them; sections that were cut leave gaps.

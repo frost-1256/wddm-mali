@@ -7,7 +7,7 @@ by `tests/hdmi-host`).
 
 Settings: see [SETTINGS.md](SETTINGS.md). Modes and refresh rates:
 [DISPLAY-MODES.md](DISPLAY-MODES.md). Both displays at once:
-[DUAL-DISPLAY.md](DUAL-DISPLAY.md). History: [history.md](history.md).
+[DUAL-DISPLAY.md](DUAL-DISPLAY.md).
 
 ## Levels
 

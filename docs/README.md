@@ -12,7 +12,8 @@
 | [HDMI-HPD.md](HDMI-HPD.md) | HDMI hot-plug, the driver's mode set, HDMI audio, trace values |
 | [DISPLAY-MODES.md](DISPLAY-MODES.md) | Resolutions and refresh rates |
 | [DUAL-DISPLAY.md](DUAL-DISPLAY.md) | Panel and HDMI at once (`HdmiExtend`); board test in [Chinese](DUAL-DISPLAY-TEST.zh.md) |
-| [G610-M4.md](G610-M4.md) | The RK3588's Mali-G610 under `maliwddm` (M4): design, settings, board test (not board-tested) |
+| [G610-M4.md](G610-M4.md) | The RK3588's Mali-G610 under `maliwddm` (M4): design, settings, board test |
+| [G610-M6.md](G610-M6.md) | The RK3588's display (M6): scan-out through the VOP2's IOMMU, then mode set and hot-plug |
 | [RK3566.md](RK3566.md) | The RK3566 (TaishanPi 1M): what runs there and what the firmware does (board-tested) |
 | [USBC-DP.md](USBC-DP.md) | DisplayPort over USB-C as a second display (`UsbcDp`, default off, not board-tested) |
 | [EDGE-CREATEDEVICE.md](EDGE-CREATEDEVICE.md) | Edge and Chrome creating a D3D11 device on the Mali |
@@ -21,6 +22,3 @@
 | [CHROMIUM-VIDEO.md](CHROMIUM-VIDEO.md) | What Chrome and Edge need for hardware decode |
 | [VULKAN.md](VULKAN.md) | Vulkan through panvk: ICD registration, setting it up, board results |
 | [OPENCL.md](OPENCL.md) | OpenCL through rusticl on Panfrost: the ICD, board results |
-| [FEASIBILITY-D3D11-WDDM2.md](FEASIBILITY-D3D11-WDDM2.md) | Superseded study, conclusions only |
-| [history.md](history.md) | How it got here, a few lines per topic |
-| [results/](results/README.md) | Board results, one folder per milestone |

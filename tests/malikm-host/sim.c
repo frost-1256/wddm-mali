@@ -53,7 +53,7 @@ void sim_reset(void)
     R(GPU_L2_PRESENT_LO) = 0x1;
 }
 
-/* RK3576: the values above, read on the board (docs/results/m3). RK3566:
+/* RK3576: the values above, read on the board at M3. RK3566:
  * the Mali-G52 1-Core-2EE of mainline's rk356x node (810028668c6d), one
  * shader core and one L2. Its GPU_ID is 0x7402 r1p0 (Mesa's "G52 r1"),
  * as Panfrost read it on the TaishanPi 1M (2026-12-13); every other

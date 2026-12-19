@@ -2,8 +2,7 @@
 
 How a frame gets to the screen, how the GPU clock is chosen and guarded,
 what a TDR leaves behind, and the tools that measure all of it. Settings:
-see [SETTINGS.md](SETTINGS.md). Measurement history is in
-[history.md](history.md).
+see [SETTINGS.md](SETTINGS.md).
 
 ## Reference numbers
 

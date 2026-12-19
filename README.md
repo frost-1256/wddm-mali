@@ -1,7 +1,8 @@
 # wddm-mali
 
 A Windows (WDDM) driver for the Arm Mali-G52 GPU in the Rockchip RK3576,
-and the Mali-G52 2EE in the RK3566 (JLCLab (LCKFB) TaishanPi 1M).
+the Mali-G52 2EE in the RK3566 (JLCLab (LCKFB) TaishanPi 1M) and the
+Mali-G610 in the RK3588 (TaishanPi 4M).
 The user-mode half is Mesa's Panfrost under Mesa's D3D10 frontend, with
 [our patches](mesa-patches/). The kernel-mode half, `maliwddm`, is new and
 owns the display as well on the RK3576. Windows on these boards
@@ -35,8 +36,10 @@ milestones ran on the ArmSoM CM5-IO. Switches and defaults:
 | Vulkan 1.0 (panvk, not conformant, opt-in) | board-tested, windows at about 6 frames a second | [VULKAN.md](docs/VULKAN.md) |
 | DisplayPort over USB-C as a second display (`UsbcDp`) | off by default, not board-tested | [USBC-DP.md](docs/USBC-DP.md) |
 | RK3566 (TaishanPi 1M, `RKCP6402`): rendering on the Mali-G52 2EE; the DSI screen and HDMI (up to 1080p, hot-plug) as two displays, each frame copied by the CPU | board-tested (Windows 11 22631) | [RK3566.md](docs/RK3566.md) |
+| RK3588 (TaishanPi 4M, `RKCP7410`): rendering on the Mali-G610 (CSF), the desktop composed on the GPU; the display stays at the firmware's mode, no hot-plug yet; FurMark still hits tiler heap faults | board-tested (Windows 11 26H2) | [G610-M4.md](docs/G610-M4.md), [G610-M6.md](docs/G610-M6.md) |
 
 Known limit: a heavy program makes the whole desktop wait.
+After a board test, update this table: it is the one place that says what works.
 All docs: [docs/](docs/README.md).
 
 ![Task Manager on the TaishanPi 1M: Rockchip RK3566 Mali-G52 2EE (WDDM), DirectX 11, feature level 10.1](docs/imgs/tspi1m-2026-12-12-taskmgr-gpu.png)
