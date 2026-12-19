@@ -1046,9 +1046,9 @@ static void CsfDetach(MW_ADAPTER *A)
  * Mainline's OPP table (rk3588-opp.dtsi) runs 300 to 600 MHz at 675 mV;
  * the 4M's firmware sets vdd_gpu (RK806 BUCK1) to 750 mV and nothing
  * changes it, so up to 600 MHz needs no supply change. The setting
- * GpuClkR88 (MHz, default 594, 0 leaves the firmware's clock) picks GPLL
- * divided down to at most it, never above 600; a setting above 600 (a
- * trial, at most 750) takes CPLL divided down instead (1500 / 2), inside
+ * GpuClkR88 (MHz, default 750, 0 leaves the firmware's clock) picks GPLL
+ * divided down to at most it up to 600; above 600 (at most 750) it takes
+ * CPLL divided down instead (1500 / 2), inside
  * mainline's 800 MHz point at 750 mV, and the thermal monitor drops it
  * back to GPLL at 85 C. It is written here, before
  * the MCU boots, so no job runs across the switch. Trace: GpuClkR88Fw*,
@@ -1113,7 +1113,7 @@ static void R88GpuClock(MW_ADAPTER *A)
     MwLog(A, L"GpuClkR88GpllHz", (ULONG)pll[0]);
     MwLog(A, L"GpuClkR88CpllHz", (ULONG)pll[1]);
     MwLog(A, L"GpuClkR88FwHz", R88GpuHz(grf, cur, pll));
-    want = MwSetting(A, L"GpuClkR88", 594);
+    want = MwSetting(A, L"GpuClkR88", 750);
     if (want > R88_GPU_TRIAL_MHZ)
         want = R88_GPU_TRIAL_MHZ;
     /* GPLL in normal mode ([3:2] of MODE_CON0 is 1) and at a sane rate. */
