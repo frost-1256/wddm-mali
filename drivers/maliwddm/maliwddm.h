@@ -659,6 +659,7 @@ struct _MW_ADAPTER {
     ULONG R88HotSel;            /* CLKSEL158 low byte to drop to */
     volatile LONG R88High;      /* 1 while above 600 MHz */
     volatile LONG R88HotDrops;
+    ULONG R88Hz, R88HotHz;      /* the rate set at start; after an 85 C drop */
     /* RK3588 thermal monitor (ThermMonDpc): no clock to step, only state. */
     volatile BOOLEAN ThermMonOn;
     volatile LONG ThermMonMilliC, ThermMonMaxMilliC;

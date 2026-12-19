@@ -1127,6 +1127,7 @@ static void R88GpuClock(MW_ADAPTER *A)
             ULONG dc = (ULONG)((pll[1] + want * 1000000ul - 1) / (want * 1000000ul));
             if (dc >= 1 && dc <= 32 && pll[1] / dc > pll[0] / div) {
                 A->R88HotSel = MwClkVal(0, div);
+                A->R88HotHz = (ULONG)(pll[0] / div);
                 mux = 1;
                 div = dc;
             }
@@ -1157,8 +1158,9 @@ static void R88GpuClock(MW_ADAPTER *A)
         MwLog(A, L"GpuClkR88Left", want == 0 ? 1 : 2);
     }
     after = READ_REGISTER_ULONG((volatile ULONG *)(cru + R88_CLKSEL158));
+    A->R88Hz = R88GpuHz(grf, after, pll);
     MwLog(A, L"GpuClkR88Sel", after);
-    MwLog(A, L"GpuClkR88Hz", R88GpuHz(grf, after, pll));
+    MwLog(A, L"GpuClkR88Hz", A->R88Hz);
     MwLog(A, L"GpuClkR88High", (ULONG)A->R88High);
     if (grf != NULL)
         MmUnmapIoSpace(grf, PAGE_SIZE);
@@ -1736,6 +1738,11 @@ ULONG MwGpuClkHzNow(MW_ADAPTER *A)
     PUCHAR reg = A->CruClkVa;
     ULONG v;
 
+    /* The RK3588: the rate R88GpuClock set (read back from the CRU then),
+     * or GPLL's after the thermal monitor dropped it; nothing else changes
+     * the GPU clock while Windows runs. */
+    if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588)
+        return A->R88HotDrops != 0 && A->R88HotHz != 0 ? A->R88HotHz : A->R88Hz;
     if (!MwSocHas(A, MK_SOC_CAP_RK3576_GPUCLK))
         return 0;
     if (reg == NULL) {
