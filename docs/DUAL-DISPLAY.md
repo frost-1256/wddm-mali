@@ -1,8 +1,8 @@
 # Two displays at once (HdmiExtend)
 
 The JLCLab (LCKFB) TaishanPi 3M's DSI panel and an HDMI monitor as one extended desktop.
-Off by default; CI only (not run on the board). The TaishanPi 4M (RK3588)
-has its own arrangement, below. TaishanPi 3M board test:
+On the 3M: off by default, not run on the board. The TaishanPi 4M
+(RK3588) has its own arrangement, on by default and board-tested, below. TaishanPi 3M board test:
 [DUAL-DISPLAY-TEST.zh.md](DUAL-DISPLAY-TEST.zh.md). Code: `dual_calc.h`
 (decisions and register values, `tests/dual-host`), `hdmi.c`
 (`MwHdmiPanelToVp2`, `MwHdmiVp2Park`), the end of `hpd.c`, `scanout.c`
@@ -56,7 +56,10 @@ decided by its size (`MwDualSourceOf`).
 
 ## The RK3588 (TaishanPi 4M)
 
-`HdmiExtend` 1 (default 0) on a DSI boot; `HdmiHpd` is 3 there by default.
+On by default (`HdmiExtend` 1) on a DSI boot, with `HdmiHpd` 3. Board-tested
+2026-12-20: both outputs lit, touch on the panel, HDMI0 and HDMI1,
+resolution changes, unplug and replug, Win+P both ways. `HdmiExtend` 0
+goes back to exclusive.
 Board test: [DUAL-DISPLAY-RK3588-TEST.zh.md](DUAL-DISPLAY-RK3588-TEST.zh.md).
 Code: `rk3588_hdmi_calc.h` (`MwR88DualMix` and friends, `tests/rk3588-host`),
 `hdmi.c` (`R88Vp0Program`, `R88Vp0Park`, `MwR88PanelWindow`).

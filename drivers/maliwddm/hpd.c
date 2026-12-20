@@ -143,9 +143,10 @@ void MwHpdSettings(MW_ADAPTER *A)
     /* HdmiExtend (docs/DUAL-DISPLAY.md), off by default: on a DSI boot two
      * VidPN sources, the panel and HDMI at once. It replaces HdmiExclusive,
      * which exists only because there was one source. */
-    /* RK3588: off by default (HDMI on VP0 next to the panel on VP2, not
-     * yet run on the board); exclusive as before without it. */
-    H->ExtendSetting = MwSetting(A, L"HdmiExtend", H->R68 ? 1 : 0) != 0;
+    /* RK3588: on by default (HDMI on VP0 next to the panel on VP2,
+     * board-tested on the TaishanPi 4M 2026-12-20; the touchscreen stays
+     * on the panel). HdmiExtend 0 goes back to exclusive. */
+    H->ExtendSetting = MwSetting(A, L"HdmiExtend", (H->R68 || H->R88) ? 1 : 0) != 0;
     if (H->ExtendSetting)
         H->Exclusive = FALSE;
     H->LastSup = H->LastEnum = 0xFFFFFFFFu;
