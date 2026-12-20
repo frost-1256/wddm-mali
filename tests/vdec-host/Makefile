@@ -9,7 +9,7 @@ L = $(V)/vdpu383/lib
 P = ../../tools/windows/vdectest
 D = ../data
 
-LIB = $(L)/vdpu383_h264.c $(L)/vdpu383_cabac.c $(L)/vdpu383_hevc.c $(L)/vdpu383_hevc_cabac.c \
+LIB = $(L)/vdpu383_h264.c $(L)/vdpu381_h264.c $(L)/vdpu383_cabac.c $(L)/vdpu383_hevc.c $(L)/vdpu383_hevc_cabac.c \
       $(L)/vdpu383_vp9.c $(L)/vdpu383_vp9_probs.c $(L)/vdpu383_av1.c $(L)/vdpu383_av1_cdf.c
 PARSE = $(P)/h264parse.c $(P)/hevcparse.c $(P)/vp9parse.c $(P)/av1parse.c $(P)/md5.c
 

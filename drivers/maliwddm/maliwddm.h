@@ -1014,7 +1014,8 @@ DXGKDDI_CONTROLINTERRUPT MwControlInterrupt;
 DXGKDDI_GETSCANLINE MwGetScanLine;
 BOOLEAN MwJobInterrupt(MW_ADAPTER *A);    /* from the ISR, at DIRQL */
 ULONG MwSetting(MW_ADAPTER *A, PCWSTR Name, ULONG Default);
-ULONG MwUmdVideo(MW_ADAPTER *A);     /* adapter.c: UmdVideo, 0 without the VDPU383 */
+ULONG MwUmdVideo(MW_ADAPTER *A);     /* adapter.c: UmdVideo, 0 without a decoder */
+ULONG MwUmdVideoZeroCopy(MW_ADAPTER *A);  /* adapter.c: UmdVideoZeroCopy, per SoC default */
 /* adapter.c: the GPU's temperature (hotter TSADC channel, 0 = no reading)
  * and clock (Hz, 0 = not known) now; pcw.c: the "RK3576 GPU" counters. */
 int MwGpuTempMilliC(MW_ADAPTER *A, long *MilliC);

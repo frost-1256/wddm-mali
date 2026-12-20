@@ -115,6 +115,7 @@ typedef struct vdec_stats {
     unsigned path;              /* VDEC_PATH_* */
     unsigned kmd_calls;         /* escapes to maliwddm made by this process */
     unsigned session_runs;      /* vdpu383.sys's decodes through sessions (all processes), 0 if unknown */
+    unsigned ip;                /* the decoder: 383 (RK3576 VDPU383) or 381 (RK3588 VDPU381, H.264 only) */
 } vdec_stats;
 
 /*

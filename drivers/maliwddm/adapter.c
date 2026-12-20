@@ -1636,13 +1636,36 @@ static void GpuInfo(MW_ADAPTER *A, MW_ESCAPE_GPU_INFO_DATA *D)
         D->Valid = 0;
 }
 
-/* UmdVideo (default 2), always 0 on a SoC without the VDPU383 (malisoc.h):
- * the UMD then offers no decoder, and vdecexport.c and vdecproxy.c stay off. */
+/* UmdVideo (default 2), always 0 on a SoC without a decoder vdpu383.sys
+ * runs (malisoc.h): the UMD then offers no decoder, and vdecexport.c and
+ * vdecproxy.c stay off. On the RK3588 (VDPU381, H.264 only so far) the
+ * default is 0 until the board has said otherwise. */
 ULONG MwUmdVideo(MW_ADAPTER *A)
 {
-    if (!MwSocHas(A, MK_SOC_CAP_VDPU383))
-        return 0;
-    return MwSetting(A, L"UmdVideo", 2);
+    if (MwSocHas(A, MK_SOC_CAP_VDPU383))
+        return MwSetting(A, L"UmdVideo", 2);
+    if (MwSocHas(A, MK_SOC_CAP_VDPU381))
+        return MwSetting(A, L"UmdVideo", 0);
+    return 0;
+}
+
+/* UmdVideoCodecs as the UMD gets it (MW_UMD_VIDEO_CODECS, 0 = all four):
+ * on the VDPU381 only H.264 has a register builder, whatever is set. */
+static ULONG UmdVideoCodecs(MW_ADAPTER *A)
+{
+    ULONG c = MwSetting(A, L"UmdVideoCodecs", 0) & 0xFF;
+
+    if (MwSocHas(A, MK_SOC_CAP_VDPU381))
+        c = 1;                          /* bit 0, H.264 */
+    return c;
+}
+
+/* UmdVideoZeroCopy (default 1 with the VDPU383): decoding straight into
+ * the application's texture (vdecexport.c). Default 0 on the RK3588,
+ * where the copy path is the board-tested one. */
+ULONG MwUmdVideoZeroCopy(MW_ADAPTER *A)
+{
+    return MwSetting(A, L"UmdVideoZeroCopy", MwSocHas(A, MK_SOC_CAP_VDPU383) ? 1 : 0);
 }
 
 /* KMTQAITYPE_UMDRIVERPRIVATE: what the UMD may offer (MW_UMD_ADAPTER_INFO,
@@ -1664,10 +1687,10 @@ static NTSTATUS UmdAdapterInfo(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *In
     /* The decoder's own switches ride above UmdVideo (MW_UMD_VIDEO_*),
      * only when it is on: with UmdVideo 0 the UMD gets 0, as before. */
     if (u.Video)
-        u.Video |= (MwSetting(A, L"UmdVideoCodecs", 0) & 0xFF) << 8 |
+        u.Video |= UmdVideoCodecs(A) << 8 |
                    (MwSetting(A, L"UmdAv1Synth", 0) & 1) << 16 |
                    (MwSetting(A, L"UmdVp9Mpp", 0) & 3) << 18 |
-                   (MwSetting(A, L"UmdVideoZeroCopy", 1) ? 0 : MW_UMD_VIDEO_NO_ZERO_COPY);
+                   (MwUmdVideoZeroCopy(A) ? 0 : MW_UMD_VIDEO_NO_ZERO_COPY);
     u.DecodeNode = MW_UMD_NO_NODE;      /* no decode engine yet (U5) */
     u.VirtualMode = 0;                  /* WDDM 1.3, physical (WDDM2.md P2 sets it) */
     u.KmdBuild = MW_BUILD;

@@ -63,6 +63,15 @@ consent), `UmdVideoCodecs`, `UmdAv1Synth`, `UmdVp9Mpp`,
 vdpu383.sys (`ACPI\RKCP0383\0\Device Parameters`): `UserAccess` 0, 1 or
 2 as above; 0 with the maliwddm path.
 
+### RK3588 (TaishanPi 4M, VDPU381)
+
+Firmware: enable "Video decoder (experimental)" (`ACPI\RKCP0381`, driven
+by vdpu383.sys, which reports `VDPU383_INFO.ip` 381). H.264 only: the
+KMD always passes `UmdVideoCodecs` 1 there. Defaults on the RK3588 are
+off until the board decides: set `UmdVideo` 2 (or 3), and
+`UmdReportFL11` 1 for Chrome/Edge. `UmdVideoZeroCopy` defaults to 0
+there (copy path).
+
 UMD environment variables, for tests:
 
 | Variable | Effect |
@@ -71,6 +80,7 @@ UMD environment variables, for tests:
 | `D3D10UMD_VDEC_REGLOG=<file>` | log every register file built |
 | `D3D10UMD_VDEC_ZEROCOPY=0` | force the copy path |
 | `D3D10UMD_UMDVIDEO=<n>` | `UmdVideo` when no KMD answers (CI) |
+| `D3D10UMD_VDEC_FAKE_IP=381` | with the fake: build the RK3588 VDPU381's register file (CI) |
 
 ## 3. Codec status
 

@@ -134,7 +134,7 @@ void MwVdecStart(MW_ADAPTER *A)
     MwVdecKmdStart(A);
     if (A->VdecOn)
         return;
-    if (MwUmdVideo(A) == 0 || MwSetting(A, L"UmdVideoZeroCopy", 1) == 0) {
+    if (MwUmdVideo(A) == 0 || MwUmdVideoZeroCopy(A) == 0) {
         MwLog(A, L"VdecExport", 0);
         return;
     }

@@ -486,7 +486,7 @@ static uint8_t *read_file(const char *path, size_t *len)
 int main(int argc, char **argv)
 {
     const char *path = NULL, *want_md5 = NULL, *log = "vdec-host-reglog.txt";
-    unsigned want_frames = 0, codec;
+    unsigned want_frames = 0, codec, ip = 383;
     uint8_t *data, *logdata;
     size_t n, loglen;
     vdec_stats st;
@@ -503,6 +503,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--tex-rows-align") && i + 1 < argc) tex_rows_align = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--kmd")) kmd = 1;
         else if (!strcmp(argv[i], "--revoke-at") && i + 1 < argc) revoke_at = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ip") && i + 1 < argc) ip = (unsigned)atoi(argv[++i]);
         else if (!path) path = argv[i];
         else {
             printf("unknown argument %s\n", argv[i]);
@@ -519,6 +520,11 @@ int main(int argc, char **argv)
     av1_slots_check();
     remove(log);
     setenv("D3D10UMD_VDEC_FAKE", "1", 1);
+    /* --ip 381: the RK3588's VDPU381, from the fake (without --kmd) or the
+     * fake driver's VDPU383_INFO.ip (with it) */
+    if (ip == 381)
+        setenv("D3D10UMD_VDEC_FAKE_IP", "381", 1);
+    fk_set_ip(ip);
     if (import_fail) {
         char v[16];
         snprintf(v, sizeof v, "%u", import_fail);
@@ -580,6 +586,15 @@ int main(int argc, char **argv)
     CHECK(st.fake == 1);
     CHECK(st.pictures == pictures && st.errors == 0);
     CHECK(st.path == (kmd ? VDEC_PATH_KMD : VDEC_PATH_MEM));
+    /* the decoder the backend found, and on the VDPU381 no codec but H.264 */
+    CHECK(st.ip == ip);
+    if (ip == 381) {
+        char e[160];
+        vdec *x = vdec_create(VDEC_CODEC_HEVC, 176, 144, NULL, e, sizeof(e));
+        CHECK(x == NULL);
+        printf("VDPU381: HEVC decoder refused (%s)\n", e);
+        vdec_destroy(x);
+    }
     if (kmd) {
         fk_counters k;
         fk_get(&k);

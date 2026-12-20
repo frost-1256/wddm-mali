@@ -48,6 +48,17 @@ V383_INLINE int v383_is_addr_reg(unsigned r)
            r == 192 || (r >= 194 && r <= 210) || (r >= 216 && r <= 232);
 }
 
+/* The VDPU381's (RK3588; lib/vdpu381_h264.h, mainline rkvdec-vdpu381-regs.h):
+ * the common addresses 128..142 (stream, output, colmv, error reference,
+ * ten row buffers) and the codec addresses from 160 (PPS, RPS, references,
+ * scaling list, colmv, CABAC table). 143..159 and 198..199 are not written
+ * by any builder and are checked too, so that nothing unknown there can
+ * name memory. */
+V383_INLINE int v381_is_addr_reg(unsigned r)
+{
+    return (r >= 128 && r <= 199);
+}
+
 typedef unsigned (*V383_ADDR_LOOKUP)(void *ctx, unsigned addr);
 
 /* Every address register the run writes, through lookup (V383_ADDR_*; 0 is
@@ -60,6 +71,38 @@ V383_INLINE unsigned v383_check_addrs(const unsigned *regs, const unsigned *mask
 
     for (r = 0; r < V383_NUM_REGS; r++) {
         if (!(mask[r / 32] & (1u << (r % 32))) || !v383_is_addr_reg(r) || regs[r] == 0)
+            continue;
+        chk = lookup(ctx, regs[r]);
+        if (chk != V383_ADDR_OK) {
+            *bad_reg = r;
+            return chk == V383_ADDR_DEAD ? VDPU383_RUN_REVOKED : VDPU383_RUN_BAD_ADDRESS;
+        }
+    }
+    return VDPU383_RUN_OK;
+}
+
+/*
+ * The same for a decoder of either kind (ip 383 or 381). The VDPU381's
+ * function block is 320 registers: a write past it would land in the
+ * cache and IOMMU registers, so it is refused (VDPU383_RUN_BAD_ADDRESS,
+ * the register in *bad_reg), as is a write of register 10 (it starts the
+ * decoder; the driver does that itself).
+ */
+V383_INLINE unsigned v38x_check_addrs(unsigned ip, const unsigned *regs, const unsigned *mask,
+                                      V383_ADDR_LOOKUP lookup, void *ctx, unsigned *bad_reg)
+{
+    unsigned r, chk;
+
+    if (ip != 381)
+        return v383_check_addrs(regs, mask, lookup, ctx, bad_reg);
+    for (r = 0; r < V383_NUM_REGS; r++) {
+        if (!(mask[r / 32] & (1u << (r % 32))))
+            continue;
+        if (r >= 320 || (r == 10 && regs[r] != 0)) {
+            *bad_reg = r;
+            return VDPU383_RUN_BAD_ADDRESS;
+        }
+        if (!v381_is_addr_reg(r) || regs[r] == 0)
             continue;
         chk = lookup(ctx, regs[r]);
         if (chk != V383_ADDR_OK) {

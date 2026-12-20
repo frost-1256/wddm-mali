@@ -1,6 +1,6 @@
 --- a/tools/vdpu383test/main.c
 +++ b/tools/vdpu383test/main.c
-@@ -376,6 +376,67 @@
+@@ -429,6 +429,87 @@ typedef struct Dec {
      unsigned av1_synth, av1_synth_hdr;
  } Dec;
  
@@ -30,7 +30,7 @@
 +static void reglog(Dec *d, const char *codec, const V383_RegFile *rf, const DevBuf *aux, unsigned aux_len)
 +{
 +    unsigned r, i;
-+    uint32_t sa = rf->regs[128], sl = rf->regs[66];
++    uint32_t sa = rf->regs[128], sl = rf->regs[d->ip == 381 ? 16 : 66];
 +
 +    if (!g_reglog)
 +        return;
@@ -41,7 +41,8 @@
 +
 +        if (!(rf->write_mask[r / 32] & (1u << (r % 32))))
 +            continue;
-+        addr = (r >= 128 && r <= 134) || (r >= 140 && r <= 160 && !(r & 1)) || (r >= 168 && r <= 185) ||
++        addr = d->ip == 381 ? (r >= 128 && r <= 199) :
++               (r >= 128 && r <= 134) || (r >= 140 && r <= 160 && !(r & 1)) || (r >= 168 && r <= 185) ||
 +               r == 192 || (r >= 194 && r <= 210) || (r >= 216 && r <= 232);
 +        if (addr && a) {
 +            if (rl_in(&d->strm, a)) { fprintf(g_reglog, "r%u strm+0x%x\n", r, a - d->strm.dma); continue; }
@@ -57,7 +58,26 @@
 +        fprintf(g_reglog, "r%u 0x%08x\n", r, a);
 +    }
 +    fprintf(g_reglog, "timeout 0x%08x\n", rf->core_timeout);
-+    fprintf(g_reglog, "aux %u %016llx\n", aux_len, (unsigned long long)rl_fnv1a(aux->cpu, aux_len));
++    if (d->ip == 381) {
++        /* the scaling list's address in each SPS/PPS record, as an offset */
++        uint64_t h = 0xcbf29ce484222325ull;
++        size_t k, j;
++        for (k = 0; k < aux_len; k++) {
++            uint8_t b = aux->cpu[k];
++            if (k >= V381_H264_AUX_PPS_OFF && k < V381_H264_AUX_PPS_OFF + 256 * V381_H264_SPSPPS_BYTES &&
++                (j = (k - V381_H264_AUX_PPS_OFF) % V381_H264_SPSPPS_BYTES) >= 39 && j < 43) {
++                const uint8_t *a = aux->cpu + k - (j - 39);
++                uint32_t v = a[0] | (uint32_t)a[1] << 8 | (uint32_t)a[2] << 16 | (uint32_t)a[3] << 24;
++                if (v >= aux->dma && v - aux->dma < aux_len)
++                    v -= aux->dma;
++                b = (uint8_t)(v >> (8 * (j - 39)));
++            }
++            h ^= b;
++            h *= 0x100000001b3ull;
++        }
++        fprintf(g_reglog, "aux %u %016llx\n", aux_len, (unsigned long long)h);
++    } else
++        fprintf(g_reglog, "aux %u %016llx\n", aux_len, (unsigned long long)rl_fnv1a(aux->cpu, aux_len));
 +    if (sa >= d->strm.dma && sa - d->strm.dma + (uint64_t)sl <= d->strm.size)
 +        fprintf(g_reglog, "strm %u %016llx\n", (unsigned)sl,
 +                (unsigned long long)rl_fnv1a(d->strm.cpu + (sa - d->strm.dma), sl));
@@ -68,7 +88,7 @@
  static unsigned popcount(unsigned v)
  {
      unsigned n = 0;
-@@ -572,6 +633,7 @@
+@@ -627,6 +708,7 @@ static int decode_cb(void *ctx, const H264Picture *pic)
          fprintf(stderr, "picture %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -76,7 +96,7 @@
      if (d->dxva_only && v383_h264_parse_pps_id(pic->stream, (unsigned)pic->stream_len) != (int)pic->pps_id)
          fprintf(stderr, "picture %u: pps id from the slice header disagrees with the parser\n", pic->decode_index);
  
-@@ -805,6 +867,7 @@
+@@ -860,6 +942,7 @@ static int decode_cb_hevc(void *ctx, const HevcPicture *pic)
          fprintf(stderr, "picture %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -84,7 +104,7 @@
      if (d->dxva_only && v383_hevc_parse_pps_id(&pic->pp, pic->stream, (unsigned)pic->stream_len) !=
                              (int)pic->extra.pps_id)
          fprintf(stderr, "picture %u: pps id from the slice header disagrees with the parser\n", pic->decode_index);
-@@ -1006,6 +1069,7 @@
+@@ -1061,6 +1144,7 @@ static int decode_cb_vp9(void *ctx, const Vp9Picture *pic)
          fprintf(stderr, "frame %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -92,7 +112,7 @@
      if (check_vp9_addrs(d, &rf, why, sizeof(why))) {
          d->addr_bad++;
          printf("    frame %u: %s\n", pic->decode_index, why);
-@@ -1325,6 +1389,7 @@
+@@ -1380,6 +1464,7 @@ static int decode_cb_av1(void *ctx, const Av1Picture *pic)
          fprintf(stderr, "frame %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -100,10 +120,10 @@
      if (check_av1_addrs(d, &rf, why, sizeof(why))) {
          d->addr_bad++;
          printf("    frame %u: %s\n", pic->decode_index, why);
-@@ -1444,6 +1509,13 @@
-         else if (!strcmp(argv[i], "--stride") && i + 1 < argc) d.stride_mpp = !strcmp(argv[++i], "mpp");
+@@ -1500,6 +1585,13 @@ static int cmd_decode(int argc, char **argv)
          else if (!strcmp(argv[i], "--link-vendor")) d.link_vendor = 1;
-         else if (!strcmp(argv[i], "--null")) ;
+         else if (!strcmp(argv[i], "--ip") && i + 1 < argc) d.ip = (unsigned)atoi(argv[++i]);
+         else if (!strcmp(argv[i], "--null") || !strcmp(argv[i], "--session")) ;
 +        else if (!strcmp(argv[i], "--reglog") && i + 1 < argc) {
 +            g_reglog = fopen(argv[++i], "w");
 +            if (!g_reglog) {
@@ -114,12 +134,12 @@
          else if (!strcmp(argv[i], "--hevc")) codec = 2;
          else if (!strcmp(argv[i], "--h264")) codec = 1;
          else if (!strcmp(argv[i], "--av1-synth") && i + 1 < argc) {
-@@ -1555,6 +1627,8 @@
+@@ -1637,6 +1729,8 @@ static int cmd_decode(int argc, char **argv)
      free(data);
      free(d.ref);
      free(d.frame);
 +    if (g_reglog)
 +        fclose(g_reglog);
+     if (dev_is_null() && g_session_mode)
+         printf("session check: %u decodes refused\n", dev_null_refused());
      return (rc || d.hw_errors || d.mismatches || d.rps_real_bad || d.rps_rebuilt_bad || d.addr_bad ||
-             (d.ref && codec >= 3 && d.ref_off != d.ref_len) ||
-             (d.dxva_only && d.rps_unsupported)) ? 2 : 0;

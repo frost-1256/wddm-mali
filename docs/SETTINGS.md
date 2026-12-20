@@ -36,7 +36,7 @@ noted. Details in [D3D11-UMD.md](D3D11-UMD.md).
 | `UmdDxgi12` | 0 | Reserved for the DXGI 1.2 DDI; not used. |
 | `UmdMsaa` | 1 | Multisample answers. 0: none. 1: only in msedge.exe, chrome.exe, msedgewebview2.exe, d3dprobe.exe. 2: every process. 4 and 5 act as 1 and 2. Reboot to change. |
 | `UmdRedirect` | 3 at WDDM 2.x, 2 at 1.3 | DXGI redirection. 1: no process (at 2.x a D3D11 window then shows nothing). 2: the browsers above, by name. 3: every process. See [EDGE-PRESENT.md](EDGE-PRESENT.md). The files `C:\mali\noredirect` and `C:\mali\redirect` override it. |
-| `UmdReportFL11` | 1 | 0: off. 1: feature level 11_0 and the D3D11.1 interface for Chromium's GPU process only (`--type=gpu-process`). See [CHROMIUM-VIDEO.md](CHROMIUM-VIDEO.md). |
+| `UmdReportFL11` | 1 (RK3588: 0) | 0: off. 1: feature level 11_0 and the D3D11.1 interface for Chromium's GPU process only (`--type=gpu-process`). See [CHROMIUM-VIDEO.md](CHROMIUM-VIDEO.md). |
 | `UmdCopyOnGpu` | 1 | Texture copies on the GPU. 0: on the CPU. |
 | `UmdReadbackOneCopy` | 1 | A read-back present copies the frame once. |
 | `UmdMergeSubmit` | 1 | A batch's vertex/tiler and fragment chains go out as one render. |
@@ -51,11 +51,11 @@ A change needs a full restart. Details in
 
 | Name | Default | Meaning |
 |---|---|---|
-| `UmdVideo` | 2 | 0: off. 1: D3D11.1 interface and a video device with no profiles in mpv, ffmpeg, ffplay, ffprobe, vlc, vdectest, d3dprobe. 2: as 1, with the decoder's profiles when `\\.\VDPU383` opens. 3: as 2 in every process except dwm, logonui, consent. Above 3 counts as 0. |
-| `UmdVideoCodecs` | 0 | Profiles offered, bit 0 H.264, 1 HEVC Main, 2 VP9 profile 0, 3 AV1 Main. 0: all four. 1: H.264 only. Read only with `UmdVideo` set. |
+| `UmdVideo` | 2 (RK3588: 0) | 0: off. 1: D3D11.1 interface and a video device with no profiles in mpv, ffmpeg, ffplay, ffprobe, vlc, vdectest, d3dprobe. 2: as 1, with the decoder's profiles when `\\.\VDPU383` opens. 3: as 2 in every process except dwm, logonui, consent. Above 3 counts as 0. |
+| `UmdVideoCodecs` | 0 | Profiles offered, bit 0 H.264, 1 HEVC Main, 2 VP9 profile 0, 3 AV1 Main. 0: all four. 1: H.264 only. Read only with `UmdVideo` set. Always 1 on the RK3588. |
 | `UmdAv1Synth` | 0 | AV1 tile wrapping. 0: one OBU_TILE_GROUP. 1: an OBU_FRAME with a 16-byte zero frame header. |
 | `UmdVp9Mpp` | 0 | VP9 frame contexts. 0: as the spec says. 1: reset all four on intra frames (as MPP). 2: write the adapted context (as MPP). 3: both. |
-| `UmdVideoZeroCopy` | 1 | The decoder writes into the application's texture. 0: copy every picture. |
+| `UmdVideoZeroCopy` | 1 (RK3588: 0) | The decoder writes into the application's texture. 0: copy every picture. |
 | `UmdVideoKmd` | 1 | The decoder's calls go through maliwddm ([CHROMIUM-VIDEO.md](CHROMIUM-VIDEO.md), C2): no process opens `\\.\VDPU383`. 0: the UMD opens it itself, which needs vdpu383.sys's `UserAccess`. |
 
 The decoder driver `vdpu383.sys` (woa-rockchip) has its own key,

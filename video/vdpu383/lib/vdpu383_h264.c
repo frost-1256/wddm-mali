@@ -481,9 +481,10 @@ static void build_spspps(const V383_H264Input *in, unsigned int pps_id, unsigned
     bp_align(&bp, 64);
 }
 
-/* MPP prepare_framerps(). */
-static void build_rps(const V383_DXVA_PicParams_H264 *pp, const V383_H264RefLists *l,
-                      unsigned char *out, unsigned int size)
+/* MPP prepare_framerps(); mainline assemble_hw_rps() packs the same
+ * layout for the RK3399, the VDPU381 and the VDPU383. */
+void v383_h264_pack_rps(const V383_DXVA_PicParams_H264 *pp, const V383_H264RefLists *l,
+                        unsigned char *out, unsigned int size)
 {
     BitPut bp;
     unsigned int i, j;
@@ -618,7 +619,7 @@ int v383_h264_build(const V383_H264Input *in, V383_RegFile *rf)
     build_spspps(in, pps_id, sps_id, profile_idc, cs3, scaling, spspps);
 
     v_copy(in->aux_cpu + V383_H264_AUX_CABAC_OFF, v383_h264_cabac_table, sizeof(v383_h264_cabac_table));
-    build_rps(pp, &lists, in->aux_cpu + V383_H264_AUX_RPS_OFF, 384);
+    v383_h264_pack_rps(pp, &lists, in->aux_cpu + V383_H264_AUX_RPS_OFF, 384);
     if (scaling)
         build_scanlist(in->qm, in->aux_cpu + V383_H264_AUX_SCALING_OFF);
     v_copy(in->aux_cpu + V383_H264_AUX_GBL_OFF, spspps, V383_H264_SPSPPS_BYTES);

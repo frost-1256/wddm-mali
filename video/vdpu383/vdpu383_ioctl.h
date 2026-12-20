@@ -29,8 +29,11 @@
  * program works unchanged.
  * 4: sessions (vdpu383_check.h): file objects another driver opens from
  * kernel mode for one process, each with an IOMMU directory of its own;
- * their counters in VDPU383_INFO. Nothing changes for a user-mode handle. */
-#define VDPU383_INTERFACE_VERSION   4
+ * their counters in VDPU383_INFO. Nothing changes for a user-mode handle.
+ * 5: VDPU383_INFO.ip: the same driver runs the RK3588's VDPU381 (ip 381),
+ * whose register file is another one (lib/vdpu381_h264.h); 0 from an
+ * older driver means 383. Nothing else changes. */
+#define VDPU383_INTERFACE_VERSION   5
 
 #ifndef CTL_CODE
 #define CTL_CODE(t, f, m, a) (((t) << 16) | ((a) << 14) | ((f) << 2) | (m))
@@ -102,7 +105,9 @@ typedef struct VDPU383_INFO {
     unsigned int session_refused;       /* calls a session may not make, sessions over the limit */
     unsigned int domain_switches;       /* IOMMU directory changes between sessions */
     unsigned int user_access;           /* Device Parameters UserAccess in force */
-    unsigned int reserved3[2];
+    /* version 5 */
+    unsigned int ip;                    /* 383: RK3576 VDPU383; 381: RK3588 VDPU381 (0: 383) */
+    unsigned int reserved3[1];
 } VDPU383_INFO;
 
 /* Register access: offsets are bytes into the 4 KiB block, 4-aligned. */

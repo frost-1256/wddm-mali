@@ -43,6 +43,9 @@ typedef struct fk_counters {
     unsigned last_bad_reg, last_result;
 } fk_counters;
 void fk_get(fk_counters *c);
+/* The decoder the fake says it runs (VDPU383_INFO.ip): 383 (default) or
+ * 381 (the RK3588's VDPU381; its address check, v38x_check_addrs). */
+void fk_set_ip(unsigned ip);
 /* any live buffer of the process (for the tests that name it from elsewhere) */
 int fk_any_buffer(const fk_process *p, uint32_t *dma, uint32_t *size, unsigned *handle);
 

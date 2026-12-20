@@ -453,6 +453,8 @@ static void socs(void)
         CHECK(MkSocHas(c, MK_SOC_CAP_CSF) && !MkSocHas(a, MK_SOC_CAP_CSF) && !MkSocHas(b, MK_SOC_CAP_CSF) &&
               !MkSocHas(c, MK_SOC_CAP_RK3576_DISPLAY) && !MkSocHas(c, MK_SOC_CAP_RK3576_GPUCLK) &&
               !MkSocHas(c, MK_SOC_CAP_VDPU383) && !MkSocHas(c, MK_SOC_CAP_RK3568_DISPLAY), "RK3588 caps");
+        CHECK(MkSocHas(c, MK_SOC_CAP_VDPU381) && !MkSocHas(a, MK_SOC_CAP_VDPU381) &&
+              !MkSocHas(b, MK_SOC_CAP_VDPU381), "the VDPU381 is the RK3588's only");
         CHECK(MkSocMaxHz(c) == 1000000000u, "RK3588 OPP maximum");
         memset(&dev, 0, sizeof(dev));
         sim_reset_soc(MK_SOC_RK3576);

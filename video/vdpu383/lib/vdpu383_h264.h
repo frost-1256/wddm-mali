@@ -174,6 +174,12 @@ unsigned int v383_h264_default_profile(const V383_DXVA_PicParams_H264 *pp, unsig
 /* The default (initial) P, B0 and B1 lists, from the picture parameters. */
 void v383_h264_build_reflists(const V383_DXVA_PicParams_H264 *pp, V383_H264RefLists *out);
 
+/* The reference picture set record (frame numbers, then the three lists of
+ * 32 seven-bit entries) into size bytes at out, cleared first. Shared
+ * with the VDPU381 builder (vdpu381_h264.c). */
+void v383_h264_pack_rps(const V383_DXVA_PicParams_H264 *pp, const V383_H264RefLists *l,
+                        unsigned char *out, unsigned int size);
+
 /* Build the register file and fill the auxiliary buffer. */
 int v383_h264_build(const V383_H264Input *in, V383_RegFile *out);
 

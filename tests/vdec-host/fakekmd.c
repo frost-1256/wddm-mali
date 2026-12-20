@@ -97,6 +97,14 @@ static void release_import(fk_buf *b)
         x->import_handle = 0;
 }
 
+/* The decoder the fake driver says it runs (VDPU383_INFO.ip): 383 or 381. */
+static unsigned fk_ip = 383;
+
+void fk_set_ip(unsigned ip)
+{
+    fk_ip = ip == 381 ? 381 : 383;
+}
+
 /* One call of a vdpu383.sys session (driver.c) for process pid. */
 static long session_call(unsigned pid, VDEC_KMD_CALL *c)
 {
@@ -110,6 +118,7 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
         memset(o, 0, sizeof(*o));
         o->interface_version = VDPU383_INTERFACE_VERSION;
         o->iommu = 1;
+        o->ip = fk_ip;
         o->runs = cnt.runs;
         o->session_runs = cnt.runs;
         o->sessions = cnt.sessions;
@@ -202,12 +211,12 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
         memcpy(in, d, sizeof(*in));
         /* driver.c V383RunGated: the session's rules again, the check */
         v383_session_sanitize_run(in);
-        r = v383_check_addrs(in->regs, in->write_mask, lookup, NULL, &bad);
+        r = v38x_check_addrs(fk_ip, in->regs, in->write_mask, lookup, NULL, &bad);
         free(in);
         memset(o, 0, sizeof(*o));
         o->result = r;
         o->bad_reg = bad;
-        o->status = r == VDPU383_RUN_OK ? V383_STA_FRAME_RDY : 0;
+        o->status = r == VDPU383_RUN_OK ? (fk_ip == 381 ? 0x0004u : V383_STA_FRAME_RDY) : 0;
         o->elapsed_us = r == VDPU383_RUN_OK ? 2200 : 0;
         cnt.last_result = r;
         cnt.last_bad_reg = bad;

@@ -32,6 +32,7 @@
 #define MK_SOC_CAP_VDPU383          0x04u   /* video decode through vdpu383.sys */
 #define MK_SOC_CAP_RK3568_DISPLAY   0x08u   /* RK3568 VOP2 scan-out, dw-hdmi (rk356x.c) */
 #define MK_SOC_CAP_CSF              0x10u   /* a CSF Mali (Valhall, arch 10): maliwddm's csfgpu.c, not maligpu.c */
+#define MK_SOC_CAP_VDPU381          0x20u   /* video decode through vdpu383.sys on the RK3588's VDPU381: H.264 only */
 
 /* A mainline operating point: MHz, and opp-microvolt's lowest value. */
 typedef struct _MK_SOC_OPP {

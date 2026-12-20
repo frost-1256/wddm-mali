@@ -1,5 +1,6 @@
 /*
- * vdec.c - DXVA pictures on the RK3576 VDPU383, for the user-mode driver
+ * vdec.c - DXVA pictures on the RK3576 VDPU383 (and H.264 on the RK3588's
+ * VDPU381), for the user-mode driver
  * (vdec.h says how and why).
  *
  * The decode sequences are vdpu383test's (woa-rk3576 tools/vdpu383test,
@@ -46,6 +47,7 @@
 #include "vdpu383/lib/vdpu383_hevc.h"
 #include "vdpu383/lib/vdpu383_vp9.h"
 #include "vdpu383/lib/vdpu383_av1.h"
+#include "vdpu383/lib/vdpu381_h264.h"
 
 #define VDEC_MAX_SURFACES   128         /* DXVA Index7Bits */
 #define VDEC_MIN_STREAM     (4u << 20)
@@ -110,6 +112,10 @@ static int g_state;                     /* 0 not tried, 1 available, -1 not */
 static int g_path;                      /* VDEC_PATH_*, how the decoder is reached */
 static int g_fake;
 static int g_can_import;                /* the driver imports (interface 3, IOMMU on), or the fake */
+/* Which decoder vdpu383.sys runs (VDPU383_INFO.ip, interface 5): 383 the
+ * RK3576's VDPU383, 381 the RK3588's VDPU381 (H.264 only, its own
+ * register file, lib/vdpu381_h264.c). The fake: D3D10UMD_VDEC_FAKE_IP. */
+static unsigned g_ip = 383;
 static int g_zc_env = -1;               /* D3D10UMD_VDEC_ZEROCOPY: -1 unset, 0 off, 1 on */
 static unsigned g_import_retry = 64;    /* D3D10UMD_VDEC_IMPORT_RETRY */
 static unsigned g_fake_import_fail;     /* D3D10UMD_VDEC_FAKE_IMPORT_FAIL: the fake refuses this many imports */
@@ -390,6 +396,18 @@ static void read_info(void)
     if (dev_call(IOCTL_VDPU383_GET_INFO, NULL, 0, &info, sizeof(info), &got) &&
         got >= offsetof(VDPU383_INFO, iommu) + sizeof(info.iommu))
         g_can_import = info.interface_version >= 3 && info.iommu;
+    /* an older driver (interface 4 and below) runs only the VDPU383 */
+    if (got >= offsetof(VDPU383_INFO, ip) + sizeof(info.ip) && info.interface_version >= 5 && info.ip == 381)
+        g_ip = 381;
+    g_stats.ip = g_ip;
+}
+
+static void fake_ip(void)
+{
+    const char *v = getenv("D3D10UMD_VDEC_FAKE_IP");
+
+    g_ip = v && atoi(v) == 381 ? 381 : 383;
+    g_stats.ip = g_ip;
 }
 
 int vdec_available(void)
@@ -432,6 +450,7 @@ int vdec_available(void)
             g_path = VDEC_PATH_MEM;
             g_state = 1;
             g_can_import = 1;
+            fake_ip();
         } else {
 #ifdef _WIN32
             if (want_kmd && kmt_open()) {
@@ -971,6 +990,37 @@ static uint64_t fnv1a(const uint8_t *p, size_t n)
 }
 
 /*
+ * The VDPU381's auxiliary buffer holds one address: the scaling list's, in
+ * each SPS/PPS record (bytes 39..42, little endian). Hashed as an offset
+ * into the buffer, so that the hash does not depend on where the buffer is.
+ */
+static uint64_t fnv1a_aux381(const uint8_t *p, size_t n, uint32_t dma)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        uint8_t b = p[i];
+
+        if (i >= V381_H264_AUX_PPS_OFF && i < V381_H264_AUX_PPS_OFF + 256 * V381_H264_SPSPPS_BYTES) {
+            size_t k = (i - V381_H264_AUX_PPS_OFF) % V381_H264_SPSPPS_BYTES;
+
+            if (k >= 39 && k < 43) {
+                const uint8_t *a = p + i - (k - 39);
+                uint32_t v = a[0] | (uint32_t)a[1] << 8 | (uint32_t)a[2] << 16 | (uint32_t)a[3] << 24;
+
+                if (v >= dma && v - dma < n)
+                    v -= dma;
+                b = (uint8_t)(v >> (8 * (k - 39)));
+            }
+        }
+        h ^= b;
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
+
+/*
  * One picture's register file, addresses as buffer+offset, then a hash of
  * the auxiliary buffer and of the stream bytes the decoder is told to read.
  * tests/vdec-host/vdpu383test-reglog.patch makes vdpu383test write the same
@@ -989,7 +1039,8 @@ static void reglog(const vdec *d, const V383_RegFile *rf)
 
         if (!(rf->write_mask[r / 32] & (1u << (r % 32))))
             continue;
-        role = (is_addr_reg(r) && rf->regs[r]) ? buf_role(d, rf->regs[r], &off, &idx) : NULL;
+        role = ((g_ip == 381 ? v381_is_addr_reg(r) : is_addr_reg(r)) && rf->regs[r]) ?
+               buf_role(d, rf->regs[r], &off, &idx) : NULL;
         if (role && idx != ~0u)
             fprintf(g_reglog, "r%u s%u+0x%x\n", r, idx, (unsigned)off);
         else if (role)
@@ -999,9 +1050,10 @@ static void reglog(const vdec *d, const V383_RegFile *rf)
     }
     fprintf(g_reglog, "timeout 0x%08x\n", rf->core_timeout);
     fprintf(g_reglog, "aux %u %016llx\n", d->aux_len,
-            (unsigned long long)fnv1a(d->aux.cpu, d->aux_len));
+            (unsigned long long)(g_ip == 381 ? fnv1a_aux381(d->aux.cpu, d->aux_len, d->aux.dma) :
+                                               fnv1a(d->aux.cpu, d->aux_len)));
     sa = rf->regs[128];
-    sl = rf->regs[66];
+    sl = rf->regs[g_ip == 381 ? V381_REG_STRM_LEN : 66];
     if (sa >= d->strm.dma && sa - d->strm.dma + (uint64_t)sl <= d->strm.size)
         fprintf(g_reglog, "strm %u %016llx\n", (unsigned)sl,
                 (unsigned long long)fnv1a(d->strm.cpu + (sa - d->strm.dma), sl));
@@ -1024,6 +1076,10 @@ vdec *vdec_create(vdec_codec codec, unsigned width, unsigned height, const vdec_
     }
     if (!vdec_available()) {
         set_err(err, errlen, "no VDPU383 device (\\\\.\\VDPU383 did not open)", 0, 0);
+        return NULL;
+    }
+    if (g_ip == 381 && codec != VDEC_CODEC_H264) {
+        set_err(err, errlen, "the VDPU381 (RK3588) decodes H.264 only so far (codec %u)", (unsigned)codec, 0);
         return NULL;
     }
     d = (vdec *)calloc(1, sizeof(*d));
@@ -1258,8 +1314,10 @@ int vdec_h264_decode(vdec *d, const V383_DXVA_PicParams_H264 *pp,
     w = (pp->wFrameWidthInMbsMinus1 + 1u) * 16u;
     h = (pp->wFrameHeightInMbsMinus1 + 1u) * 16u;
     fmo = V383_PP_GET(pp, V383_PP_FRAME_MBS_ONLY, 1);
-    if (setup_geometry(d, w, h, fmo, v383_h264_colmv_size(w, h, fmo), v383_h264_rcb_size(w, h, 1),
-                       err, errlen))
+    if (g_ip == 381 ? setup_geometry(d, w, h, fmo, v381_h264_colmv_size(w, h), v381_h264_rcb_size(w, h),
+                                     err, errlen) :
+                      setup_geometry(d, w, h, fmo, v383_h264_colmv_size(w, h, fmo), v383_h264_rcb_size(w, h, 1),
+                                     err, errlen))
         goto fail;
 
     idx = V383_PIC_INDEX(pp->CurrPic);
@@ -1294,7 +1352,7 @@ int vdec_h264_decode(vdec *d, const V383_DXVA_PicParams_H264 *pp,
     bi.hor_stride = d->hor;
     bi.ver_stride = d->ver;
 
-    rc = (unsigned)v383_h264_build(&bi, &rf);
+    rc = (unsigned)(g_ip == 381 ? v381_h264_build(&bi, &rf) : v383_h264_build(&bi, &rf));
     if (rc) {
         set_err(err, errlen, "register builder refused the picture (%d)", rc, 0);
         goto fail;

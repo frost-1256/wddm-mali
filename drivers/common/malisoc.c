@@ -73,7 +73,7 @@ const MK_SOC MkSocTable[] = {
         0xFD8D8000ULL, 0x120, 1u << 0, { 0x118, 0 }, { 1u << 0, 0 },
         /* GPU_ID 0xa867xxxx: arch 10.8, the G610 */
         0xFFFF, 0xa867,
-        MK_SOC_CAP_CSF,
+        MK_SOC_CAP_CSF | MK_SOC_CAP_VDPU381,
         0xFEB50000ULL,                  /* UART2, the debug console */
         Rk3588Opp, (ULONG)ARRAYSIZE(Rk3588Opp),
     },

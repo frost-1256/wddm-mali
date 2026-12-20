@@ -1,0 +1,20 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] d3d10umd: the VDPU381 H.264 register builder in the build
+
+The RK3588's decoder (vdpu383.sys reports VDPU383_INFO.ip 381) has a
+register file of its own; video/vdec.c builds it with
+video/vdpu383/lib/vdpu381_h264.c, copied from woa-rockchip.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/d3d10umd/meson.build b/src/gallium/frontends/d3d10umd/meson.build
+--- a/src/gallium/frontends/d3d10umd/meson.build
++++ b/src/gallium/frontends/d3d10umd/meson.build
+@@ -39,6 +39,7 @@ libd3d10umd = static_library(
+     'video/vdpu383/lib/vdpu383_vp9_probs.c',
+     'video/vdpu383/lib/vdpu383_av1.c',
+     'video/vdpu383/lib/vdpu383_av1_cdf.c',
++    'video/vdpu383/lib/vdpu381_h264.c',
+   ),
+   c_args : _c_args_d3d10umd,
+   cpp_args : _c_args_d3d10umd,
