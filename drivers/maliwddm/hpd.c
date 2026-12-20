@@ -647,6 +647,14 @@ static void DpPoll(MW_ADAPTER *A)
         Lock(&H->HwLock);
         (void)MwDpRefreshCaps(A);
         (void)MwDpReadEdid(A);
+        /* RK3588: VP1 still running for a path Windows kept (no commit
+         * need follow, and ApplyDp would find the timing already on the
+         * wire): the new sink's link trained now (dp.c MwDpRetrain). */
+        if (D->R88 && D->Live && !H->Busy) {
+            InterlockedExchange(&H->Busy, 1);
+            (void)MwDpRetrain(A);
+            InterlockedExchange(&H->Busy, 0);
+        }
         Unlock(&H->HwLock);
         MwLog(A, L"Dp_AuxResets", D->AuxResets);
         D->GoneMisses = 0;

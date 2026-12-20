@@ -1158,6 +1158,35 @@ static void R88DpPark(MW_ADAPTER *A)
     RtlZeroMemory(&D->Wire, sizeof(D->Wire));
 }
 
+/* The stream on a trained link, for T (its clock the dclk VP1 runs at):
+ * timing, MSA, TU, then the stream on (R88DpModeSet's steps 6 and 7). */
+static void R88DpStream(MW_ADAPTER *A, const MW_TIMING *T)
+{
+    MW_DP *D = &A->Hdmi.Dp;
+    MW_DP_VIDEO vid;
+
+    MwLog(A, L"Dp_Step", 6);
+    MwDpVideoPm(T, D->Rate, D->Lanes, 1, &vid);
+    Rmw(D->Ctl, MW_DP_VSAMPLE_CTRL, (3u << 21) | (0x1Fu << 16), vid.Vsample);
+    Wr(D->Ctl, MW_DP_VINPUT_POL, vid.Pol);
+    Wr(D->Ctl, MW_DP_VIDEO_CONFIG1, vid.Cfg1);
+    Wr(D->Ctl, MW_DP_VIDEO_CONFIG2, vid.Cfg2);
+    Wr(D->Ctl, MW_DP_VIDEO_CONFIG3, vid.Cfg3);
+    Wr(D->Ctl, MW_DP_VIDEO_CONFIG4, vid.Cfg4);
+    Wr(D->Ctl, MW_DP_VIDEO_CONFIG5, vid.Cfg5);
+    Wr(D->Ctl, MW_DP_VIDEO_MSA1, vid.Msa1);
+    Wr(D->Ctl, MW_DP_VIDEO_MSA2, vid.Msa2);
+    Wr(D->Ctl, MW_DP_VIDEO_MSA3, vid.Msa3);
+    Wr(D->Ctl, MW_DP_HBLANK_INTERVAL, vid.Hblank);
+    MwLog(A, L"Dp_Video5", vid.Cfg5);
+
+    MwLog(A, L"Dp_Step", 7);
+    Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_VFIFO_OVF);
+    Rmw(D->Ctl, MW_DP_VSAMPLE_CTRL, 0, MW_DP_VIDEO_STREAM_EN);
+    Ms(40);
+    MwLog(A, L"Dp_GenInt", Rd(D->Ctl, MW_DP_GEN_INT));
+}
+
 /* DP at T on VP1, scanning out FbAddr through Esmart1. The order of the
  * RK3576's mode set: VP1 to standby, its clock, the window and overlay,
  * the timing (still in standby), the link, the video registers, then VP1
@@ -1173,7 +1202,6 @@ static NTSTATUS R88DpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, UL
     MW_R88DP_DCLK dc;
     MW_TIMING t = *T;
     MW_VP_REGS r;
-    MW_DP_VIDEO vid;
     MW_REGW l[MW_R88_WIN_WRITES > MW_R88DP_DCLK_WRITES ? MW_R88_WIN_WRITES : MW_R88DP_DCLK_WRITES];
     NTSTATUS st;
 
@@ -1256,26 +1284,7 @@ static NTSTATUS R88DpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, UL
     if (!NT_SUCCESS(st))
         goto fail;
 
-    MwLog(A, L"Dp_Step", 6);
-    MwDpVideoPm(&t, D->Rate, D->Lanes, 1, &vid);
-    Rmw(D->Ctl, MW_DP_VSAMPLE_CTRL, (3u << 21) | (0x1Fu << 16), vid.Vsample);
-    Wr(D->Ctl, MW_DP_VINPUT_POL, vid.Pol);
-    Wr(D->Ctl, MW_DP_VIDEO_CONFIG1, vid.Cfg1);
-    Wr(D->Ctl, MW_DP_VIDEO_CONFIG2, vid.Cfg2);
-    Wr(D->Ctl, MW_DP_VIDEO_CONFIG3, vid.Cfg3);
-    Wr(D->Ctl, MW_DP_VIDEO_CONFIG4, vid.Cfg4);
-    Wr(D->Ctl, MW_DP_VIDEO_CONFIG5, vid.Cfg5);
-    Wr(D->Ctl, MW_DP_VIDEO_MSA1, vid.Msa1);
-    Wr(D->Ctl, MW_DP_VIDEO_MSA2, vid.Msa2);
-    Wr(D->Ctl, MW_DP_VIDEO_MSA3, vid.Msa3);
-    Wr(D->Ctl, MW_DP_HBLANK_INTERVAL, vid.Hblank);
-    MwLog(A, L"Dp_Video5", vid.Cfg5);
-
-    MwLog(A, L"Dp_Step", 7);
-    Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_VFIFO_OVF);
-    Rmw(D->Ctl, MW_DP_VSAMPLE_CTRL, 0, MW_DP_VIDEO_STREAM_EN);
-    Ms(40);
-    MwLog(A, L"Dp_GenInt", Rd(D->Ctl, MW_DP_GEN_INT));
+    R88DpStream(A, &t);
     D->Live = TRUE;
     D->Wire = *T;
     MwLog(A, L"Dp_Status", 0);
@@ -1287,5 +1296,36 @@ fail:
     D->ModeSetFails++;
     MwLog(A, L"Dp_Status", (ULONG)st);
     R88DpPark(A);
+    return st;
+}
+
+/* RK3588: a sink back while VP1 still runs (Windows kept the path, so no
+ * commit may come to set the mode again): the link trained again for the
+ * timing on the wire and the stream restarted. VP1, its window and its
+ * clock are not touched. A failure parks DP (D->Wire cleared), so the next
+ * commit sets the whole mode. HwLock held, flips held off. Trace:
+ * Dp_Retrain (its status), and Train's. */
+NTSTATUS MwDpRetrain(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+    MW_DP *D = &H->Dp;
+    MW_TIMING t;
+    NTSTATUS st;
+
+    if (!D->R88 || !D->Live || !D->Present || !Powered(A) || !MwHdmiPowered(A) || D->DclkKhz == 0)
+        return STATUS_DEVICE_NOT_READY;
+    t = D->Wire;
+    t.Clock = D->DclkKhz;
+    Rmw(D->Ctl, MW_DP_VSAMPLE_CTRL, MW_DP_VIDEO_STREAM_EN, 0);
+    if (D->Caps.Rev >= 0x11) {
+        (void)DpcdW1(D, MW_DPCD_SET_POWER, 1);
+        Ms(1);
+    }
+    st = Train(A, D, &t);
+    if (NT_SUCCESS(st))
+        R88DpStream(A, &t);
+    else
+        R88DpPark(A);
+    MwLog(A, L"Dp_Retrain", (ULONG)st);
     return st;
 }

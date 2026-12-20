@@ -1139,6 +1139,7 @@ void MwDpPark(MW_ADAPTER *A);
 void MwDpUnmap(MW_ADAPTER *A);
 void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix);
 void MwDpAuxRecover(MW_ADAPTER *A);
+NTSTATUS MwDpRetrain(MW_ADAPTER *A);
 ULONG MwDpPowerBits(MW_ADAPTER *A);
 ULONG MwDpGoneState(MW_ADAPTER *A, ULONG *Hpd);
 BOOLEAN MwDpRefreshCaps(MW_ADAPTER *A);
