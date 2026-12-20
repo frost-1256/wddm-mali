@@ -603,6 +603,7 @@ static void DpPoll(MW_ADAPTER *A)
     if (D->RbPending != 0 && --D->RbPending == 0 && D->Live && !H->Busy)
         MwDpReadback(A, L"DpRb2");
     Unlock(&H->HwLock);
+    MwDpReadbackLog(A);         /* the trace written outside HwLock */
     if (there == D->Connected) {
         D->Misses = 0;
         /* RK3588, the sink gone: every 5 s without an AUX answer DP0 is
@@ -2250,6 +2251,7 @@ static NTSTATUS ApplyDp(MW_ADAPTER *A, const MW_TIMING *T)
     st = MwDpModeSet(A, T, D->ResPa.LowPart, (ULONG)T->HDisplay * 4);
     InterlockedExchange(&H->Busy, 0);
     Unlock(&H->HwLock);
+    MwDpReadbackLog(A);         /* RK3588: the mode set's readback (DpRb), outside HwLock */
     MwLog(A, L"Dp_ModeSet", (ULONG)T->HDisplay << 16 | T->VDisplay);
     return st;
 }

@@ -1021,7 +1021,8 @@ static ULONG R88Vp1Frames(MW_HDMI *H)
 }
 
 /* What the hardware has for DP, after a mode set (Prefix DpRb) and about
- * 2 s later from the poll thread (DpRb2): <Prefix>_<name>. VP1, the
+ * 2 s later from the poll thread (DpRb2): <Prefix>_<name>, kept in D->Rb
+ * and written to the trace by MwDpReadbackLog once HwLock is released. VP1, the
  * interface and overlay registers, Esmart1, the clocks of dclk_vop1 and
  * DP0, DP0's video and PHY interface registers, the PHY's DP state, the
  * IOMMU, and the sink's link status over AUX. Reads only (VP1's
@@ -1031,11 +1032,9 @@ void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix)
     MW_HDMI *H = &A->Hdmi;
     MW_DP *D = &H->Dp;
     ULONG b = R88H_VP(R88D_VP), w = R88H_ESMART(R88D_ESMART), f = 0;
-    struct { PCWSTR N; ULONG V; } v[72];
+    MW_DP_RBV *v = D->Rb;
     ULONG k = 0;
     UCHAR ls[8] = { 0 }, pw = 0, bw[2] = { 0 };
-    WCHAR buf[48];
-    UNICODE_STRING us;
 
     if (!D->R88 || !D->Present || !Powered(A) || !MwHdmiPowered(A))
         return;
@@ -1122,9 +1121,36 @@ void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix)
     v[k].N = L"Dpcd204"; v[k++].V = (ULONG)ls[4] | (ULONG)ls[5] << 8 | (ULONG)ls[6] << 16 | (ULONG)ls[7] << 24;
     v[k].N = L"Dpcd100"; v[k++].V = (ULONG)bw[0] | (ULONG)bw[1] << 8;
     v[k].N = L"Dpcd600"; v[k++].V = pw;
-    for (ULONG i = 0; i < k; i++) {
+    D->RbN = k;
+    D->RbPrefix = Prefix;
+}
+
+/* The readback MwDpReadback took, written to the trace now, outside
+ * HwLock: some 70 registry writes, which held off commits and (with Busy
+ * set in a mode set) every source's flips while they ran under it. Taken
+ * out under HwLock, so a readback taken meanwhile is either all of it or
+ * left for the next call. PASSIVE_LEVEL, HwLock not held. */
+void MwDpReadbackLog(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+    MW_DP *D = &H->Dp;
+    MW_DP_RBV v[MW_DP_RB_MAX];
+    ULONG k;
+    PCWSTR prefix;
+    WCHAR buf[48];
+    UNICODE_STRING us;
+
+    if (D->RbN == 0)
+        return;
+    KeWaitForSingleObject(&H->HwLock, Executive, KernelMode, FALSE, NULL);
+    k = min(D->RbN, (ULONG)MW_DP_RB_MAX);
+    prefix = D->RbPrefix;
+    RtlCopyMemory(v, D->Rb, k * sizeof(v[0]));
+    D->RbN = 0;
+    KeReleaseMutex(&H->HwLock, FALSE);
+    for (ULONG i = 0; i < k && prefix != NULL; i++) {
         RtlInitEmptyUnicodeString(&us, buf, sizeof(buf));
-        if (NT_SUCCESS(RtlUnicodeStringPrintf(&us, L"%ws_%ws", Prefix, v[i].N)))
+        if (NT_SUCCESS(RtlUnicodeStringPrintf(&us, L"%ws_%ws", prefix, v[i].N)))
             MwLog(A, buf, v[i].V);
     }
 }
