@@ -1,7 +1,8 @@
 # Two displays at once (HdmiExtend)
 
 The JLCLab (LCKFB) TaishanPi 3M's DSI panel and an HDMI monitor as one extended desktop.
-Off by default; CI only (not run on the board). Board test:
+Off by default; CI only (not run on the board). The TaishanPi 4M (RK3588)
+has its own arrangement, below. TaishanPi 3M board test:
 [DUAL-DISPLAY-TEST.zh.md](DUAL-DISPLAY-TEST.zh.md). Code: `dual_calc.h`
 (decisions and register values, `tests/dual-host`), `hdmi.c`
 (`MwHdmiPanelToVp2`, `MwHdmiVp2Park`), the end of `hpd.c`, `scanout.c`
@@ -52,6 +53,39 @@ independent: the panel's one mode, and on HDMI everything `HdmiHpd` 3
 offers. Each source has its own framebuffer and window; the emulated
 vsync notifies each active target. A UMD-created primary's source is
 decided by its size (`MwDualSourceOf`).
+
+## The RK3588 (TaishanPi 4M)
+
+`HdmiExtend` 1 (default 0) on a DSI boot; `HdmiHpd` is 3 there by default.
+Board test: [DUAL-DISPLAY-RK3588-TEST.zh.md](DUAL-DISPLAY-RK3588-TEST.zh.md).
+Code: `rk3588_hdmi_calc.h` (`MwR88DualMix` and friends, `tests/rk3588-host`),
+`hdmi.c` (`R88Vp0Program`, `R88Vp0Park`, `MwR88PanelWindow`).
+
+| Outputs in use | Panel | HDMI |
+|---|---|---|
+| Panel alone | VP2, the firmware's window (Esmart2) | VP0 parked |
+| HDMI alone | VP2, window and backlight off | VP0, Esmart0 |
+| Both | VP2, as the firmware left it | VP0, Esmart0 |
+
+The panel never leaves VP2: its timing, clock, MIPI and DSI host are not
+written, only its window's enable. HDMI is always on VP0 (mainline: max
+4096x2304), so the modes offered are what VP0 and the reserved framebuffer
+(3840x2160) take. DCLK_VOP0 runs from the HDMI PHY's pixel clock
+(`clk_hdmiphy_pixel0/1`, CLKSEL_CON112 8:7), as mainline has it for HDMI on
+VP0. The overlay: the firmware gives VP0 no layer and VP1 layers 0..3; the
+first HDMI mode set moves a free Esmart of VP1's (Esmart0) to layer 0 and
+sets PORT0_MUX 0 (OVL_PORT_SEL 0xA5A47738 -> 0xA4A47730, OVL_LAYER_SEL
+0x76543210 -> 0x76543012). VP2's layers and mux do not change. If the
+firmware's overlay is not that shape, `R88_DualOff` says why and the
+driver stays single-source with `HdmiExclusive`.
+
+The panel child is `D3DKMDT_VOT_INTERNAL` and always connected, so Windows
+keeps the touchscreen on it. Rotation stays on source 0.
+
+Trace: `R88_HdmiVp` (0 with HdmiExtend), `R88_LayerSel`, `R88_DualWin`,
+`R88_DualOff` (1 VP0 already has layers, 2 VP1 has fewer than two, 3 no
+free Esmart), `R88_Mix`, `R88_MixWait`, `R88_ParkHold`, `R88_PanelWin`,
+with the `Dual_*` values below.
 
 ## Trace values
 
