@@ -396,6 +396,19 @@ MW_HC_INLINE unsigned MwDclkWrites(unsigned Vp, unsigned Parent, unsigned Div, M
     return n;
 }
 
+/* ---- an extra source's vsync ----
+ *
+ * The target an extra source's vsync is reported on (command.c SyncVsync),
+ * from one reading of its Active and Target: DualBind changes them from
+ * another processor, and a source losing its path goes Active 0, Target
+ * MW_DUAL_NONE, so two separate reads could see Active 1 with Target
+ * MW_DUAL_NONE. MW_DUAL_NONE: report nothing (inactive, or not one of the
+ * Targets the adapter has). */
+MW_HC_INLINE unsigned MwDualVsyncTarget(int Active, unsigned Target, unsigned Targets)
+{
+    return (Active && Target < Targets) ? Target : MW_DUAL_NONE;
+}
+
 /* ---- which source a primary belongs to ---- */
 
 typedef struct _MW_DUAL_SRCSIZE {

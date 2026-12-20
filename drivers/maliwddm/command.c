@@ -1266,6 +1266,7 @@ static BOOLEAN SyncVsync(PVOID Context)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)Context;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA n = {0};
+    ULONG tgt;
 
     /* HdmiExtend: source 0's target only while source 0 has a path. */
     if (!MwDualOn(a) || a->PathActive) {
@@ -1277,19 +1278,25 @@ static BOOLEAN SyncVsync(PVOID Context)
         a->Dxgk.DxgkCbNotifyInterrupt(a->Dxgk.DeviceHandle, &n);
     }
     /* And source 1's target, from the same emulated tick (hpd.c). */
-    if (MwDualOn(a) && a->Hdmi.S2.Active) {
+    /* Target read once, then checked (dual_calc.h MwDualVsyncTarget):
+     * DualBind may be unbinding the source on another processor. */
+    tgt = MwDualOn(a) ? MwDualVsyncTarget(a->Hdmi.S2.Active, a->Hdmi.S2.Target, a->Hdmi.Children) : MW_DUAL_NONE;
+    if (tgt != MW_DUAL_NONE) {
         DXGKARGCB_NOTIFY_INTERRUPT_DATA n2 = {0};
         n2.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
-        n2.CrtcVsync.VidPnTargetId = a->Hdmi.S2.Target;
+        n2.CrtcVsync.VidPnTargetId = tgt;
         n2.CrtcVsync.PhysicalAddress = a->Hdmi.S2.ShownAddr;
         MwRing(MW_RING_VSYNC, n2.CrtcVsync.VidPnTargetId, (ULONG64)n2.CrtcVsync.PhysicalAddress.QuadPart);
         a->Dxgk.DxgkCbNotifyInterrupt(a->Dxgk.DeviceHandle, &n2);
     }
     /* RK3588 UsbcDp next to HdmiExtend: source 2's target too. */
-    if (MwDualOn(a) && a->Hdmi.Sources3 && a->Hdmi.S3.Active) {
+    tgt = MwDualOn(a) && a->Hdmi.Sources3
+              ? MwDualVsyncTarget(a->Hdmi.S3.Active, a->Hdmi.S3.Target, a->Hdmi.Children)
+              : MW_DUAL_NONE;
+    if (tgt != MW_DUAL_NONE) {
         DXGKARGCB_NOTIFY_INTERRUPT_DATA n3 = {0};
         n3.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
-        n3.CrtcVsync.VidPnTargetId = a->Hdmi.S3.Target;
+        n3.CrtcVsync.VidPnTargetId = tgt;
         n3.CrtcVsync.PhysicalAddress = a->Hdmi.S3.ShownAddr;
         MwRing(MW_RING_VSYNC, n3.CrtcVsync.VidPnTargetId, (ULONG64)n3.CrtcVsync.PhysicalAddress.QuadPart);
         a->Dxgk.DxgkCbNotifyInterrupt(a->Dxgk.DeviceHandle, &n3);

@@ -316,6 +316,15 @@ static void test_source_of(void)
     CHECK(MwDualSourceOf(2560, 1440, s) == 0, "same size on both: source 0");
 }
 
+static void test_vsync_target(void)
+{
+    CHECK(MwDualVsyncTarget(1, 1, 2) == 1, "active source: its target");
+    CHECK(MwDualVsyncTarget(0, 1, 2) == MW_DUAL_NONE, "inactive: none");
+    CHECK(MwDualVsyncTarget(1, MW_DUAL_NONE, 2) == MW_DUAL_NONE, "active read before the unbind, target after: none");
+    CHECK(MwDualVsyncTarget(1, 2, 2) == MW_DUAL_NONE, "a target the adapter does not have: none");
+    CHECK(MwDualVsyncTarget(1, 2, 3) == 2, "three targets: DP's");
+}
+
 int main(void)
 {
     test_vp2_against_vendor();
@@ -324,6 +333,7 @@ int main(void)
     test_steps();
     test_windows();
     test_source_of();
+    test_vsync_target();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }
