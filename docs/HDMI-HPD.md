@@ -81,6 +81,41 @@ topology in user mode without asking the driver; `ccdtest.exe` (`tools/windows/c
 `SetDisplayConfig` with a topology, printing its Win32 error
 (`ccdtest`, `ccdtest validate internal`, `ccdtest internal`).
 
+## RK3588 (TaishanPi 4M)
+
+Off unless `HdmiHpd` is set (1 to 3): without it the driver does exactly
+what it did before. Device key `ACPI\RKCP7410\0`. Board test:
+[HDMI-HPD-RK3588-TEST.zh.md](HDMI-HPD-RK3588-TEST.zh.md).
+
+| | RK3576 | RK3588 |
+|---|---|---|
+| Outputs | HDMI0 | HDMI0 (0xFDE80000, HDPTX0 0xFED60000) and HDMI1 (0xFDEA0000, HDPTX1 0xFED70000) |
+| HPD | IOC 0x2604A440 bit 3 | SYS_GRF 0xFD58C384 bit 16 (HDMI0) / 24 (HDMI1); HPD IRQ SPI 360 / 361, not used (polled) |
+| Video port | VP0, Esmart0 | VP2, the firmware's window (edk2-rk3588 always drives VP2) |
+| Output select | HDMI0_IF_CTRL | DSP_IF_EN mux = 2, DSP_IF_CTRL dclk div 4, pclk div 2 |
+| Pixel clock | CLKSEL_CON147 bit 11 | CLKSEL_CON112 bits 12:11 (1 PHY0, 2 PHY1) |
+| PHY resets | PMU1CRU CON00/CON01 | CRU CON72 (APB), PMU1CRU CON03/CON04 |
+| Colour format GRF | VO0_GRF CON1/CON8 | VO1_GRF CON3 / CON6 |
+| Sync polarity | HDMI0_IF_CTRL PIN_POL | VO1_GRF CON0 bits 6:5 / 8:7 |
+
+At start (`MwR88Settings`) the driver reads `DSP_IF_EN` to see what the
+firmware lit on VP2 (`R88_FwKind`: 1 HDMI0, 2 HDMI1, 3 DSI), finds its
+window (`R88_Win`) and keeps VP2's registers. HDMI port in use
+(`R88_Port`): the firmware's on an HDMI boot; on a DSI boot the one with a
+monitor (HDMI1 if both or neither). While nothing is connected the driver
+moves to the other port as soon as that one has a monitor
+(`R88_Switches`); `Rk3588HdmiPort` 0 or 1 pins it. On a DSI boot panel
+and HDMI take turns (`HdmiExclusive`); unplugging writes back what the
+firmware left on VP2. No `HdmiExtend` or `UsbcDp`. Audio: the controller
+is set up, the I2S clock is the firmware's (`Aud_Status 4`).
+
+Extra trace: `R88_Off` (start refused: 1 map, 2 power, 3 the firmware's
+output, 4 its window; `Hpd_LevelFrom 5`), `R88_IfEn`, `R88_IfCtrl`,
+`R88_DspCtrl`, `R88_Clksel112`, `R88_Panel`, `R88_MsetPort`,
+`R88_W_IfEn`, `R88_W_IfCtrl`, `R88_W_SyncPol`. `Hpd_Raw`: HDMI0's five
+status bits in 4:0 (bit 0 LEVEL_INT, 2 IHPD, 3 PORT_LEVEL), HDMI1's in
+12:8, the port in bit 16, SOC_CON2 bits 15:12 in 23:20.
+
 ## Trace values
 
 Under `HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters\maliwddm`,

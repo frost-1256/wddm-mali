@@ -835,8 +835,8 @@ static void PhyRst(MW_HDMI *H, ULONG Which, BOOLEAN Assert)
 static void PhyApbRst(MW_HDMI *H, BOOLEAN Assert)
 {
     if (H->R88)
-        Hw(H->Cru, R88_CRU_SOFTRST(R88_HDPTX_APB_RST_CON), R88_HDPTX_APB_RST(H->R88Port),
-           Assert ? R88_HDPTX_APB_RST(H->R88Port) : 0);
+        Hw(H->Cru, R88H_CRU_SOFTRST(R88H_HDPTX_APB_RST_CON), R88H_HDPTX_APB_RST(H->R88Port),
+           Assert ? R88H_HDPTX_APB_RST(H->R88Port) : 0);
     else
         Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON00, HDPTX_APB_RST, Assert ? HDPTX_APB_RST : 0);
 }
@@ -1250,7 +1250,7 @@ static NTSTATUS HdmiSetup(MSET *M, const MW_TIMING *T, const MW_VP_REGS *R)
      * colour format and depth in VO1_GRF_CON3 / CON6 (Rk3588SetColorFormat:
      * RGB, 8 bpc); FRL is never set there. */
     if (H->R88) {
-        Hw(H->Vo0Grf, R88_GRF_VO1_COLOR(H->R88Port), 0xFFu, 0);
+        Hw(H->Vo0Grf, R88H_GRF_VO1_COLOR(H->R88Port), 0xFFu, 0);
     } else {
         Hw(H->Vo0Grf, VO0_GRF_SOC_CON1, 1u << 0, 0);
         Hw(H->Vo0Grf, VO0_GRF_SOC_CON8, 0xFFu << 4, 0);
@@ -1533,7 +1533,7 @@ ULONG MwHdmiVpRawStatus(MW_ADAPTER *A)
 
     if (H->Vop == NULL || !MwHdmiPowered(A))
         return 0xFFFFFFFFu;
-    return Rd(H->Vop, A->Hdmi.R88 ? R88_VP_INT_RAW(R88_FW_VP) : VOP_VP0_INT_RAW);
+    return Rd(H->Vop, A->Hdmi.R88 ? R88H_VP_INT_RAW(R88H_FW_VP) : VOP_VP0_INT_RAW);
 }
 
 /* Back to the TaishanPi 3M's panel on MIPI0: the DSI host and the panel were
@@ -1743,19 +1743,19 @@ enum { R_SYSGRF = 1, R_VO1 = 2, R_VOPGRF = 4, R_CRU = 8, R_PMU1CRU = 16, R_PMU =
        R_ALL = 8191 };
 
 static const REGION R88Regions[] = {
-    { FIELD_OFFSET(MW_HDMI, Ioc), R88_PA_SYS_GRF, PAGE_SIZE, R_SYSGRF },
-    { FIELD_OFFSET(MW_HDMI, Vo0Grf), R88_PA_VO1_GRF, PAGE_SIZE, R_VO1 },
-    { FIELD_OFFSET(MW_HDMI, R88VopGrf), R88_PA_VOP_GRF, PAGE_SIZE, R_VOPGRF },
-    { FIELD_OFFSET(MW_HDMI, Cru), R88_PA_CRU, PAGE_SIZE, R_CRU },
-    { FIELD_OFFSET(MW_HDMI, Pmu1Cru), R88_PA_PMU1CRU, PAGE_SIZE, R_PMU1CRU },
-    { FIELD_OFFSET(MW_HDMI, Pmu), R88_PA_PMU, PAGE_SIZE, R_PMU },
-    { FIELD_OFFSET(MW_HDMI, Vop), R88_PA_VOP, R88_VOP_SIZE, R_VOP },
-    { FIELD_OFFSET(MW_HDMI, R88Ctl[0]), R88_PA_HDMI(0), SZ_HDMI, R_CTL0 },
-    { FIELD_OFFSET(MW_HDMI, R88Ctl[1]), R88_PA_HDMI(1), SZ_HDMI, R_CTL1 },
-    { FIELD_OFFSET(MW_HDMI, R88Phy[0]), R88_PA_HDPTX(0), SZ_PHY, R_PHY0 },
-    { FIELD_OFFSET(MW_HDMI, R88Phy[1]), R88_PA_HDPTX(1), SZ_PHY, R_PHY1 },
-    { FIELD_OFFSET(MW_HDMI, R88PhyGrf[0]), R88_PA_HDPTX_GRF(0), PAGE_SIZE, R_PGRF0 },
-    { FIELD_OFFSET(MW_HDMI, R88PhyGrf[1]), R88_PA_HDPTX_GRF(1), PAGE_SIZE, R_PGRF1 },
+    { FIELD_OFFSET(MW_HDMI, Ioc), R88H_PA_SYS_GRF, PAGE_SIZE, R_SYSGRF },
+    { FIELD_OFFSET(MW_HDMI, Vo0Grf), R88H_PA_VO1_GRF, PAGE_SIZE, R_VO1 },
+    { FIELD_OFFSET(MW_HDMI, R88VopGrf), R88H_PA_VOP_GRF, PAGE_SIZE, R_VOPGRF },
+    { FIELD_OFFSET(MW_HDMI, Cru), R88H_PA_CRU, PAGE_SIZE, R_CRU },
+    { FIELD_OFFSET(MW_HDMI, Pmu1Cru), R88H_PA_PMU1CRU, PAGE_SIZE, R_PMU1CRU },
+    { FIELD_OFFSET(MW_HDMI, Pmu), R88H_PA_PMU, PAGE_SIZE, R_PMU },
+    { FIELD_OFFSET(MW_HDMI, Vop), R88H_PA_VOP, R88H_VOP_SIZE, R_VOP },
+    { FIELD_OFFSET(MW_HDMI, R88Ctl[0]), R88H_PA_HDMI(0), SZ_HDMI, R_CTL0 },
+    { FIELD_OFFSET(MW_HDMI, R88Ctl[1]), R88H_PA_HDMI(1), SZ_HDMI, R_CTL1 },
+    { FIELD_OFFSET(MW_HDMI, R88Phy[0]), R88H_PA_HDPTX(0), SZ_PHY, R_PHY0 },
+    { FIELD_OFFSET(MW_HDMI, R88Phy[1]), R88H_PA_HDPTX(1), SZ_PHY, R_PHY1 },
+    { FIELD_OFFSET(MW_HDMI, R88PhyGrf[0]), R88H_PA_HDPTX_GRF(0), PAGE_SIZE, R_PGRF0 },
+    { FIELD_OFFSET(MW_HDMI, R88PhyGrf[1]), R88H_PA_HDPTX_GRF(1), PAGE_SIZE, R_PGRF1 },
 };
 
 static PUCHAR *R88RegionVa(MW_HDMI *H, ULONG I)
@@ -1805,9 +1805,9 @@ static BOOLEAN R88Powered(MW_ADAPTER *A)
 
     if (H->Mapped != R_ALL)
         return FALSE;
-    if ((Rd(H->Pmu, R88_PMU_REPAIR_STATUS) & (R88_PD_VOP | R88_PD_VO1)) != (R88_PD_VOP | R88_PD_VO1))
+    if ((Rd(H->Pmu, R88H_PMU_REPAIR_STATUS) & (R88H_PD_VOP | R88H_PD_VO1)) != (R88H_PD_VOP | R88H_PD_VO1))
         return FALSE;
-    return (Rd(H->Cru, R88_CRU_GATE(52)) & ((1u << 8) | (1u << 9))) == 0;
+    return (Rd(H->Cru, R88H_CRU_GATE(52)) & ((1u << 8) | (1u << 9))) == 0;
 }
 
 /* The port's controller and PHY bus clocks ungated (MwR88Gates). Raw: bit
@@ -1818,7 +1818,7 @@ static BOOLEAN R88Clocked(MW_HDMI *H, ULONG *Raw)
     ULONG n = MwR88Gates(H->R88Port, g), raw = (H->R88Port & 1) << 8;
 
     for (ULONG i = 0; i < n; i++)
-        if (g[i].Mask != 0 && (Rd(H->Cru, R88_CRU_GATE(g[i].Con)) & g[i].Mask) != 0)
+        if (g[i].Mask != 0 && (Rd(H->Cru, R88H_CRU_GATE(g[i].Con)) & g[i].Mask) != 0)
             raw |= 1u << i;
     *Raw = raw;
     return (raw & 0xFF) == 0;
@@ -1837,8 +1837,8 @@ static BOOLEAN R88ReadHpd(MW_ADAPTER *A, ULONG *Raw)
         *Raw = 0xFFFFFFFFu;
         return FALSE;
     }
-    st = Rd(H->Ioc, R88_GRF_SOC_STATUS1);
-    *Raw = MwR88HpdRaw(st, Rd(H->Ioc, R88_GRF_SOC_CON2), H->R88Port);
+    st = Rd(H->Ioc, R88H_GRF_SOC_STATUS1);
+    *Raw = MwR88HpdRaw(st, Rd(H->Ioc, R88H_GRF_SOC_CON2), H->R88Port);
     return MwR88Hpd(st, H->R88Port, H->Source) != 0;
 }
 
@@ -1851,7 +1851,7 @@ ULONG MwR88PortWanted(MW_ADAPTER *A)
 
     if (!H->R88 || H->R88Fixed || !(H->Mapped & R_SYSGRF))
         return p;
-    st = Rd(H->Ioc, R88_GRF_SOC_STATUS1);
+    st = Rd(H->Ioc, R88H_GRF_SOC_STATUS1);
     if (!MwR88Hpd(st, p, H->Source) && MwR88Hpd(st, p ^ 1, H->Source))
         return p ^ 1;
     return p;
@@ -1881,20 +1881,20 @@ static void R88Clocks(MW_HDMI *H)
 
     for (ULONG i = 0; i < n; i++)
         if (g[i].Mask != 0)
-            Wr(H->Cru, R88_CRU_GATE(g[i].Con), g[i].Mask << 16);
-    Wr(H->Cru, R88_CRU_GATE(52), ((1u << 8) | (1u << 9) | (1u << 12)) << 16);
-    Wr(H->Cru, R88_CRU_GATE(R88_DCLK_VOP2_GATE), R88_DCLK_VOP2_GATE_BIT << 16);
+            Wr(H->Cru, R88H_CRU_GATE(g[i].Con), g[i].Mask << 16);
+    Wr(H->Cru, R88H_CRU_GATE(52), ((1u << 8) | (1u << 9) | (1u << 12)) << 16);
+    Wr(H->Cru, R88H_CRU_GATE(R88H_DCLK_VOP2_GATE), R88H_DCLK_VOP2_GATE_BIT << 16);
     Hw(H->PhyGrf, GRF_HDPTX_CON0, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN);
     Us(100);
-    Wr(H->Cru, R88_CRU_SOFTRST(61), R88_RST_HDMITX_REF(p) << 16);
-    Wr(H->Cru, R88_CRU_SOFTRST(73), R88_RST_HDMIHDP(p) << 16);
-    Wr(H->Cru, R88_CRU_SOFTRST(64), R88_RST_LINKSYM(p) << 16);
+    Wr(H->Cru, R88H_CRU_SOFTRST(61), R88H_RST_HDMITX_REF(p) << 16);
+    Wr(H->Cru, R88H_CRU_SOFTRST(73), R88H_RST_HDMIHDP(p) << 16);
+    Wr(H->Cru, R88H_CRU_SOFTRST(64), R88H_RST_LINKSYM(p) << 16);
     Ms(5);
 }
 
 static __inline void R88CfgDone(MW_HDMI *H)
 {
-    VopW(H, VOP_CFG_DONE, MwCfgDone(R88_FW_VP));
+    VopW(H, VOP_CFG_DONE, MwCfgDone(R88H_FW_VP));
 }
 
 /* VP2 into standby at the end of its frame (STANDBY alone, as VpStandby
@@ -1903,17 +1903,17 @@ static BOOLEAN R88VpStandby(MW_HDMI *H)
 {
     const ULONG clr = (VP_INT_DSP_HOLD_VALID << 16) | VP_INT_DSP_HOLD_VALID;
 
-    VopW(H, R88_VP_INT_CLR(R88_FW_VP), clr);
-    VopW(H, R88_VP(R88_FW_VP) + R88_VP_DSP_CTRL, R88_DSP_STANDBY);
+    VopW(H, R88H_VP_INT_CLR(R88H_FW_VP), clr);
+    VopW(H, R88H_VP(R88H_FW_VP) + R88H_VP_DSP_CTRL, R88H_DSP_STANDBY);
     R88CfgDone(H);
     for (ULONG w = 0; w < 500; w++) {
-        if (Rd(H->Vop, R88_VP_INT_RAW(R88_FW_VP)) & VP_INT_DSP_HOLD_VALID) {
-            VopW(H, R88_VP_INT_CLR(R88_FW_VP), clr);
+        if (Rd(H->Vop, R88H_VP_INT_RAW(R88H_FW_VP)) & VP_INT_DSP_HOLD_VALID) {
+            VopW(H, R88H_VP_INT_CLR(R88H_FW_VP), clr);
             return TRUE;
         }
         Us(100);
     }
-    VopW(H, R88_VP_INT_CLR(R88_FW_VP), clr);
+    VopW(H, R88H_VP_INT_CLR(R88H_FW_VP), clr);
     return FALSE;
 }
 
@@ -1921,9 +1921,9 @@ static BOOLEAN R88VpStandby(MW_HDMI *H)
  * standby. */
 static void R88Dclk(MW_HDMI *H, ULONG Sel)
 {
-    Wr(H->Cru, R88_CRU_GATE(R88_DCLK_VOP2_GATE), (R88_DCLK_VOP2_GATE_BIT << 16) | R88_DCLK_VOP2_GATE_BIT);
-    Wr(H->Cru, R88_CRU_CLKSEL(R88_DCLK_VOP2_SEL), (3u << (R88_DCLK_VOP2_SHIFT + 16)) | ((Sel & 3) << R88_DCLK_VOP2_SHIFT));
-    Wr(H->Cru, R88_CRU_GATE(R88_DCLK_VOP2_GATE), R88_DCLK_VOP2_GATE_BIT << 16);
+    Wr(H->Cru, R88H_CRU_GATE(R88H_DCLK_VOP2_GATE), (R88H_DCLK_VOP2_GATE_BIT << 16) | R88H_DCLK_VOP2_GATE_BIT);
+    Wr(H->Cru, R88H_CRU_CLKSEL(R88H_DCLK_VOP2_SEL), (3u << (R88H_DCLK_VOP2_SHIFT + 16)) | ((Sel & 3) << R88H_DCLK_VOP2_SHIFT));
+    Wr(H->Cru, R88H_CRU_GATE(R88H_DCLK_VOP2_GATE), R88H_DCLK_VOP2_GATE_BIT << 16);
     Us(2000);
 }
 
@@ -1932,8 +1932,8 @@ static void R88Dclk(MW_HDMI *H, ULONG Sel)
  * and VP2 out of standby (R88VpProgram left it in). */
 static void R88DclkToPhy(MW_HDMI *H, const MW_VP_REGS *R)
 {
-    R88Dclk(H, R88_DCLK_VOP2_PIXEL(H->R88Port));
-    VopW(H, R88_VP(R88_FW_VP) + R88_VP_DSP_CTRL, R->DspCtrl);
+    R88Dclk(H, R88H_DCLK_VOP2_PIXEL(H->R88Port));
+    VopW(H, R88H_VP(R88H_FW_VP) + R88H_VP_DSP_CTRL, R->DspCtrl);
     R88CfgDone(H);
     Ms(20);
 }
@@ -1945,7 +1945,7 @@ static void R88DclkToPhy(MW_HDMI *H, const MW_VP_REGS *R)
 static void R88VpProgram(MW_ADAPTER *A, const MW_TIMING *T, const MW_VP_REGS *R, ULONG FbAddr, ULONG Pitch)
 {
     MW_HDMI *H = &A->Hdmi;
-    ULONG b = R88_VP(R88_FW_VP), w = R88_ESMART(H->R88Win), p = H->R88Port;
+    ULONG b = R88H_VP(R88H_FW_VP), w = R88H_ESMART(H->R88Win), p = H->R88Port;
     ULONG size = ((ULONG)T->VDisplay - 1) << 16 | (((ULONG)T->HDisplay - 1) & 0xFFFF);
 
     H->R88IfCtrl = MwR88IfCtrlHdmi(H->R88IfCtrl, p);
@@ -1953,32 +1953,32 @@ static void R88VpProgram(MW_ADAPTER *A, const MW_TIMING *T, const MW_VP_REGS *R,
     MwLog(A, L"R88_W_IfEn", H->R88IfEn);
     MwLog(A, L"R88_W_IfCtrl", H->R88IfCtrl);
     MwLog(A, L"R88_W_SyncPol", MwR88SyncPol(T, p));
-    VopW(H, R88_DSP_IF_CTRL, H->R88IfCtrl);
-    VopW(H, R88_DSP_IF_EN, H->R88IfEn);
-    Hw(H->R88VopGrf, R88_GRF_VOP_CON2, R88_VOP_GRF_HDMITX_EN(p), R88_VOP_GRF_HDMITX_EN(p));
-    Wr(H->Vo0Grf, R88_GRF_VO1_CON0, MwR88SyncPol(T, p));
-    VopW(H, b + R88_VP_MIPI_CTRL, 0);
-    VopW(H, b + R88_VP_CLK_CTRL, R->ClkCtrl);
-    VopW(H, b + R88_VP_DSP_CTRL, R->DspCtrl | R88_DSP_STANDBY);
-    VopW(H, b + R88_VP_HTOTAL_HS_END, R->HTotalHsEnd);
-    VopW(H, b + R88_VP_HACT_ST_END, R->HActStEnd);
-    VopW(H, b + R88_VP_VACT_ST_END, R->VActStEnd);
-    VopW(H, b + R88_VP_VTOTAL_VS_END, R->VTotalVsEnd);
-    VopW(H, b + R88_VP_POST_HACT, R->PostHAct);
-    VopW(H, b + R88_VP_POST_VACT, R->PostVAct);
-    VopW(H, b + R88_VP_POST_SCL, R->PostSclFactor);
-    VopW(H, b + R88_VP_POST_SCL_CTRL, R->PostSclCtrl);
-    VopW(H, b + R88_VP_PRE_SCAN, R->PreScan);
-    VopW(H, R88_LINE_FLAG(R88_FW_VP), R->LineFlag);
-    VopW(H, w + R88_WIN_VIR, Pitch / 4);
-    VopW(H, w + R88_WIN_YRGB_MST, FbAddr);
-    VopW(H, w + R88_WIN_ACT_INFO, size);
-    VopW(H, w + R88_WIN_DSP_INFO, size);
-    VopW(H, w + R88_WIN_DSP_ST, 0);
-    VopW(H, w + R88_WIN_SCL_CTRL, 0);
-    VopW(H, w + R88_WIN_REGION0_CTRL, H->R88Snap.WinCtrl | 1u);
+    VopW(H, R88H_DSP_IF_CTRL, H->R88IfCtrl);
+    VopW(H, R88H_DSP_IF_EN, H->R88IfEn);
+    Hw(H->R88VopGrf, R88H_GRF_VOP_CON2, R88H_VOP_GRF_HDMITX_EN(p), R88H_VOP_GRF_HDMITX_EN(p));
+    Wr(H->Vo0Grf, R88H_GRF_VO1_CON0, MwR88SyncPol(T, p));
+    VopW(H, b + R88H_VP_MIPI_CTRL, 0);
+    VopW(H, b + R88H_VP_CLK_CTRL, R->ClkCtrl);
+    VopW(H, b + R88H_VP_DSP_CTRL, R->DspCtrl | R88H_DSP_STANDBY);
+    VopW(H, b + R88H_VP_HTOTAL_HS_END, R->HTotalHsEnd);
+    VopW(H, b + R88H_VP_HACT_ST_END, R->HActStEnd);
+    VopW(H, b + R88H_VP_VACT_ST_END, R->VActStEnd);
+    VopW(H, b + R88H_VP_VTOTAL_VS_END, R->VTotalVsEnd);
+    VopW(H, b + R88H_VP_POST_HACT, R->PostHAct);
+    VopW(H, b + R88H_VP_POST_VACT, R->PostVAct);
+    VopW(H, b + R88H_VP_POST_SCL, R->PostSclFactor);
+    VopW(H, b + R88H_VP_POST_SCL_CTRL, R->PostSclCtrl);
+    VopW(H, b + R88H_VP_PRE_SCAN, R->PreScan);
+    VopW(H, R88H_LINE_FLAG(R88H_FW_VP), R->LineFlag);
+    VopW(H, w + R88H_WIN_VIR, Pitch / 4);
+    VopW(H, w + R88H_WIN_YRGB_MST, FbAddr);
+    VopW(H, w + R88H_WIN_ACT_INFO, size);
+    VopW(H, w + R88H_WIN_DSP_INFO, size);
+    VopW(H, w + R88H_WIN_DSP_ST, 0);
+    VopW(H, w + R88H_WIN_SCL_CTRL, 0);
+    VopW(H, w + R88H_WIN_REGION0_CTRL, H->R88Snap.WinCtrl | 1u);
     R88CfgDone(H);
-    VopW(H, R88_VP_INT_CLR(R88_FW_VP), (VP_INT_POST_BUF_EMPTY << 16) | VP_INT_POST_BUF_EMPTY);
+    VopW(H, R88H_VP_INT_CLR(R88H_FW_VP), (VP_INT_POST_BUF_EMPTY << 16) | VP_INT_POST_BUF_EMPTY);
 }
 
 /* HDMI R88Port on VP2 at T, from FbAddr. As MwHdmiModeSet: PASSIVE_LEVEL,
@@ -2013,7 +2013,7 @@ static NTSTATUS R88ModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULON
     HdmiClocks(H);
     Step(&m, 2);
     MwLog(A, L"Mset_Hold", R88VpStandby(H));
-    R88Dclk(H, R88_DCLK_VOP2_SRC);
+    R88Dclk(H, R88H_DCLK_VOP2_SRC);
     R88VpProgram(A, T, &r, FbAddr, Pitch);
     st = HdmiSetup(&m, T, &r);
     if (NT_SUCCESS(st) && H->Audio && H->Sink.IsHdmi && H->Sink.BasicAudio) {
@@ -2028,7 +2028,7 @@ static NTSTATUS R88ModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULON
     if (NT_SUCCESS(st))
         Step(&m, 12);
     if (NT_SUCCESS(st) && H->Diag == 1) {
-        VopW(H, R88_VP(R88_FW_VP) + R88_VP_COLOR_BAR, H->R88Snap.ColorBar | 1u);
+        VopW(H, R88H_VP(R88H_FW_VP) + R88H_VP_COLOR_BAR, H->R88Snap.ColorBar | 1u);
         R88CfgDone(H);
         MwLog(A, L"Mset_W_ColorBar", H->R88Snap.ColorBar | 1u);
     }
@@ -2043,7 +2043,7 @@ static NTSTATUS R88ModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULON
 static NTSTATUS R88DsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch)
 {
     MW_HDMI *H = &A->Hdmi;
-    ULONG b = R88_VP(R88_FW_VP), w = R88_ESMART(H->R88Win);
+    ULONG b = R88H_VP(R88H_FW_VP), w = R88H_ESMART(H->R88Win);
 
     H->Scrambling = FALSE;
     if (!H->R88Dsi || !MwHdmiPowered(A)) {
@@ -2052,34 +2052,34 @@ static NTSTATUS R88DsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch)
     }
     MwLog(A, L"Dsi_Step", 1);
     MwLog(A, L"Dsi_Hold", R88VpStandby(H));
-    R88Dclk(H, (H->R88Snap.Clksel112 >> R88_DCLK_VOP2_SHIFT) & 3);
+    R88Dclk(H, (H->R88Snap.Clksel112 >> R88H_DCLK_VOP2_SHIFT) & 3);
     MwLog(A, L"Dsi_Step", 2);
     H->R88IfEn = H->R88Snap.IfEn;
     H->R88IfCtrl = H->R88Snap.IfCtrl;
-    VopW(H, R88_DSP_IF_CTRL, H->R88IfCtrl);
-    VopW(H, R88_DSP_IF_EN, H->R88IfEn);
-    VopW(H, b + R88_VP_MIPI_CTRL, H->R88Snap.MipiCtrl);
-    VopW(H, b + R88_VP_CLK_CTRL, H->R88Snap.ClkCtrl);
-    VopW(H, b + R88_VP_DSP_CTRL, H->R88Snap.DspCtrl | R88_DSP_STANDBY);
-    VopW(H, b + R88_VP_HTOTAL_HS_END, H->R88Snap.HTotalHsEnd);
-    VopW(H, b + R88_VP_HACT_ST_END, H->R88Snap.HActStEnd);
-    VopW(H, b + R88_VP_VACT_ST_END, H->R88Snap.VActStEnd);
-    VopW(H, b + R88_VP_VTOTAL_VS_END, H->R88Snap.VTotalVsEnd);
-    VopW(H, b + R88_VP_POST_HACT, H->R88Snap.PostHAct);
-    VopW(H, b + R88_VP_POST_VACT, H->R88Snap.PostVAct);
-    VopW(H, b + R88_VP_POST_SCL, H->R88Snap.PostScl);
-    VopW(H, b + R88_VP_POST_SCL_CTRL, H->R88Snap.PostSclCtrl);
-    VopW(H, b + R88_VP_PRE_SCAN, H->R88Snap.PreScan);
-    VopW(H, R88_LINE_FLAG(R88_FW_VP), H->R88Snap.LineFlag);
-    VopW(H, w + R88_WIN_VIR, Pitch / 4);
-    VopW(H, w + R88_WIN_YRGB_MST, FbAddr);
-    VopW(H, w + R88_WIN_ACT_INFO, H->R88Snap.WinAct);
-    VopW(H, w + R88_WIN_DSP_INFO, H->R88Snap.WinDsp);
-    VopW(H, w + R88_WIN_DSP_ST, H->R88Snap.WinSt);
-    VopW(H, w + R88_WIN_REGION0_CTRL, H->R88Snap.WinCtrl);
+    VopW(H, R88H_DSP_IF_CTRL, H->R88IfCtrl);
+    VopW(H, R88H_DSP_IF_EN, H->R88IfEn);
+    VopW(H, b + R88H_VP_MIPI_CTRL, H->R88Snap.MipiCtrl);
+    VopW(H, b + R88H_VP_CLK_CTRL, H->R88Snap.ClkCtrl);
+    VopW(H, b + R88H_VP_DSP_CTRL, H->R88Snap.DspCtrl | R88H_DSP_STANDBY);
+    VopW(H, b + R88H_VP_HTOTAL_HS_END, H->R88Snap.HTotalHsEnd);
+    VopW(H, b + R88H_VP_HACT_ST_END, H->R88Snap.HActStEnd);
+    VopW(H, b + R88H_VP_VACT_ST_END, H->R88Snap.VActStEnd);
+    VopW(H, b + R88H_VP_VTOTAL_VS_END, H->R88Snap.VTotalVsEnd);
+    VopW(H, b + R88H_VP_POST_HACT, H->R88Snap.PostHAct);
+    VopW(H, b + R88H_VP_POST_VACT, H->R88Snap.PostVAct);
+    VopW(H, b + R88H_VP_POST_SCL, H->R88Snap.PostScl);
+    VopW(H, b + R88H_VP_POST_SCL_CTRL, H->R88Snap.PostSclCtrl);
+    VopW(H, b + R88H_VP_PRE_SCAN, H->R88Snap.PreScan);
+    VopW(H, R88H_LINE_FLAG(R88H_FW_VP), H->R88Snap.LineFlag);
+    VopW(H, w + R88H_WIN_VIR, Pitch / 4);
+    VopW(H, w + R88H_WIN_YRGB_MST, FbAddr);
+    VopW(H, w + R88H_WIN_ACT_INFO, H->R88Snap.WinAct);
+    VopW(H, w + R88H_WIN_DSP_INFO, H->R88Snap.WinDsp);
+    VopW(H, w + R88H_WIN_DSP_ST, H->R88Snap.WinSt);
+    VopW(H, w + R88H_WIN_REGION0_CTRL, H->R88Snap.WinCtrl);
     R88CfgDone(H);
-    VopW(H, R88_VP_INT_CLR(R88_FW_VP), (VP_INT_POST_BUF_EMPTY << 16) | VP_INT_POST_BUF_EMPTY);
-    VopW(H, b + R88_VP_DSP_CTRL, H->R88Snap.DspCtrl & ~R88_DSP_STANDBY);
+    VopW(H, R88H_VP_INT_CLR(R88H_FW_VP), (VP_INT_POST_BUF_EMPTY << 16) | VP_INT_POST_BUF_EMPTY);
+    VopW(H, b + R88H_VP_DSP_CTRL, H->R88Snap.DspCtrl & ~R88H_DSP_STANDBY);
     R88CfgDone(H);
     Ms(20);
     MwLog(A, L"Dsi_Step", 3);
@@ -2100,7 +2100,7 @@ BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level)
 {
     MW_HDMI *H = &A->Hdmi;
     ULONG port = 0, kind = 0, win = 4, sel = 0, why = 0, fb = A->Fb.PhysicAddress.LowPart;
-    ULONG b = R88_VP(R88_FW_VP), set;
+    ULONG b = R88H_VP(R88H_FW_VP), set;
     unsigned fwPort = 0;
 
     H->R88 = FALSE;
@@ -2113,8 +2113,8 @@ BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level)
     else if (!R88Powered(A))
         why = 2;
     if (why == 0) {
-        H->R88IfEn = Rd(H->Vop, R88_DSP_IF_EN);
-        H->R88IfCtrl = Rd(H->Vop, R88_DSP_IF_CTRL);
+        H->R88IfEn = Rd(H->Vop, R88H_DSP_IF_EN);
+        H->R88IfCtrl = Rd(H->Vop, R88H_DSP_IF_CTRL);
         MwLog(A, L"R88_IfEn", H->R88IfEn);
         MwLog(A, L"R88_IfCtrl", H->R88IfCtrl);
         kind = MwR88FwOutput(H->R88IfEn, &fwPort);
@@ -2124,14 +2124,14 @@ BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level)
         if (kind == MW_R88_FW_NONE)
             why = 3;
         for (ULONG n = 0; why == 0 && n < 4 && win == 4; n++)
-            if ((Rd(H->Vop, R88_ESMART(n) + R88_WIN_REGION0_CTRL) & 1) &&
-                Rd(H->Vop, R88_ESMART(n) + R88_WIN_YRGB_MST) == fb)
+            if ((Rd(H->Vop, R88H_ESMART(n) + R88H_WIN_REGION0_CTRL) & 1) &&
+                Rd(H->Vop, R88H_ESMART(n) + R88H_WIN_YRGB_MST) == fb)
                 win = n;
         if (why == 0) {
-            sel = Rd(H->Vop, R88_OVL_PORT_SEL);
+            sel = Rd(H->Vop, R88H_OVL_PORT_SEL);
             MwLog(A, L"R88_Win", win);
             MwLog(A, L"R88_PortSel", sel);
-            if (win == 4 || ((sel >> (24 + 2 * win)) & 3) != R88_FW_VP)
+            if (win == 4 || ((sel >> (24 + 2 * win)) & 3) != R88H_FW_VP)
                 why = 4;
         }
         if (why == 0) {
@@ -2141,26 +2141,26 @@ BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level)
             H->R88Win = win;
             H->R88Snap.IfEn = H->R88IfEn;
             H->R88Snap.IfCtrl = H->R88IfCtrl;
-            H->R88Snap.DspCtrl = Rd(H->Vop, b + R88_VP_DSP_CTRL);
-            H->R88Snap.MipiCtrl = Rd(H->Vop, b + R88_VP_MIPI_CTRL);
-            H->R88Snap.ColorBar = Rd(H->Vop, b + R88_VP_COLOR_BAR);
-            H->R88Snap.ClkCtrl = Rd(H->Vop, b + R88_VP_CLK_CTRL);
-            H->R88Snap.PreScan = Rd(H->Vop, b + R88_VP_PRE_SCAN);
-            H->R88Snap.PostHAct = Rd(H->Vop, b + R88_VP_POST_HACT);
-            H->R88Snap.PostVAct = Rd(H->Vop, b + R88_VP_POST_VACT);
-            H->R88Snap.PostScl = Rd(H->Vop, b + R88_VP_POST_SCL);
-            H->R88Snap.PostSclCtrl = Rd(H->Vop, b + R88_VP_POST_SCL_CTRL);
-            H->R88Snap.HTotalHsEnd = Rd(H->Vop, b + R88_VP_HTOTAL_HS_END);
-            H->R88Snap.HActStEnd = Rd(H->Vop, b + R88_VP_HACT_ST_END);
-            H->R88Snap.VTotalVsEnd = Rd(H->Vop, b + R88_VP_VTOTAL_VS_END);
-            H->R88Snap.VActStEnd = Rd(H->Vop, b + R88_VP_VACT_ST_END);
-            H->R88Snap.LineFlag = Rd(H->Vop, R88_LINE_FLAG(R88_FW_VP));
-            H->R88Snap.Clksel112 = Rd(H->Cru, R88_CRU_CLKSEL(R88_DCLK_VOP2_SEL));
-            H->R88Snap.WinCtrl = Rd(H->Vop, R88_ESMART(win) + R88_WIN_REGION0_CTRL);
-            H->R88Snap.WinVir = Rd(H->Vop, R88_ESMART(win) + R88_WIN_VIR);
-            H->R88Snap.WinAct = Rd(H->Vop, R88_ESMART(win) + R88_WIN_ACT_INFO);
-            H->R88Snap.WinDsp = Rd(H->Vop, R88_ESMART(win) + R88_WIN_DSP_INFO);
-            H->R88Snap.WinSt = Rd(H->Vop, R88_ESMART(win) + R88_WIN_DSP_ST);
+            H->R88Snap.DspCtrl = Rd(H->Vop, b + R88H_VP_DSP_CTRL);
+            H->R88Snap.MipiCtrl = Rd(H->Vop, b + R88H_VP_MIPI_CTRL);
+            H->R88Snap.ColorBar = Rd(H->Vop, b + R88H_VP_COLOR_BAR);
+            H->R88Snap.ClkCtrl = Rd(H->Vop, b + R88H_VP_CLK_CTRL);
+            H->R88Snap.PreScan = Rd(H->Vop, b + R88H_VP_PRE_SCAN);
+            H->R88Snap.PostHAct = Rd(H->Vop, b + R88H_VP_POST_HACT);
+            H->R88Snap.PostVAct = Rd(H->Vop, b + R88H_VP_POST_VACT);
+            H->R88Snap.PostScl = Rd(H->Vop, b + R88H_VP_POST_SCL);
+            H->R88Snap.PostSclCtrl = Rd(H->Vop, b + R88H_VP_POST_SCL_CTRL);
+            H->R88Snap.HTotalHsEnd = Rd(H->Vop, b + R88H_VP_HTOTAL_HS_END);
+            H->R88Snap.HActStEnd = Rd(H->Vop, b + R88H_VP_HACT_ST_END);
+            H->R88Snap.VTotalVsEnd = Rd(H->Vop, b + R88H_VP_VTOTAL_VS_END);
+            H->R88Snap.VActStEnd = Rd(H->Vop, b + R88H_VP_VACT_ST_END);
+            H->R88Snap.LineFlag = Rd(H->Vop, R88H_LINE_FLAG(R88H_FW_VP));
+            H->R88Snap.Clksel112 = Rd(H->Cru, R88H_CRU_CLKSEL(R88H_DCLK_VOP2_SEL));
+            H->R88Snap.WinCtrl = Rd(H->Vop, R88H_ESMART(win) + R88H_WIN_REGION0_CTRL);
+            H->R88Snap.WinVir = Rd(H->Vop, R88H_ESMART(win) + R88H_WIN_VIR);
+            H->R88Snap.WinAct = Rd(H->Vop, R88H_ESMART(win) + R88H_WIN_ACT_INFO);
+            H->R88Snap.WinDsp = Rd(H->Vop, R88H_ESMART(win) + R88H_WIN_DSP_INFO);
+            H->R88Snap.WinSt = Rd(H->Vop, R88H_ESMART(win) + R88H_WIN_DSP_ST);
             MwLog(A, L"R88_DspCtrl", H->R88Snap.DspCtrl);
             MwLog(A, L"R88_ClkCtrl", H->R88Snap.ClkCtrl);
             MwLog(A, L"R88_Clksel112", H->R88Snap.Clksel112);
@@ -2184,7 +2184,7 @@ BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level)
     } else if (!H->R88Dsi) {
         port = H->R88FwPort;
     } else {
-        ULONG st = Rd(H->Ioc, R88_GRF_SOC_STATUS1);
+        ULONG st = Rd(H->Ioc, R88H_GRF_SOC_STATUS1);
         port = (MwR88Hpd(st, 0, H->Source) && !MwR88Hpd(st, 1, H->Source)) ? 0 : 1;
     }
     MwR88UsePort(A, port);

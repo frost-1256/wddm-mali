@@ -111,11 +111,11 @@ int main(void)
           "gates hdmi1");
 
     /* Addresses and fields (dtsi, rockchip_drm_vop2.h). */
-    CHECK(R88_PA_HDMI(1) == 0xFDEA0000u && R88_PA_HDPTX(0) == 0xFED60000u && R88_PA_HDPTX_GRF(1) == 0xFD5E4000u,
+    CHECK(R88H_PA_HDMI(1) == 0xFDEA0000u && R88H_PA_HDPTX(0) == 0xFED60000u && R88H_PA_HDPTX_GRF(1) == 0xFD5E4000u,
           "addresses");
-    CHECK(R88_VP(R88_FW_VP) == 0xE00 && R88_VP_INT_RAW(2) == 0xCC && R88_LINE_FLAG(2) == 0x78, "VP2 registers");
+    CHECK(R88H_VP(R88H_FW_VP) == 0xE00 && R88H_VP_INT_RAW(2) == 0xCC && R88H_LINE_FLAG(2) == 0x78, "VP2 registers");
     CHECK(MwCfgDone(2) == 0x00048004u, "cfg done VP2");
-    CHECK(R88_CRU_CLKSEL(112) == 0x4C0 && R88_CRU_GATE(53) == 0x8D4 && R88_PMU1CRU_SOFTRST(3) == 0xA0C, "CRU");
+    CHECK(R88H_CRU_CLKSEL(112) == 0x4C0 && R88H_CRU_GATE(53) == 0x8D4 && R88H_PMU1CRU_SOFTRST(3) == 0xA0C, "CRU");
 
     printf("%d checks, %d failed -> %s\n", checks, fails, fails ? "FAIL" : "PASS");
     return fails != 0;

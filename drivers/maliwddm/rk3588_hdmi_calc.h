@@ -35,49 +35,49 @@
 
 /* ---- where things are ---- */
 
-#define R88_PA_VOP              0xFDD90000u
-#define R88_PA_SYS_GRF          0xFD58C000u
-#define R88_PA_VOP_GRF          0xFD5A4000u
-#define R88_PA_VO1_GRF          0xFD5A8000u
-#define R88_PA_CRU              0xFD7C0000u
-#define R88_PA_PMU1CRU          0xFD7F0000u     /* CRU + 0x30000 (RK3588_PMU_CRU_BASE) */
-#define R88_PA_PMU              0xFD8D8000u
-#define R88_PA_HDMI(p)          ((p) ? 0xFDEA0000u : 0xFDE80000u)
-#define R88_PA_HDPTX(p)         ((p) ? 0xFED70000u : 0xFED60000u)
-#define R88_PA_HDPTX_GRF(p)     ((p) ? 0xFD5E4000u : 0xFD5E0000u)
+#define R88H_PA_VOP              0xFDD90000u
+#define R88H_PA_SYS_GRF          0xFD58C000u
+#define R88H_PA_VOP_GRF          0xFD5A4000u
+#define R88H_PA_VO1_GRF          0xFD5A8000u
+#define R88H_PA_CRU              0xFD7C0000u
+#define R88H_PA_PMU1CRU          0xFD7F0000u     /* CRU + 0x30000 (RK3588_PMU_CRU_BASE) */
+#define R88H_PA_PMU              0xFD8D8000u
+#define R88H_PA_HDMI(p)          ((p) ? 0xFDEA0000u : 0xFDE80000u)
+#define R88H_PA_HDPTX(p)         ((p) ? 0xFED70000u : 0xFED60000u)
+#define R88H_PA_HDPTX_GRF(p)     ((p) ? 0xFD5E4000u : 0xFD5E0000u)
 
 /* PMU: power domains on (1) in the repair status */
-#define R88_PMU_REPAIR_STATUS   0x290u
-#define R88_PD_VOP              (1u << 16)
-#define R88_PD_VO1              (1u << 18)
+#define R88H_PMU_REPAIR_STATUS   0x290u
+#define R88H_PD_VOP              (1u << 16)
+#define R88H_PD_VO1              (1u << 18)
 
 /* SYS GRF: HPD */
-#define R88_GRF_SOC_CON2        0x308u
-#define R88_GRF_SOC_STATUS1     0x384u
-#define R88_HPD_SHIFT(p)        ((p) ? 24u : 16u)
-#define R88_HPD_LEVEL_INT       (1u << 0)       /* relative to R88_HPD_SHIFT */
-#define R88_HPD_IHPD_PORT       (1u << 2)
-#define R88_HPD_PORT_LEVEL      (1u << 3)
+#define R88H_GRF_SOC_CON2        0x308u
+#define R88H_GRF_SOC_STATUS1     0x384u
+#define R88H_HPD_SHIFT(p)        ((p) ? 24u : 16u)
+#define R88H_HPD_LEVEL_INT       (1u << 0)       /* relative to R88H_HPD_SHIFT */
+#define R88H_HPD_IHPD_PORT       (1u << 2)
+#define R88H_HPD_PORT_LEVEL      (1u << 3)
 
 /* VOP GRF and VO1 GRF */
-#define R88_GRF_VOP_CON2        0x08u
-#define R88_VOP_GRF_HDMITX_EN(p) ((p) ? (1u << 4) : (1u << 1))
-#define R88_GRF_VO1_CON0        0x00u
-#define R88_VO1_SYNC_SHIFT(p)   ((p) ? 7u : 5u)
-#define R88_GRF_VO1_COLOR(p)    ((p) ? 0x18u : 0x0Cu)  /* VO1_CON6 / VO1_CON3 */
+#define R88H_GRF_VOP_CON2        0x08u
+#define R88H_VOP_GRF_HDMITX_EN(p) ((p) ? (1u << 4) : (1u << 1))
+#define R88H_GRF_VO1_CON0        0x00u
+#define R88H_VO1_SYNC_SHIFT(p)   ((p) ? 7u : 5u)
+#define R88H_GRF_VO1_COLOR(p)    ((p) ? 0x18u : 0x0Cu)  /* VO1_CON6 / VO1_CON3 */
 
-/* CRU (offsets from R88_PA_CRU) */
-#define R88_CRU_CLKSEL(n)       (0x300u + (n) * 4u)
-#define R88_CRU_GATE(n)         (0x800u + (n) * 4u)
-#define R88_CRU_SOFTRST(n)      (0xA00u + (n) * 4u)
-#define R88_DCLK_VOP2_SEL       112u            /* CLKSEL_CON(112) bits 12:11 */
-#define R88_DCLK_VOP2_SHIFT     11u
-#define R88_DCLK_VOP2_SRC       0u
-#define R88_DCLK_VOP2_PIXEL(p)  ((p) ? 2u : 1u)
-#define R88_DCLK_VOP2_GATE      53u             /* CLKGATE_CON(53) bit 1 */
-#define R88_DCLK_VOP2_GATE_BIT  (1u << 1)
-/* PMU1CRU (offsets from R88_PA_PMU1CRU) */
-#define R88_PMU1CRU_SOFTRST(n)  (0xA00u + (n) * 4u)
+/* CRU (offsets from R88H_PA_CRU) */
+#define R88H_CRU_CLKSEL(n)       (0x300u + (n) * 4u)
+#define R88H_CRU_GATE(n)         (0x800u + (n) * 4u)
+#define R88H_CRU_SOFTRST(n)      (0xA00u + (n) * 4u)
+#define R88H_DCLK_VOP2_SEL       112u            /* CLKSEL_CON(112) bits 12:11 */
+#define R88H_DCLK_VOP2_SHIFT     11u
+#define R88H_DCLK_VOP2_SRC       0u
+#define R88H_DCLK_VOP2_PIXEL(p)  ((p) ? 2u : 1u)
+#define R88H_DCLK_VOP2_GATE      53u             /* CLKGATE_CON(53) bit 1 */
+#define R88H_DCLK_VOP2_GATE_BIT  (1u << 1)
+/* PMU1CRU (offsets from R88H_PA_PMU1CRU) */
+#define R88H_PMU1CRU_SOFTRST(n)  (0xA00u + (n) * 4u)
 
 /* The clocks one port needs, as gate (word, mask) pairs: VO1 and HDCP1
  * roots (CLKGATE_CON59 bits 0, 2, 4, 9, 12), PCLK_HDMITX and
@@ -136,78 +136,78 @@ MW_HC_INLINE unsigned MwR88PhyResets(unsigned Port, unsigned Which, MW_R88_RST *
         c4 = ((Which & MW_R88_RST_CMN) ? (1u << 0) : 0) | ((Which & MW_R88_RST_LANE) ? (1u << 1) : 0);
     }
     if (c3) {
-        Out[n].Off = R88_PMU1CRU_SOFTRST(3);
+        Out[n].Off = R88H_PMU1CRU_SOFTRST(3);
         Out[n++].Mask = c3;
     }
     if (c4) {
-        Out[n].Off = R88_PMU1CRU_SOFTRST(4);
+        Out[n].Off = R88H_PMU1CRU_SOFTRST(4);
         Out[n++].Mask = c4;
     }
     return n;
 }
 
-#define R88_HDPTX_APB_RST_CON   72u
-#define R88_HDPTX_APB_RST(p)    ((p) ? (1u << 6) : (1u << 5))
+#define R88H_HDPTX_APB_RST_CON   72u
+#define R88H_HDPTX_APB_RST(p)    ((p) ? (1u << 6) : (1u << 5))
 /* The controller's resets the RK3576 path also releases: SRST_HDMITX_REF
  * (SOFTRST_CON61 bit 0 / 7), SRST_HDMIHDP (CON73 bit 12 / 13),
  * SRST_LINKSYM_HDMITXPHY (CON64 bit 12 / 13). */
-#define R88_RST_HDMITX_REF(p)   ((p) ? (1u << 7) : (1u << 0))
-#define R88_RST_HDMIHDP(p)      ((p) ? (1u << 13) : (1u << 12))
-#define R88_RST_LINKSYM(p)      ((p) ? (1u << 13) : (1u << 12))
+#define R88H_RST_HDMITX_REF(p)   ((p) ? (1u << 7) : (1u << 0))
+#define R88H_RST_HDMIHDP(p)      ((p) ? (1u << 13) : (1u << 12))
+#define R88H_RST_LINKSYM(p)      ((p) ? (1u << 13) : (1u << 12))
 
 /* ---- the VOP2 ---- */
 
-#define R88_FW_VP               2u              /* edk2-rk3588: always VP2 */
-#define R88_VOP_SIZE            0x2000u
-#define R88_DSP_IF_EN           0x028u
-#define R88_DSP_IF_CTRL         0x02Cu
-#define R88_LINE_FLAG(vp)       (0x70u + (vp) * 4u)
-#define R88_VP_INT_CLR(vp)      (0xA4u + (vp) * 0x10u)
-#define R88_VP_INT_RAW(vp)      (0xACu + (vp) * 0x10u)
-#define R88_VP(vp)              (0xC00u + (vp) * 0x100u)
-#define R88_OVL_PORT_SEL        0x608u
-#define R88_ESMART(n)           (0x1800u + (n) * 0x200u)
+#define R88H_FW_VP               2u              /* edk2-rk3588: always VP2 */
+#define R88H_VOP_SIZE            0x2000u
+#define R88H_DSP_IF_EN           0x028u
+#define R88H_DSP_IF_CTRL         0x02Cu
+#define R88H_LINE_FLAG(vp)       (0x70u + (vp) * 4u)
+#define R88H_VP_INT_CLR(vp)      (0xA4u + (vp) * 0x10u)
+#define R88H_VP_INT_RAW(vp)      (0xACu + (vp) * 0x10u)
+#define R88H_VP(vp)              (0xC00u + (vp) * 0x100u)
+#define R88H_OVL_PORT_SEL        0x608u
+#define R88H_ESMART(n)           (0x1800u + (n) * 0x200u)
 
-/* VP registers (offsets from R88_VP(vp)), the RK3568 layout. */
-#define R88_VP_DSP_CTRL         0x00u
-#define R88_VP_MIPI_CTRL        0x04u
-#define R88_VP_COLOR_BAR        0x08u
-#define R88_VP_CLK_CTRL         0x0Cu
-#define R88_VP_PRE_SCAN         0x30u
-#define R88_VP_POST_HACT        0x34u
-#define R88_VP_POST_VACT        0x38u
-#define R88_VP_POST_SCL         0x3Cu
-#define R88_VP_POST_SCL_CTRL    0x40u
-#define R88_VP_HTOTAL_HS_END    0x48u
-#define R88_VP_HACT_ST_END      0x4Cu
-#define R88_VP_VTOTAL_VS_END    0x50u
-#define R88_VP_VACT_ST_END      0x54u
+/* VP registers (offsets from R88H_VP(vp)), the RK3568 layout. */
+#define R88H_VP_DSP_CTRL         0x00u
+#define R88H_VP_MIPI_CTRL        0x04u
+#define R88H_VP_COLOR_BAR        0x08u
+#define R88H_VP_CLK_CTRL         0x0Cu
+#define R88H_VP_PRE_SCAN         0x30u
+#define R88H_VP_POST_HACT        0x34u
+#define R88H_VP_POST_VACT        0x38u
+#define R88H_VP_POST_SCL         0x3Cu
+#define R88H_VP_POST_SCL_CTRL    0x40u
+#define R88H_VP_HTOTAL_HS_END    0x48u
+#define R88H_VP_HACT_ST_END      0x4Cu
+#define R88H_VP_VTOTAL_VS_END    0x50u
+#define R88H_VP_VACT_ST_END      0x54u
 
-/* Window registers (offsets from R88_ESMART(n)). */
-#define R88_WIN_REGION0_CTRL    0x10u
-#define R88_WIN_YRGB_MST        0x14u
-#define R88_WIN_VIR             0x1Cu
-#define R88_WIN_ACT_INFO        0x20u
-#define R88_WIN_DSP_INFO        0x24u
-#define R88_WIN_DSP_ST          0x28u
-#define R88_WIN_SCL_CTRL        0x30u
+/* Window registers (offsets from R88H_ESMART(n)). */
+#define R88H_WIN_REGION0_CTRL    0x10u
+#define R88H_WIN_YRGB_MST        0x14u
+#define R88H_WIN_VIR             0x1Cu
+#define R88H_WIN_ACT_INFO        0x20u
+#define R88H_WIN_DSP_INFO        0x24u
+#define R88H_WIN_DSP_ST          0x28u
+#define R88H_WIN_SCL_CTRL        0x30u
 
-#define R88_DSP_STANDBY         0x80000000u
-#define R88_DSP_OUT_MODE        0xFu            /* GENMASK(3, 0) */
-#define R88_DSP_OUT_AAAA        0xFu            /* RGB888 on a 10-bit port (VP2) */
+#define R88H_DSP_STANDBY         0x80000000u
+#define R88H_DSP_OUT_MODE        0xFu            /* GENMASK(3, 0) */
+#define R88H_DSP_OUT_AAAA        0xFu            /* RGB888 on a 10-bit port (VP2) */
 /* What an HDMI timing does not carry over from the firmware's DSP_CTRL:
  * STANDBY, interlace, P2I, CORE_DCLK_DIV (YUV420 only) and OUT_MODE. */
-#define R88_DSP_NOT_KEPT        (R88_DSP_STANDBY | (1u << 7) | (1u << 6) | (1u << 5) | (1u << 4) | R88_DSP_OUT_MODE)
+#define R88H_DSP_NOT_KEPT        (R88H_DSP_STANDBY | (1u << 7) | (1u << 6) | (1u << 5) | (1u << 4) | R88H_DSP_OUT_MODE)
 
 /* DSP_IF_EN */
-#define R88_IF_HDMI0            (1u << 3)
-#define R88_IF_HDMI1            (1u << 5)
-#define R88_IF_MIPI0            (1u << 6)
-#define R88_IF_MIPI1            (1u << 7)
-#define R88_IF_HDMI_EN(p)       ((p) ? R88_IF_HDMI1 : R88_IF_HDMI0)
-#define R88_IF_HDMI_MUX_SHIFT(p) ((p) ? 18u : 16u)  /* EDP_HDMI0 17:16, EDP_HDMI1 19:18 */
+#define R88H_IF_HDMI0            (1u << 3)
+#define R88H_IF_HDMI1            (1u << 5)
+#define R88H_IF_MIPI0            (1u << 6)
+#define R88H_IF_MIPI1            (1u << 7)
+#define R88H_IF_HDMI_EN(p)       ((p) ? R88H_IF_HDMI1 : R88H_IF_HDMI0)
+#define R88H_IF_HDMI_MUX_SHIFT(p) ((p) ? 18u : 16u)  /* EDP_HDMI0 17:16, EDP_HDMI1 19:18 */
 /* DSP_IF_CTRL: HDMI0 DCLK_DIV 17:16, PCLK_DIV 18; HDMI1 21:20, 22. */
-#define R88_IF_HDMI_DIV_SHIFT(p) ((p) ? 20u : 16u)
+#define R88H_IF_HDMI_DIV_SHIFT(p) ((p) ? 20u : 16u)
 
 /* What the firmware left on VP2, from DSP_IF_EN. */
 #define MW_R88_FW_NONE          0u      /* nothing this path knows on VP2 (DP, eDP, or more than one) */
@@ -220,22 +220,22 @@ MW_HC_INLINE unsigned MwR88FwOutput(mwh_u32 IfEn, unsigned *Port)
     unsigned n = 0, kind = MW_R88_FW_NONE;
 
     *Port = 0;
-    if ((IfEn & R88_IF_HDMI0) && ((IfEn >> 16) & 3) == R88_FW_VP) {
+    if ((IfEn & R88H_IF_HDMI0) && ((IfEn >> 16) & 3) == R88H_FW_VP) {
         kind = MW_R88_FW_HDMI0;
         n++;
     }
-    if ((IfEn & R88_IF_HDMI1) && ((IfEn >> 18) & 3) == R88_FW_VP) {
+    if ((IfEn & R88H_IF_HDMI1) && ((IfEn >> 18) & 3) == R88H_FW_VP) {
         kind = MW_R88_FW_HDMI1;
         *Port = 1;
         n++;
     }
     /* rk3588_get_mipi_port_mux: VP2 is mux 0 for both. */
-    if ((IfEn & R88_IF_MIPI0) && ((IfEn >> 20) & 1) == 0) {
+    if ((IfEn & R88H_IF_MIPI0) && ((IfEn >> 20) & 1) == 0) {
         kind = MW_R88_FW_DSI;
         *Port = 0;
         n++;
     }
-    if ((IfEn & R88_IF_MIPI1) && ((IfEn >> 21) & 3) == 0) {
+    if ((IfEn & R88H_IF_MIPI1) && ((IfEn >> 21) & 3) == 0) {
         kind = MW_R88_FW_DSI;
         *Port = 1;
         n++;
@@ -250,16 +250,16 @@ MW_HC_INLINE mwh_u32 MwR88IfEnHdmi(mwh_u32 IfEn, unsigned Port)
 {
     mwh_u32 v = IfEn;
 
-    if (((v >> 16) & 3) == R88_FW_VP)
-        v &= ~R88_IF_HDMI0;
-    if (((v >> 18) & 3) == R88_FW_VP)
-        v &= ~R88_IF_HDMI1;
+    if (((v >> 16) & 3) == R88H_FW_VP)
+        v &= ~R88H_IF_HDMI0;
+    if (((v >> 18) & 3) == R88H_FW_VP)
+        v &= ~R88H_IF_HDMI1;
     if (((v >> 20) & 1) == 0)
-        v &= ~R88_IF_MIPI0;
+        v &= ~R88H_IF_MIPI0;
     if (((v >> 21) & 3) == 0)
-        v &= ~R88_IF_MIPI1;
-    v &= ~(3u << R88_IF_HDMI_MUX_SHIFT(Port));
-    v |= R88_IF_HDMI_EN(Port) | (R88_FW_VP << R88_IF_HDMI_MUX_SHIFT(Port));
+        v &= ~R88H_IF_MIPI1;
+    v &= ~(3u << R88H_IF_HDMI_MUX_SHIFT(Port));
+    v |= R88H_IF_HDMI_EN(Port) | (R88H_FW_VP << R88H_IF_HDMI_MUX_SHIFT(Port));
     return v;
 }
 
@@ -267,7 +267,7 @@ MW_HC_INLINE mwh_u32 MwR88IfEnHdmi(mwh_u32 IfEn, unsigned Port)
  * ilog2(2) = 1 (rk3588_calc_cru_cfg). */
 MW_HC_INLINE mwh_u32 MwR88IfCtrlHdmi(mwh_u32 IfCtrl, unsigned Port)
 {
-    unsigned s = R88_IF_HDMI_DIV_SHIFT(Port);
+    unsigned s = R88H_IF_HDMI_DIV_SHIFT(Port);
 
     return (IfCtrl & ~(7u << s)) | (2u << s) | (1u << (s + 2));
 }
@@ -278,7 +278,7 @@ MW_HC_INLINE mwh_u32 MwR88IfCtrlHdmi(mwh_u32 IfCtrl, unsigned Port)
 MW_HC_INLINE mwh_u32 MwR88SyncPol(const MW_TIMING *T, unsigned Port)
 {
     mwh_u32 v = (T->PHSync ? 0u : 1u) | (T->PVSync ? 0u : 2u);
-    unsigned s = R88_VO1_SYNC_SHIFT(Port);
+    unsigned s = R88H_VO1_SYNC_SHIFT(Port);
 
     return (3u << (s + 16)) | (v << s);
 }
@@ -288,16 +288,16 @@ MW_HC_INLINE mwh_u32 MwR88SyncPol(const MW_TIMING *T, unsigned Port)
  * the RK3588's own PRE_SCAN (bg_dly 52, rk3568_vop2_setup_bg_dly: no
  * lower bound on hsync), CLK_CTRL (DCLK_CORE_DIV ilog2(4) = 2,
  * DCLK_OUT_DIV 0) and DSP_CTRL (the firmware's, with OUT_MODE AAAA). */
-#define R88_BG_DLY              52u
+#define R88H_BG_DLY              52u
 
 MW_HC_INLINE void MwR88VpRegs(const MW_TIMING *T, mwh_u32 FwDspCtrl, MW_VP_REGS *R)
 {
     mwh_u32 hsync = (mwh_u32)T->HSyncEnd - T->HSyncStart;
 
-    MwVpRegsPort(T, 0, R88_FW_VP, R);
-    R->PreScan = ((R88_BG_DLY + (T->HDisplay >> 1) - 1) << 16) | hsync;
+    MwVpRegsPort(T, 0, R88H_FW_VP, R);
+    R->PreScan = ((R88H_BG_DLY + (T->HDisplay >> 1) - 1) << 16) | hsync;
     R->ClkCtrl = 2;
-    R->DspCtrl = (FwDspCtrl & ~R88_DSP_NOT_KEPT) | R88_DSP_OUT_AAAA;
+    R->DspCtrl = (FwDspCtrl & ~R88H_DSP_NOT_KEPT) | R88H_DSP_OUT_AAAA;
     R->IfCtrl = 0;              /* the RK3588 has DSP_IF_EN/CTRL instead */
 }
 
@@ -306,12 +306,12 @@ MW_HC_INLINE void MwR88VpRegs(const MW_TIMING *T, mwh_u32 FwDspCtrl, MW_VP_REGS 
  * 1 HPD_PORT_LEVEL, 2 IHPD_PORT. */
 MW_HC_INLINE int MwR88Hpd(mwh_u32 Status1, unsigned Port, unsigned Source)
 {
-    mwh_u32 b = (Status1 >> R88_HPD_SHIFT(Port)) & 0x1F;
+    mwh_u32 b = (Status1 >> R88H_HPD_SHIFT(Port)) & 0x1F;
 
     switch (Source) {
-    case 1:  return (b & R88_HPD_PORT_LEVEL) != 0;
-    case 2:  return (b & R88_HPD_IHPD_PORT) != 0;
-    default: return (b & R88_HPD_LEVEL_INT) != 0;
+    case 1:  return (b & R88H_HPD_PORT_LEVEL) != 0;
+    case 2:  return (b & R88H_HPD_IHPD_PORT) != 0;
+    default: return (b & R88H_HPD_LEVEL_INT) != 0;
     }
 }
 
