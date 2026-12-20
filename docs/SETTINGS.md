@@ -55,7 +55,7 @@ A change needs a full restart. Details in
 | `UmdVideoCodecs` | 0 | Profiles offered, bit 0 H.264, 1 HEVC Main, 2 VP9 profile 0, 3 AV1 Main. 0: all four. 1: H.264 only. Read only with `UmdVideo` set. On the RK3588 at most bits 0-2 (H.264, HEVC, VP9). |
 | `UmdAv1Synth` | 0 | AV1 tile wrapping. 0: one OBU_TILE_GROUP. 1: an OBU_FRAME with a 16-byte zero frame header. |
 | `UmdVp9Mpp` | 0 | VP9 frame contexts. 0: as the spec says. 1: reset all four on intra frames (as MPP). 2: write the adapted context (as MPP). 3: both. |
-| `UmdVideoAsync` | 0 | 1: H.264 pictures decoded into the application's texture are queued to a worker thread instead of waited for one at a time (UMD `D3D10UMD_VDEC_ASYNC=1` does the same). |
+| `UmdVideoAsync` | 0 | 1: H.264 and HEVC pictures decoded into the application's texture are queued to a worker thread instead of waited for one at a time (UMD `D3D10UMD_VDEC_ASYNC=1` does the same). |
 | `UmdVideoZeroCopy` | 1 | The decoder writes into the application's texture. 0: copy every picture. |
 | `UmdVideoKmd` | 1 | The decoder's calls go through maliwddm ([CHROMIUM-VIDEO.md](CHROMIUM-VIDEO.md), C2): no process opens `\\.\VDPU383`. 0: the UMD opens it itself, which needs vdpu383.sys's `UserAccess`. |
 

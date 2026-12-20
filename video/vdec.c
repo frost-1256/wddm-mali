@@ -1336,11 +1336,12 @@ static int async_start_worker(void)
     return 0;
 }
 
-/* Whether this decoder's pictures may be queued at all: H.264, whose
- * auxiliary buffer holds nothing from one picture to the next. */
+/* Whether this decoder's pictures may be queued at all: H.264 and HEVC,
+ * whose builders rewrite the whole auxiliary buffer for every picture
+ * (VP9 and AV1 keep probabilities in it from one frame to the next). */
 static int async_codec(const vdec *d)
 {
-    return async_on() && d->codec == VDEC_CODEC_H264;
+    return async_on() && (d->codec == VDEC_CODEC_H264 || d->codec == VDEC_CODEC_HEVC);
 }
 
 /* The next slot for the picture about to be built: its buffers become the
@@ -1893,6 +1894,10 @@ int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXV
         if (pp->RefPicList[i].bPicEntry != 0xFF &&
             ensure_surface(d, V383_PIC_INDEX(pp->RefPicList[i]), err, errlen))
             goto fail;
+
+    /* the buffers of a free slot, when pictures are queued */
+    if (async_next_slot(d, err, errlen))
+        goto fail;
 
     need = v383_hevc_stream_read_len(bitstream_len);
     if (stream_room(d, need, bitstream_len, err, errlen))

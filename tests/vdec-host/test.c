@@ -601,10 +601,10 @@ int main(int argc, char **argv)
     CHECK(st.fake == 1);
     CHECK(st.pictures == pictures && st.errors == 0);
     CHECK(st.path == (kmd ? VDEC_PATH_KMD : VDEC_PATH_MEM));
-    /* --async: every zero copy H.264 picture was queued */
+    /* --async: every zero copy H.264 and HEVC picture was queued */
     if (async_mode)
         printf("async: %u pictures queued\n", st.async);
-    CHECK(st.async == (async_mode && codec == VDEC_CODEC_H264 ? zc_in : 0u));
+    CHECK(st.async == (async_mode && (codec == VDEC_CODEC_H264 || codec == VDEC_CODEC_HEVC) ? zc_in : 0u));
     /* the decoder the backend found, and on the VDPU381 no codec but H.264 */
     CHECK(st.ip == ip);
     if (ip == 381) {
