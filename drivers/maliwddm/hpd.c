@@ -531,6 +531,7 @@ static void Periodic(MW_ADAPTER *A)
         Snapshot(A, L"Chk1");
         MwLog(A, L"Chk1_VpRaw", MwHdmiVpRawStatus(A));
         MwR68Readback(A, L"Chk1Rb");
+        MwR88Readback(A, L"R88Rb");
         H->CheckStage = 2;
     }
     if (!H->BlackLogged && H->BlackTick != 0) {
@@ -543,6 +544,7 @@ static void Periodic(MW_ADAPTER *A)
         MwLog(A, L"Blk_EventMs", (ULONG)((ULONG64)H->BlackTick / 10000));
         MwLog(A, L"Blk_AfterMs", (ULONG)(((ULONG64)H->BlackTick - H->MsetTick) / 10000));
         Snapshot(A, L"Blk");
+        MwR88Readback(A, L"R88BlkRb");
     }
     if (now >= H->NextPer) {
         Snapshot(A, L"Per");

@@ -602,6 +602,18 @@ ULONG MwScanMmuStatus(MW_ADAPTER *A, ULONG Which, ULONG *FaultAddr)
     return R(A, m + VMMU_STATUS);
 }
 
+/* For a trace (hdmi.c MwR88Readback): our IOMMU entry for Iova (0: none),
+ * and both instances' directory addresses. 0 without scan-out. Any IRQL. */
+ULONG MwScanDiag(MW_ADAPTER *A, ULONG Iova, ULONG *Dte0, ULONG *Dte1)
+{
+    *Dte0 = *Dte1 = 0;
+    if (!A->ScanReady || A->VopVa == NULL || A->ScanTables == NULL)
+        return 0;
+    *Dte0 = R(A, VOP_MMU0 + VMMU_DTE_ADDR);
+    *Dte1 = R(A, VOP_MMU1 + VMMU_DTE_ADDR);
+    return PteOf(A, Iova & ~0xFFFu);
+}
+
 /* The adapter leaving D0 (shutdown, restart, sleep): the window on the
  * framebuffer and translation off, so that whatever runs next finds the
  * VOP2 reading physical addresses again; back on when it returns to D0 if

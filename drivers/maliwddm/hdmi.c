@@ -2025,6 +2025,15 @@ static void R88Vp0Program(MW_ADAPTER *A, const MW_TIMING *T, const MW_VP_REGS *R
     VopW(H, b + R88H_VP_POST_SCL_CTRL, R->PostSclCtrl);
     VopW(H, R88H_BG_MIX_CTRL(vp), R88H_BG_DLY_VP(vp) << 24);
     VopW(H, b + R88H_VP_PRE_SCAN, R->PreScan);
+    /* What mainline writes for VP0 and the firmware never did (it never
+     * drives VP0): a black background (vop2_crtc_atomic_enable,
+     * RK3568_VP_DSP_BG 0), VP0's HDR mix off with an opaque bottom layer
+     * (vop2_setup_alpha: RK3568_HDR0_SRC_COLOR_CTRL 0), RGB overlay on VP0
+     * (rk3568_vop2_setup_layer_mixer clears OVL_CTRL YUV_MODE(vp)). The
+     * first board run showed a uniform light grey on HDMI. */
+    VopW(H, b + R88H_VP_DSP_BG, 0);
+    VopW(H, R88H_HDR0_SRC_COLOR_CTRL, 0);
+    VopW(H, R88H_OVL_CTRL, (Rd(H->Vop, R88H_OVL_CTRL) | R88H_OVL_REGDONE_IMD) & ~R88H_OVL_YUV_MODE(vp));
     VopW(H, R88H_LINE_FLAG(vp), R->LineFlag);
     n = MwR88EsmartWrites(H->R88ExtWin, T->HDisplay, T->VDisplay, Pitch, FbAddr, Rd(H->Vop, w + R88H_WIN_CTRL1),
                           Rd(H->Vop, w + R88H_WIN_AXI_CTRL), l);
@@ -2365,6 +2374,73 @@ void MwR88PanelWindow(MW_ADAPTER *A, BOOLEAN On)
     VopW(H, R88H_ESMART(H->R88Win) + R88H_WIN_REGION0_CTRL, On ? H->R88Snap.WinCtrl | 1u : H->R88Snap.WinCtrl & ~1u);
     R88CfgDone(H);
     MwLog(A, L"R88_PanelWin", On);
+}
+
+/* HdmiExtend's state as the hardware has it, once after a mode set (hpd.c
+ * Chk1, 3 s later) and at a blanking event: <Prefix>_<name>. Reads only,
+ * of registers this file writes. W*: HDMI's window (R88ExtWin); Vp0*:
+ * VP0; Ovl*, Hdr0, BgMix0, IfEn: the overlay and the outputs; Mmu*Dte,
+ * Mmu*St, Mmu*Fault: both VOP2 IOMMU instances; S2Addr the last flip of
+ * source 1 and S2Pte our IOMMU entry for it (0: none); Cru*: dclk_vop0. */
+void MwR88Readback(MW_ADAPTER *A, PCWSTR Prefix)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG w = R88H_ESMART(H->R88ExtWin & 3), b = R88H_VP(R88H_EXT_VP), d0 = 0, d1 = 0, f = 0;
+    struct { PCWSTR N; ULONG V; } v[48];
+    ULONG k = 0;
+    WCHAR buf[48];
+    UNICODE_STRING us;
+
+    if (!H->R88 || H->R88HdmiVp != R88H_EXT_VP || H->R88ExtWin > 3 || !MwHdmiPowered(A))
+        return;
+#define RB(n, off) do { v[k].N = n; v[k].V = Rd(H->Vop, off); k++; } while (0)
+    RB(L"WCtrl0", w + R88H_WIN_CTRL0);
+    RB(L"WCtrl1", w + R88H_WIN_CTRL1);
+    RB(L"WAxi", w + R88H_WIN_AXI_CTRL);
+    RB(L"WRegion0", w + R88H_WIN_REGION0_CTRL);
+    RB(L"WMst", w + R88H_WIN_YRGB_MST);
+    RB(L"WVir", w + R88H_WIN_VIR);
+    RB(L"WAct", w + R88H_WIN_ACT_INFO);
+    RB(L"WDsp", w + R88H_WIN_DSP_INFO);
+    RB(L"WSt", w + R88H_WIN_DSP_ST);
+    RB(L"WScl", w + R88H_WIN_SCL_CTRL);
+    RB(L"WSclF", w + R88H_WIN_SCL_FACTOR);
+    RB(L"WKey", w + R88H_WIN_COLOR_KEY);
+    RB(L"Vp0Ctrl", b + R88H_VP_DSP_CTRL);
+    RB(L"Vp0Bar", b + R88H_VP_COLOR_BAR);
+    RB(L"Vp0Clk", b + R88H_VP_CLK_CTRL);
+    RB(L"Vp0Bg", b + R88H_VP_DSP_BG);
+    RB(L"Vp0Pre", b + R88H_VP_PRE_SCAN);
+    RB(L"Vp0HAct", b + R88H_VP_HACT_ST_END);
+    RB(L"Vp0Bcsh", b + R88H_VP_BCSH_CTRL);
+    RB(L"Vp0Bcs", b + R88H_VP_BCSH_CTRL + 4);
+    RB(L"Vp0BcshH", b + R88H_VP_BCSH_CTRL + 8);
+    RB(L"Vp0BcshBar", b + R88H_VP_BCSH_CTRL + 12);
+    RB(L"Vp0Raw", R88H_VP_INT_RAW(R88H_EXT_VP));
+    RB(L"OvlCtrl", R88H_OVL_CTRL);
+    RB(L"OvlLayer", R88H_OVL_LAYER_SEL);
+    RB(L"OvlPort", R88H_OVL_PORT_SEL);
+    RB(L"Hdr0", R88H_HDR0_SRC_COLOR_CTRL);
+    RB(L"BgMix0", R88H_BG_MIX_CTRL(0));
+    RB(L"IfEn", R88H_DSP_IF_EN);
+    RB(L"IfCtrl", R88H_DSP_IF_CTRL);
+    RB(L"PanelWin", R88H_ESMART(H->R88Win) + R88H_WIN_REGION0_CTRL);
+#undef RB
+    v[k].N = L"Cru111"; v[k++].V = Rd(H->Cru, R88H_CRU_CLKSEL(R88H_DCLK_VOP0_SRC_SEL));
+    v[k].N = L"Cru112"; v[k++].V = Rd(H->Cru, R88H_CRU_CLKSEL(R88H_DCLK_VOP2_SEL));
+    v[k].N = L"CruGate52"; v[k++].V = Rd(H->Cru, R88H_CRU_GATE(52));
+    v[k].N = L"Mmu0St"; v[k++].V = MwScanMmuStatus(A, 0, &f);
+    v[k].N = L"Mmu0Fault"; v[k++].V = f;
+    v[k].N = L"Mmu1St"; v[k++].V = MwScanMmuStatus(A, 1, &f);
+    v[k].N = L"Mmu1Fault"; v[k++].V = f;
+    v[k].N = L"S2Pte"; v[k++].V = MwScanDiag(A, H->S2.ScanAddr.LowPart, &d0, &d1);
+    v[k].N = L"S2Addr"; v[k++].V = H->S2.ScanAddr.LowPart;
+    v[k].N = L"MmuDte"; v[k++].V = d0 == d1 ? d0 : 0xFFFFFFFFu;
+    for (ULONG i = 0; i < k; i++) {
+        RtlInitEmptyUnicodeString(&us, buf, sizeof(buf));
+        if (NT_SUCCESS(RtlUnicodeStringPrintf(&us, L"%ws_%ws", Prefix, v[i].N)))
+            MwLog(A, buf, v[i].V);
+    }
 }
 
 /* hpd.c DualBind's window for a target (MwR88DualWin). */

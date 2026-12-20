@@ -345,6 +345,10 @@ MW_HC_INLINE mwh_u32 MwR88HpdRaw(mwh_u32 Status1, mwh_u32 Con2, unsigned Port)
 #define R88H_OVL_LAYER_SEL       0x604u
 #define R88H_OVL_REGDONE_IMD     (1u << 28)      /* RK3568_OVL_CTRL__LAYERSEL_REGDONE_IMD */
 #define R88H_BG_MIX_CTRL(vp)     (0x6E0u + (vp) * 4u)
+#define R88H_OVL_YUV_MODE(vp)    (1u << (vp))    /* RK3568_OVL_CTRL__YUV_MODE */
+#define R88H_HDR0_SRC_COLOR_CTRL 0x6C0u          /* VP0's HDR mix, 0: off (vop2_setup_alpha) */
+#define R88H_VP_DSP_BG           0x2Cu           /* RK3568_VP_DSP_BG, 0: black */
+#define R88H_VP_BCSH_CTRL        0x60u           /* RK3568_VP_BCSH_CTRL .. COLOR_BAR at 0x6C */
 /* rk3568_vop2_setup_bg_dly: pre_scan_max_dly[3] of rk3588_vop_video_ports,
  * 54 on VP0 and VP1, 52 on VP2 (R88H_BG_DLY). */
 #define R88H_BG_DLY_VP(vp)       ((vp) >= 2 ? R88H_BG_DLY : 54u)

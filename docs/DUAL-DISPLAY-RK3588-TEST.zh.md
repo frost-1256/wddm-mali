@@ -1,12 +1,13 @@
 # 泰山派 4M 双屏扩展（HdmiExtend）上板测试
 
-说明见 [DUAL-DISPLAY.md](DUAL-DISPLAY.md) 的 RK3588 一节。DSI 屏 + 一台 HDMI 显示器，装 CI 的驱动包后：
+说明见 [DUAL-DISPLAY.md](DUAL-DISPLAY.md) 的 RK3588 一节。DSI 屏 + 一台 HDMI 显示器。装驱动只用
+`pnputil /add-driver maliwddm.inf`（**不要加 /install**，它会热替换正在显示的驱动，4M 上会挂死），然后重启：
 
 ```
 $k='HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7410\0\Device Parameters'
 reg add $k /v HdmiExtend /t REG_DWORD /d 1 /f
 reg delete "$k\maliwddm" /f                        # 每轮重启前清 trace
-reg query "$k\maliwddm" | findstr /i "R88_ Dual_ Hpd_ Mset_ Dsi_ Per2_"
+reg query "$k\maliwddm" | findstr /i "R88_ R88Rb_ Dual_ Hpd_ Mset_ Dsi_ Per2_"
 ```
 
 1. **回归（HdmiExtend 0）**：先不设，按 HDMI-HPD-RK3588-TEST.zh.md 第 6 步跑一遍独占模式，结果应和现在一样。
@@ -22,7 +23,8 @@ reg query "$k\maliwddm" | findstr /i "R88_ Dual_ Hpd_ Mset_ Dsi_ Per2_"
 5. **拔 HDMI**：屏不闪不黑，窗口回到屏上；`R88_ParkHold 1`、`Dsi_Status 0`。插拔各三次。
 6. **只用第二屏（Win+P）**：屏背光和画面都灭（`R88_PanelWin 0`），HDMI 正常；再切回“扩展”，屏回来。
 7. **HDMI0 / HDMI1**：两个口各测一次第 3、5 步（`R88_MsetPort` 0 / 1）。
-8. **黑屏时**：设 `HdmiDiag` 2（驱动测试图），清 trace、重启、拍照，导出整个 `maliwddm` 键。
+8. **HDMI 灰屏/黑屏时**：插上 3 秒后导出 `R88Rb_*`（窗口、VP0、overlay、IOMMU 回读）。再依次设
+   `HdmiDiag` 1（VP0 彩条）、2（驱动测试图，不走 flip），每次清 trace、重启、插 HDMI、拍照、导出整个键。
 
 只有板子能回答：VP0 从 HDMI PHY 取像素时钟是否锁定、改 overlay 时屏是否闪一下、Esmart0 在 VP0 上
 经 IOMMU 取图是否有 fault（`Per_Fault*`）、触摸是否仍映射到屏。

@@ -1070,6 +1070,7 @@ ULONG MwScanWhy(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 void MwScanCheck(MW_ADAPTER *A);
 void MwScanPower(MW_ADAPTER *A, BOOLEAN On);
 ULONG MwScanMmuStatus(MW_ADAPTER *A, ULONG Which, ULONG *FaultAddr);
+ULONG MwScanDiag(MW_ADAPTER *A, ULONG Iova, ULONG *Dte0, ULONG *Dte1);
 BOOLEAN MwScanFlip(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 /* scanout.c, HdmiExtend's source 1 */
 ULONG MwScan2Why(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
@@ -1130,6 +1131,7 @@ BOOLEAN MwR88PanelTiming(MW_ADAPTER *A, MW_TIMING *T);
  * off, and a target's window (MwR88DualWin). */
 void MwR88PanelWindow(MW_ADAPTER *A, BOOLEAN On);
 int MwR88Win(MW_ADAPTER *A, ULONG Target, MW_DUAL_WIN *W);
+void MwR88Readback(MW_ADAPTER *A, PCWSTR Prefix);
 NTSTATUS MwR68Map(MW_ADAPTER *A);
 void MwR68Unmap(MW_ADAPTER *A);
 BOOLEAN MwR68Powered(MW_ADAPTER *A);
