@@ -173,6 +173,7 @@ typedef struct _MW_DP {
     BOOLEAN R88;
     ULONG FwLanes, GpllKhz, CpllKhz, R88PortSel, R88LayerSel;
     ULONG DclkKhz;
+    ULONG Starts, RbPending;    /* MwDpStart calls (RK3588); poll-thread readbacks left (DpRb2) */
     UCHAR Dpcd[16];
     MW_DP_CAPS Caps;
     MW_DP_TRAIN Train;
@@ -1132,6 +1133,7 @@ BOOLEAN MwDpSinkThere(MW_ADAPTER *A);
 NTSTATUS MwDpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitch);
 void MwDpPark(MW_ADAPTER *A);
 void MwDpUnmap(MW_ADAPTER *A);
+void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix);
 ULONG MwHdmiVpRawStatus(MW_ADAPTER *A);
 
 /* rk356x.c: the RK3566/RK3568 display hardware (hdmi.c's functions when

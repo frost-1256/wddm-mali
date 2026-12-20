@@ -599,6 +599,9 @@ static void DpPoll(MW_ADAPTER *A)
         return;
     Lock(&H->HwLock);
     there = MwDpSinkThere(A);
+    /* RK3588: the hardware's DP state again about 2 s after a mode set. */
+    if (D->RbPending != 0 && --D->RbPending == 0 && D->Live && !H->Busy)
+        MwDpReadback(A, L"DpRb2");
     Unlock(&H->HwLock);
     if (there == D->Connected) {
         D->Misses = 0;

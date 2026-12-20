@@ -784,6 +784,7 @@ static BOOLEAN R88DpStart(MW_ADAPTER *A)
     mwh_u32 nps = 0, nls = 0;
     NTSTATUS st;
 
+    MwLog(A, L"Dp_Starts", ++D->Starts);
     if (H->Pmu == NULL || H->Cru == NULL || H->Vop == NULL) {
         MwLog(A, L"Dp_Off", 2);
         return FALSE;
@@ -883,6 +884,7 @@ static BOOLEAN R88DpStart(MW_ADAPTER *A)
     }
     MwLog(A, L"Dp_Mix", nls);
     MwLog(A, L"Dp_MixPort", nps);
+    MwLog(A, L"Dp_Off", 0);                     /* a value left by an earlier start is stale */
     D->Present = TRUE;
     (void)MwDpReadEdid(A);
     return TRUE;
@@ -904,6 +906,124 @@ static BOOLEAN R88Vp1Standby(MW_HDMI *H)
     }
     Wr(H->Vop, R88H_VP_INT_CLR(R88D_VP), clr);
     return FALSE;
+}
+
+/* Does VP1 run: its frame-start bit (VP_INT_FS) cleared, 50 ms, read
+ * again. 1 it started a frame, 0 not. */
+static ULONG R88Vp1Frames(MW_HDMI *H)
+{
+    Wr(H->Vop, R88H_VP_INT_CLR(R88D_VP), 1u << 16 | 1u);
+    Ms(50);
+    return Rd(H->Vop, R88H_VP_INT_RAW(R88D_VP)) & 1u;
+}
+
+/* What the hardware has for DP, after a mode set (Prefix DpRb) and about
+ * 2 s later from the poll thread (DpRb2): <Prefix>_<name>. VP1, the
+ * interface and overlay registers, Esmart1, the clocks of dclk_vop1 and
+ * DP0, DP0's video and PHY interface registers, the PHY's DP state, the
+ * IOMMU, and the sink's link status over AUX. Reads only (VP1's
+ * frame-start bit is cleared to see it set again). HwLock held. */
+void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix)
+{
+    MW_HDMI *H = &A->Hdmi;
+    MW_DP *D = &H->Dp;
+    ULONG b = R88H_VP(R88D_VP), w = R88H_ESMART(R88D_ESMART), f = 0;
+    struct { PCWSTR N; ULONG V; } v[72];
+    ULONG k = 0;
+    UCHAR ls[8] = { 0 }, pw = 0, bw[2] = { 0 };
+    WCHAR buf[48];
+    UNICODE_STRING us;
+
+    if (!D->R88 || !D->Present || !Powered(A) || !MwHdmiPowered(A))
+        return;
+#define RV(n, off) do { v[k].N = n; v[k].V = Rd(H->Vop, off); k++; } while (0)
+#define RC(n, off) do { v[k].N = n; v[k].V = Rd(H->Cru, off); k++; } while (0)
+#define RD(n, off) do { v[k].N = n; v[k].V = Rd(D->Ctl, off); k++; } while (0)
+#define RP(n, off) do { v[k].N = n; v[k].V = Rd(D->Pma, off); k++; } while (0)
+    RV(L"Vp1Ctrl", b + R88H_VP_DSP_CTRL);
+    RV(L"Vp1Clk", b + R88H_VP_CLK_CTRL);
+    RV(L"Vp1HTotal", b + R88H_VP_HTOTAL_HS_END);
+    RV(L"Vp1HAct", b + R88H_VP_HACT_ST_END);
+    RV(L"Vp1VTotal", b + R88H_VP_VTOTAL_VS_END);
+    RV(L"Vp1VAct", b + R88H_VP_VACT_ST_END);
+    RV(L"Vp1Pre", b + R88H_VP_PRE_SCAN);
+    RV(L"Vp1Bg", b + R88H_VP_DSP_BG);
+    RV(L"Vp1Raw", R88H_VP_INT_RAW(R88D_VP));
+    RV(L"BgMix1", R88H_BG_MIX_CTRL(R88D_VP));
+    RV(L"CfgDone", MW_VOP_CFG_DONE);
+    RV(L"AutoGate", 0x008);
+    RV(L"IfEn", R88H_DSP_IF_EN);
+    RV(L"IfCtrl", R88H_DSP_IF_CTRL);
+    RV(L"IfPol", R88D_DSP_IF_POL);
+    RV(L"PdCtrl", 0x034);
+    RV(L"SysSt0", 0x060);
+    RV(L"OvlCtrl", R88H_OVL_CTRL);
+    RV(L"OvlLayer", R88H_OVL_LAYER_SEL);
+    RV(L"OvlPort", R88H_OVL_PORT_SEL);
+    RV(L"WRegion0", w + R88H_WIN_REGION0_CTRL);
+    RV(L"WMst", w + R88H_WIN_YRGB_MST);
+    RV(L"WVir", w + R88H_WIN_VIR);
+    RV(L"WAct", w + R88H_WIN_ACT_INFO);
+    RV(L"WDsp", w + R88H_WIN_DSP_INFO);
+    RV(L"WCtrl1", w + R88H_WIN_CTRL1);
+    RV(L"WAxi", w + R88H_WIN_AXI_CTRL);
+    RC(L"Cru111", R88H_CRU_CLKSEL(R88D_DCLK_VOP1_SRC_SEL));
+    RC(L"Cru112", R88H_CRU_CLKSEL(R88H_DCLK_VOP2_SEL));
+    RC(L"Cru117", R88H_CRU_CLKSEL(R88D_AUX16M_SEL));
+    RC(L"Gate52", R88H_CRU_GATE(52));
+    RC(L"Gate53", R88H_CRU_GATE(53));
+    RC(L"Gate55", R88H_CRU_GATE(R88D_GATE_VO0));
+    RC(L"Gate56", R88H_CRU_GATE(R88D_GATE_DP0));
+    RC(L"Rst56", R88H_CRU_SOFTRST(R88D_SRST_DP0_CON));
+    RD(L"Cctl", MW_DP_CCTL);
+    RD(L"SoftRst", MW_DP_SOFT_RESET);
+    RD(L"Vsample", MW_DP_VSAMPLE_CTRL);
+    RD(L"Stuff1", 0x304);
+    RD(L"Stuff2", 0x308);
+    RD(L"VinPol", MW_DP_VINPUT_POL);
+    RD(L"Vcfg1", MW_DP_VIDEO_CONFIG1);
+    RD(L"Vcfg2", MW_DP_VIDEO_CONFIG2);
+    RD(L"Vcfg3", MW_DP_VIDEO_CONFIG3);
+    RD(L"Vcfg4", MW_DP_VIDEO_CONFIG4);
+    RD(L"Vcfg5", MW_DP_VIDEO_CONFIG5);
+    RD(L"Msa1", MW_DP_VIDEO_MSA1);
+    RD(L"Msa2", MW_DP_VIDEO_MSA2);
+    RD(L"Msa3", MW_DP_VIDEO_MSA3);
+    RD(L"Hblank", MW_DP_HBLANK_INTERVAL);
+    RD(L"SdpSt", 0x508);
+    RD(L"PhyIf", MW_DP_PHYIF_CTRL);
+    RD(L"PhyPwr", 0xA18);
+    RD(L"GenInt", MW_DP_GEN_INT);
+    RD(L"GenIntEn", MW_DP_GEN_INT_EN);
+    RD(L"Hpd", MW_DP_HPD_STATUS);
+    RD(L"Cfg1", 0x100);
+    RD(L"Cfg2", 0x104);
+    RP(L"PmaMux", MW_UDPHY_LANE_MUX_EN);
+    RP(L"PmaLink", MW_UDPHY_DP_LINK);
+    RP(L"PmaRopll", MW_UDPHY_ROPLL_DONE);
+    RP(L"PmaRstn", MW_UDPHY_DP_RSTN);
+    v[k].N = L"Grf"; v[k++].V = Rd(D->Grf, R88D_VO0_GRF_CON0);
+    v[k].N = L"Mmu0St"; v[k++].V = MwScanMmuStatus(A, 0, &f);
+    v[k].N = L"Mmu0Fault"; v[k++].V = f;
+    v[k].N = L"Mmu1St"; v[k++].V = MwScanMmuStatus(A, 1, &f);
+    v[k].N = L"Mmu1Fault"; v[k++].V = f;
+    v[k].N = L"Vp1Fs"; v[k++].V = R88Vp1Frames(H);
+#undef RV
+#undef RC
+#undef RD
+#undef RP
+    (void)DpcdRead(D, MW_DPCD_LANE01_STATUS - 2, ls, 8);        /* 0x200..0x207 */
+    (void)DpcdRead(D, MW_DPCD_LINK_BW_SET, bw, 2);
+    (void)DpcdRead(D, MW_DPCD_SET_POWER, &pw, 1);
+    v[k].N = L"Dpcd200"; v[k++].V = (ULONG)ls[0] | (ULONG)ls[1] << 8 | (ULONG)ls[2] << 16 | (ULONG)ls[3] << 24;
+    v[k].N = L"Dpcd204"; v[k++].V = (ULONG)ls[4] | (ULONG)ls[5] << 8 | (ULONG)ls[6] << 16 | (ULONG)ls[7] << 24;
+    v[k].N = L"Dpcd100"; v[k++].V = (ULONG)bw[0] | (ULONG)bw[1] << 8;
+    v[k].N = L"Dpcd600"; v[k++].V = pw;
+    for (ULONG i = 0; i < k; i++) {
+        RtlInitEmptyUnicodeString(&us, buf, sizeof(buf));
+        if (NT_SUCCESS(RtlUnicodeStringPrintf(&us, L"%ws_%ws", Prefix, v[i].N)))
+            MwLog(A, buf, v[i].V);
+    }
 }
 
 static void R88IfEn(MW_ADAPTER *A, ULONG V)
@@ -1013,6 +1133,17 @@ static NTSTATUS R88DpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, UL
     MwLog(A, L"Dp_IfPol", n);
     Wr(H->Vop, MW_VOP_CFG_DONE, MwCfgDone(R88D_VP));
 
+    /* VP1 running and DP0 on it before the link comes up, in mainline's
+     * order (the CRTC is enabled before the DP bridge): the controller
+     * gets its pixel clock and pixels while it trains and when the stream
+     * starts. The first board run (r88-dp ef98dcb), which released VP1
+     * only after training, trained but the monitor saw no signal. */
+    Wr(H->Vop, b + R88H_VP_DSP_CTRL, r.DspCtrl);
+    R88IfEn(A, MwR88IfEnDpOn(H->R88IfEn, R88D_VP));
+    Wr(H->Vop, MW_VOP_CFG_DONE, MwCfgDone(R88D_VP));
+    Ms(20);
+    MwLog(A, L"Dp_Vp1Run", R88Vp1Frames(H));
+
     MwLog(A, L"Dp_Step", 5);
     if (D->Caps.Rev >= 0x11) {
         (void)DpcdW1(D, MW_DPCD_SET_POWER, 1);
@@ -1038,9 +1169,6 @@ static NTSTATUS R88DpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, UL
     MwLog(A, L"Dp_Video5", vid.Cfg5);
 
     MwLog(A, L"Dp_Step", 7);
-    Wr(H->Vop, b + R88H_VP_DSP_CTRL, r.DspCtrl);
-    R88IfEn(A, MwR88IfEnDpOn(H->R88IfEn, R88D_VP));
-    Wr(H->Vop, MW_VOP_CFG_DONE, MwCfgDone(R88D_VP));
     Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_VFIFO_OVF);
     Rmw(D->Ctl, MW_DP_VSAMPLE_CTRL, 0, MW_DP_VIDEO_STREAM_EN);
     Ms(40);
@@ -1048,6 +1176,8 @@ static NTSTATUS R88DpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, UL
     D->Live = TRUE;
     D->Wire = *T;
     MwLog(A, L"Dp_Status", 0);
+    MwDpReadback(A, L"DpRb");
+    D->RbPending = 2;           /* again from the poll thread, about 2 s on (DpRb2) */
     return STATUS_SUCCESS;
 
 fail:
