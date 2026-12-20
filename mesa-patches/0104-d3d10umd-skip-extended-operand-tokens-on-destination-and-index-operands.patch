@@ -1,0 +1,113 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] d3d10umd: skip extended operand tokens on destination and index operands
+
+A driver with the D3D11.1 DDI gets shaders with minimum precision
+(min16float) as they are: every operand of such a value, destinations
+and declarations too, carries an extended operand token with the
+precision (D3D11_SB_EXTENDED_OPERAND_MODIFIER, bits 14..16). The parser
+handled one on source operands only. On a destination it read the token
+as the operand's index: dcl_output o0 became output 0x8001, and
+dcl_base_output() wrote 2 MiB past the translator's output table.
+
+With UmdVideo 3 (the D3D11.1 interface in every process) explorer,
+ShellHost and TabTip crashed in a loop at logon on the TaishanPi 4M
+(maliumd_arm64.dll +0x34f00, an stp into outputs[0x8000]).
+
+Every extended token of a chain is now skipped on destination, source
+and relative index operands. Minimum precision is a hint: computing at
+full precision is what it allows.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/d3d10umd/ShaderParse.c b/src/gallium/frontends/d3d10umd/ShaderParse.c
+index 1c3ca4d..b3a033c 100644
+--- a/src/gallium/frontends/d3d10umd/ShaderParse.c
++++ b/src/gallium/frontends/d3d10umd/ShaderParse.c
+@@ -245,11 +245,33 @@ parse_operand(const unsigned **curr,
+    (*curr)++;
+ }
+ 
++/*
++ * Extended operand tokens after an operand token whose extended bit is set:
++ * skipped, every one of the chain. A driver with the D3D11.1 DDI gets them
++ * on destination and index operands too (minimum precision, min16float in
++ * HLSL: D3D11_SB_EXTENDED_OPERAND_MODIFIER with the precision in bits
++ * 14..16). Lower precision is a hint, so full precision is right; reading
++ * the token as the operand's index instead (an output index of 0x8001)
++ * wrote far outside the translator's output table and crashed explorer,
++ * ShellHost and TabTip on the TaishanPi 4M.
++ */
++static void
++skip_extended_operand(const unsigned **curr, unsigned operand_token)
++{
++   bool extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(operand_token);
++
++   while (extended) {
++      extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(**curr);
++      (*curr)++;
++   }
++}
++
+ static void
+ parse_relative_operand(const unsigned **curr,
+                        struct Shader_relative_operand *operand)
+ {
+-   assert(!DECODE_IS_D3D10_SB_OPERAND_EXTENDED(**curr));
++   unsigned token = **curr;
++
+    assert(DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(**curr) == D3D10_SB_OPERAND_4_COMPONENT);
+    assert(DECODE_D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE(**curr) == D3D10_SB_OPERAND_4_COMPONENT_SELECT_1_MODE);
+ 
+@@ -259,14 +281,14 @@ parse_relative_operand(const unsigned **curr,
+    assert(operand->type != D3D10_SB_OPERAND_TYPE_IMMEDIATE32);
+ 
+    /* Index dimension. */
+-   assert(DECODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(0, **curr) == D3D10_SB_OPERAND_INDEX_IMMEDIATE32);
++   assert(DECODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(0, token) == D3D10_SB_OPERAND_INDEX_IMMEDIATE32);
+ 
+-   if (DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr) == D3D10_SB_OPERAND_INDEX_1D) {
+-      (*curr)++;
++   (*curr)++;
++   skip_extended_operand(curr, token);
++   if (DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(token) == D3D10_SB_OPERAND_INDEX_1D) {
+       operand->index[0].imm = **curr;
+    } else {
+-      assert(DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr) == D3D10_SB_OPERAND_INDEX_2D);
+-      (*curr)++;
++      assert(DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(token) == D3D10_SB_OPERAND_INDEX_2D);
+       operand->index[0].imm = **curr;
+       (*curr)++;
+       operand->index[1].imm = **curr;
+@@ -475,8 +497,9 @@ Shader_parse_opcode(struct Shader_parser *parser,
+    /* Destination operands. */
+    for (i = 0; i < info->num_dst; i++) {
+       D3D10_SB_OPERAND_NUM_COMPONENTS num_components;
++      unsigned dst_token;
+ 
+-      assert(!DECODE_IS_D3D10_SB_OPERAND_EXTENDED(*curr));
++      dst_token = *curr;
+ 
+       num_components = DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(*curr);
+       if (num_components == D3D10_SB_OPERAND_4_COMPONENT) {
+@@ -494,6 +517,7 @@ Shader_parse_opcode(struct Shader_parser *parser,
+       }
+ 
+       parse_operand(&curr, &opcode->dst[i].base);
++      skip_extended_operand(&curr, dst_token);
+       parse_operand_index(&curr, &opcode->dst[i].base);
+    }
+ 
+@@ -572,7 +596,13 @@ Shader_parse_opcode(struct Shader_parser *parser,
+             assert(0);
+          }
+ 
++         /* and any further ones in the chain */
++         extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(*curr);
+          curr++;
++         while (extended) {
++            extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(*curr);
++            curr++;
++         }
+       }
+ 
+       parse_operand_index(&curr, &opcode->src[i].base);

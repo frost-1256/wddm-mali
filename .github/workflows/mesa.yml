@@ -18,6 +18,7 @@ on:
       - 'tools/windows/copytest.cpp'
       - 'tools/windows/vkprobe.cpp'
       - 'tools/windows/fl11test.cpp'
+      - 'tools/windows/minprectest.cpp'
       - 'tools/windows/indirecttest.cpp'
       - 'tools/windows/vdectest/**'
       - 'video/**'
@@ -589,6 +590,34 @@ jobs:
             tests/data/testsrc-352x288-2tiles.av1.ivf
             vdec-*.txt
             vdec-*.err
+
+      - name: Minimum precision shaders through the D3D11.1 interface (minprectest, 0104)
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          # A D3D11.1 driver gets min16float shaders with extended operand
+          # tokens on destinations and declarations. UmdVideo 3 gives every
+          # process that interface; explorer crashed in the parser with it
+          # on the TaishanPi 4M. Run with the D3D10.1 interface and with
+          # the D3D11.1 one; both draw, both must match.
+          $dll = (Resolve-Path out\libgallium_d3d10.dll).Path
+          New-Item -ItemType Directory -Force mp | Out-Null
+          cl /nologo /W3 /O2 /EHsc /MD tools\windows\minprectest.cpp /Fe:mp\minprectest.exe
+          if ($LASTEXITCODE) { throw 'minprectest build failed' }
+          $env:GALLIUM_DRIVER = 'softpipe'
+          $env:D3D10UMD_UMDDDI = '101'
+          $res = @{}
+          foreach ($v in '0', '3') {
+            $env:D3D10UMD_UMDVIDEO = $v
+            $p = Start-Process -FilePath (Resolve-Path mp\minprectest.exe).Path -ArgumentList "`"$dll`"" -NoNewWindow -PassThru `
+                   -RedirectStandardOutput "mp-$v.txt" -RedirectStandardError "mp-$v.err"
+            if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; $c = 'hang' } else { $c = $p.ExitCode }
+            Write-Host "===== minprectest, UmdVideo ${v}: exit $c"
+            Get-Content "mp-$v.txt", "mp-$v.err" -ErrorAction SilentlyContinue | Select-Object -Last 80 | Out-Host
+            $res[$v] = $c
+          }
+          Remove-Item Env:D3D10UMD_UMDVIDEO, Env:D3D10UMD_UMDDDI, Env:GALLIUM_DRIVER
+          foreach ($v in '0', '3') { if ($res[$v] -ne 0) { throw "minprectest with UmdVideo $v failed ($($res[$v]))" } }
 
       - name: Feature level 11_0 for Chromium's GPU process only (fl11test, UmdReportFL11)
         timeout-minutes: 15
