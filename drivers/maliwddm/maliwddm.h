@@ -175,6 +175,9 @@ typedef struct _MW_DP {
     ULONG DclkKhz;
     ULONG Starts, RbPending;    /* MwDpStart calls (RK3588); poll-thread readbacks left (DpRb2) */
     ULONG AuxResets, GoneMisses; /* RK3588: AUX block resets while the sink was gone, polls without it */
+    ULONG AuxLast;              /* AUX_STATUS of the last transfer; bit 31: no reply event (GENERAL_INTERRUPT) */
+    ULONG PollNt, PollPow;      /* the presence poll's AUX status, MwDpPowerBits */
+    ULONG LastGoneAux, LastGoneNt, LastGonePow, LastGoneGrf, LastGoneHpd;
     UCHAR Dpcd[16];
     MW_DP_CAPS Caps;
     MW_DP_TRAIN Train;
@@ -1136,6 +1139,8 @@ void MwDpPark(MW_ADAPTER *A);
 void MwDpUnmap(MW_ADAPTER *A);
 void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix);
 void MwDpAuxRecover(MW_ADAPTER *A);
+ULONG MwDpPowerBits(MW_ADAPTER *A);
+ULONG MwDpGoneState(MW_ADAPTER *A, ULONG *Hpd);
 BOOLEAN MwDpRefreshCaps(MW_ADAPTER *A);
 ULONG MwHdmiVpRawStatus(MW_ADAPTER *A);
 

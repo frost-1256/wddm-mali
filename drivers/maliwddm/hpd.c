@@ -605,14 +605,35 @@ static void DpPoll(MW_ADAPTER *A)
     Unlock(&H->HwLock);
     if (there == D->Connected) {
         D->Misses = 0;
-        /* RK3588, the sink gone: every 5 s without an AUX answer the AUX
-         * block is reset, in case it, not the sink, stopped answering. A
-         * pulled adapter (no alt mode any more) just stays gone. */
-        if (!there && D->R88 && ++D->GoneMisses % 5 == 0) {
+        /* RK3588, the sink gone: every 5 s without an AUX answer DP0 is
+         * reset (MwDpAuxRecover), in case it, not the sink, stopped
+         * answering. A pulled adapter (no alt mode any more) just stays
+         * gone. Trace, each when it changes: Dp_GoneAux (AuxLast),
+         * Dp_GoneNt (the poll's status), Dp_GonePow (MwDpPowerBits),
+         * Dp_GoneGrf (VO0_GRF_CON0), Dp_GoneHpd (HPD_STATUS); every 10th
+         * poll Dp_GonePolls; Dp_AuxResets at each reset. */
+        if (!there && D->R88) {
+            ULONG grf, hpd;
+            ++D->GoneMisses;
             Lock(&H->HwLock);
-            if (!H->Busy)
+            grf = MwDpGoneState(A, &hpd);
+            if (D->GoneMisses % 5 == 0 && !H->Busy)
                 MwDpAuxRecover(A);
             Unlock(&H->HwLock);
+            if (D->AuxLast != D->LastGoneAux)
+                MwLog(A, L"Dp_GoneAux", D->LastGoneAux = D->AuxLast);
+            if (D->PollNt != D->LastGoneNt)
+                MwLog(A, L"Dp_GoneNt", D->LastGoneNt = D->PollNt);
+            if (D->PollPow != D->LastGonePow)
+                MwLog(A, L"Dp_GonePow", D->LastGonePow = D->PollPow);
+            if (grf != D->LastGoneGrf)
+                MwLog(A, L"Dp_GoneGrf", D->LastGoneGrf = grf);
+            if (hpd != D->LastGoneHpd)
+                MwLog(A, L"Dp_GoneHpd", D->LastGoneHpd = hpd);
+            if (D->GoneMisses % 10 == 0)
+                MwLog(A, L"Dp_GonePolls", D->GoneMisses);
+            if (D->GoneMisses % 5 == 0)
+                MwLog(A, L"Dp_AuxResets", D->AuxResets);
         }
         return;
     }
@@ -629,6 +650,14 @@ static void DpPoll(MW_ADAPTER *A)
         Unlock(&H->HwLock);
         MwLog(A, L"Dp_AuxResets", D->AuxResets);
         D->GoneMisses = 0;
+    }
+    if (!there) {
+        /* Gone: the per-poll trace above starts again from here. */
+        D->GoneMisses = 0;
+        D->LastGoneAux = D->LastGoneNt = D->LastGonePow = D->LastGoneGrf = D->LastGoneHpd = 0xFFFFFFFEu;
+        MwLog(A, L"Dp_AuxResets", D->AuxResets);
+        MwLog(A, L"Dp_GoneAux", D->AuxLast);
+        MwLog(A, L"Dp_GoneNt", D->PollNt);
     }
     D->Connected = there;
     D->Changes++;

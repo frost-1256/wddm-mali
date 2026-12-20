@@ -111,10 +111,15 @@ static NTSTATUS AuxOnce(MW_DP *D, ULONG Type, ULONG Addr, UCHAR *Buf, ULONG Len,
             break;
         Us(10);
     }
-    Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_AUX_REPLY | MW_DP_GEN_INT_AUX_INVAL);
-    if (w == 1000)
+    if (w == 1000) {
+        /* No reply event at all: bit 31 and GENERAL_INTERRUPT as it was. */
+        D->AuxLast = 0x80000000u | (Rd(D->Ctl, MW_DP_GEN_INT) & 0xFFFF);
+        Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_AUX_REPLY | MW_DP_GEN_INT_AUX_INVAL);
         return STATUS_IO_TIMEOUT;
+    }
+    Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_AUX_REPLY | MW_DP_GEN_INT_AUX_INVAL);
     st = Rd(D->Ctl, MW_DP_AUX_STATUS);
+    D->AuxLast = st;
     if (MW_AUX_TIMEOUT(st))
         return STATUS_IO_TIMEOUT;
     *Reply = MW_AUX_REPLY(st);
@@ -532,27 +537,80 @@ BOOLEAN MwDpSinkThere(MW_ADAPTER *A)
 {
     MW_DP *D = &A->Hdmi.Dp;
     UCHAR c = 0;
+    NTSTATUS st;
 
-    if (!D->Present || !Powered(A))
+    D->PollPow = D->R88 ? MwDpPowerBits(A) : 0;
+    if (!D->Present || !Powered(A)) {
+        D->PollNt = (ULONG)STATUS_DEVICE_NOT_READY;
         return FALSE;
-    if (!NT_SUCCESS(Aux(D, MW_AUX_NATIVE_READ, MW_DPCD_SINK_COUNT, &c, 1, 2)))
+    }
+    st = Aux(D, MW_AUX_NATIVE_READ, MW_DPCD_SINK_COUNT, &c, 1, 2);
+    D->PollNt = (ULONG)st;
+    if (!NT_SUCCESS(st))
         return FALSE;
     return !(D->Dpcd[5] & 1) || (c & 0xBF) != 0;
 }
 
-/* RK3588: the AUX block reset (DW_DP_SOFT_RESET_CTRL AUX_RESET) and its
- * reply event enabled again, for a sink that stopped answering (the DP
- * cable behind the adapter pulled). The link and video registers are not
- * touched. HwLock held. */
+/* RK3588: why Powered() says no, a bit each: 1 PD_VO0 off, 2 pclk_vo0_root
+ * gated, 4 pclk_dp0 gated, 8 PHY0's PMA in reset; 0 all fine. */
+ULONG MwDpPowerBits(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG v = 0;
+
+    if (H->Pmu == NULL || H->Cru == NULL)
+        return 0x80000000u;
+    if (!(Rd(H->Pmu, R88H_PMU_REPAIR_STATUS) & R88D_PD_VO0))
+        v |= 1;
+    if (Rd(H->Cru, R88H_CRU_GATE(R88D_GATE_VO0)) & R88D_GATE_BUS_VO0)
+        v |= 2;
+    if (Rd(H->Cru, R88H_CRU_GATE(R88D_GATE_DP0)) & R88D_GATE_BUS_DP0)
+        v |= 4;
+    if (Rd(H->Cru, R88D_PMA_RST) & R88D_PMA_RST_BIT)
+        v |= 8;
+    return v;
+}
+
+/* RK3588, the sink gone, for the trace: VO0_GRF_CON0 (lanes, AUX polarity,
+ * the forced HPD) and DP0's HPD_STATUS, 0xFFFFFFFF when they cannot be
+ * read. HwLock held. */
+ULONG MwDpGoneState(MW_ADAPTER *A, ULONG *Hpd)
+{
+    MW_DP *D = &A->Hdmi.Dp;
+
+    *Hpd = 0xFFFFFFFFu;
+    if (!D->R88 || !D->Present || !Powered(A))
+        return 0xFFFFFFFFu;
+    *Hpd = Rd(D->Ctl, MW_DP_HPD_STATUS);
+    return Rd(D->Grf, R88D_VO0_GRF_CON0) & 0xFFFF;
+}
+
+/* RK3588, for a sink that stopped answering (the DP cable behind the
+ * adapter pulled): DP0's gates opened again, then with DP parked the whole
+ * controller reset (DW_DP_SOFT_RESET_CTRL CONTROLLER_RESET, as mainline's
+ * dw_dp_reset), else only its AUX block; fast link training off and the
+ * AUX reply event on again. The mode set programs the rest. HwLock held. */
 void MwDpAuxRecover(MW_ADAPTER *A)
 {
     MW_DP *D = &A->Hdmi.Dp;
 
-    if (!D->R88 || !D->Present || !Powered(A))
+    MW_HDMI *H = &A->Hdmi;
+    ULONG bit;
+
+    if (!D->R88 || !D->Present || H->Cru == NULL)
         return;
-    Rmw(D->Ctl, MW_DP_SOFT_RESET, 1u << 4, 1u << 4);
+    /* Gates closed by someone since start: open them again. */
+    Wr(H->Cru, R88H_CRU_GATE(R88D_GATE_VO0), R88D_GATE_VO0_MASK << 16);
+    Wr(H->Cru, R88H_CRU_GATE(R88D_GATE_DP0), R88D_GATE_DP0_MASK << 16);
+    if (!Powered(A))
+        return;
+    /* Parked (no stream): the whole controller, as mainline's dw_dp_reset
+     * after a disable; while a stream runs only the AUX block. */
+    bit = D->Live ? (1u << 4) : 1u;
+    Rmw(D->Ctl, MW_DP_SOFT_RESET, bit, bit);
     Us(10);
-    Rmw(D->Ctl, MW_DP_SOFT_RESET, 1u << 4, 0);
+    Rmw(D->Ctl, MW_DP_SOFT_RESET, bit, 0);
+    Rmw(D->Ctl, MW_DP_CCTL, MW_DP_CCTL_FAST_LT, 0);
     Rmw(D->Ctl, MW_DP_GEN_INT_EN, 0, MW_DP_GEN_INT_AUX_REPLY);
     Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_AUX_REPLY | MW_DP_GEN_INT_AUX_INVAL);
     D->AuxResets++;
