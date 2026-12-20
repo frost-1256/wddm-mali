@@ -106,7 +106,7 @@
 MW_HC_INLINE mwh_u32 MwR88PllKhz(mwh_u32 Con0, mwh_u32 Con1, mwh_u32 Con2)
 {
     mwh_u32 m = Con0 & 0x3FF, p = Con1 & 0x3F, s = (Con1 >> 6) & 7;
-    long long k = (short)(Con2 & 0xFFFF);
+    long long k = (short)(Con2 & 0xFFFF);      /* s16, over p * 65536: rockchip_rk3588_pll_recalc_rate */
     long long f;
 
     if (m < 64 || p == 0)
