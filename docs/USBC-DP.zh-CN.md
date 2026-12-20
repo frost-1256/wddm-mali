@@ -2,7 +2,7 @@
 
 [English](USBC-DP.md) | 简体中文
 
-2026-11-26 起在本仓库和 edk2-rk3576 的 `main` 上。RK3576 的 DisplayPort 控制器通过 USB-C 口（DisplayPort Alt Mode）驱动一台显示器，在 Windows 11 23H2 下作为 HDMI 旁边的第二块屏。两边默认都关闭。**都还没有在板子上跑过。**
+2026-11-26 起在本仓库和 edk2-rk3576 的 `main` 上。RK3576 的 DisplayPort 控制器通过 USB-C 口（DisplayPort Alt Mode）驱动一台显示器，在 Windows 11 23H2 下作为 HDMI 旁边的第二块屏。两边默认都关闭。**RK3576 上还没有在板子上跑过**；RK3588 部分（见下）已板测。
 
 代码：`drivers/maliwddm/dp_calc.h`（算术部分，由 `tests/dp-host` 检查）、`dp.c`（硬件操作）、`hpd.c`（设置里的 `UsbcDp`、子设备、VidPN、`DpDualCommit`、`DpPoll`）、`scanout.c`（把 DP 的帧缓冲加进 VOP2 IOMMU）。固件部分见 edk2-rk3576 的 `docs/usbc-dp.md`。
 
@@ -132,7 +132,7 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 
 ## RK3588（JLCLab (LCKFB) TaishanPi 4M）
 
-分支 `r88-dp`，未上板。固件：edk2-rk3588 fork 的 `master`（v1.1-tspi4m.1 起）开机进入 alt mode 并在 ExitBootServices 保留。
+2026-12-20 在 TaishanPi 4M 上板测通过，默认关闭（`UsbcDp` 1）。开机前插好转接器，开机后重新插拔需要重启。固件：edk2-rk3588 fork 的 `master`（v1.1-tspi4m.1 起）开机进入 alt mode 并在 ExitBootServices 保留。
 驱动：DP0（0xFDE50000，quad pixel）在 VP1 上经 Esmart1 输出，dclk 取 GPLL/CPLL 整数分频，lane 数取固件和显示器都支持的（pin C 为 4）。
 HDMI 启动时是第二个源；DSI 启动且 HdmiExtend 时是第三个源（屏 VP2、HDMI VP0、DP VP1）。
 细节和 trace 名见英文版 RK3588 一节，上板测试见 [USBC-DP-RK3588-TEST.zh.md](USBC-DP-RK3588-TEST.zh.md)。

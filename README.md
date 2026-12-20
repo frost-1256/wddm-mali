@@ -34,9 +34,12 @@ milestones ran on the ArmSoM CM5-IO. Switches and defaults:
 | Feature level 11_0 for Chromium's video decoder (`UmdReportFL11`) | board-tested, on by default | [CHROMIUM-VIDEO.md](docs/CHROMIUM-VIDEO.md) |
 | OpenCL (rusticl) | board-tested | [OPENCL.md](docs/OPENCL.md) |
 | Vulkan 1.0 (panvk, not conformant, opt-in) | board-tested, windows at about 6 frames a second | [VULKAN.md](docs/VULKAN.md) |
-| DisplayPort over USB-C as a second display (`UsbcDp`) | off by default, not board-tested | [USBC-DP.md](docs/USBC-DP.md) |
+| DisplayPort over USB-C as a second display (`UsbcDp`) | off by default; board-tested on the RK3588 only | [USBC-DP.md](docs/USBC-DP.md) |
 | RK3566 (TaishanPi 1M, `RKCP6402`): rendering on the Mali-G52 2EE; the DSI screen and HDMI (up to 1080p, hot-plug) as two displays, each frame copied by the CPU | board-tested (Windows 11 22631) | [RK3566.md](docs/RK3566.md) |
-| RK3588 (TaishanPi 4M, `RKCP7410`): rendering on the Mali-G610 (CSF), the desktop composed on the GPU; the display stays at the firmware's mode, no hot-plug yet; FurMark runs without GPU resets at 750 MHz, still work in progress | board-tested (Windows 11 26H2) | [G610-M4.md](docs/G610-M4.md), [G610-M6.md](docs/G610-M6.md) |
+| RK3588 (TaishanPi 4M, `RKCP7410`): rendering on the Mali-G610 (CSF), the desktop composed on the GPU; FurMark runs without GPU resets at 750 MHz; work in progress | board-tested (Windows 11 26H2) | [G610-M4.md](docs/G610-M4.md), [G610-M6.md](docs/G610-M6.md) |
+| RK3588 displays: hot-plug on HDMI0 and HDMI1; DSI screen and HDMI as an extended desktop (on by default), touch on the screen. The screen cannot rotate while a second display is on; no Duplicate with the screen | board-tested (Windows 11 26H2) | [HDMI-HPD.md](docs/HDMI-HPD.md), [DUAL-DISPLAY.md](docs/DUAL-DISPLAY.md) |
+| RK3588 DisplayPort over USB-C (`UsbcDp` 1, off by default): adapter in before power-on; after replugging it, reboot | board-tested (Windows 11 26H2) | [USBC-DP.md](docs/USBC-DP.md) |
+| RK3588 video decode through D3D11 (Edge, Chrome, ffmpeg): H.264, HEVC Main, VP9 profile 0; needs the firmware option "Video decoder (experimental)". AV1, 10-bit and VP9 under 32x32 px decode in software | board-tested (Windows 11 26H2) | [VIDEO-DECODE.md](docs/VIDEO-DECODE.md) |
 
 Known limit: a heavy program makes the whole desktop wait.
 After a board test, update this table: it is the one place that says what works.

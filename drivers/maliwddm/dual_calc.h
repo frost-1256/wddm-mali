@@ -413,6 +413,37 @@ MW_HC_INLINE unsigned MwDclkWrites(unsigned Vp, unsigned Parent, unsigned Div, M
     return n;
 }
 
+/* The order a commit binds its sources in (hpd.c DualBind), from each
+ * source's target (MwDualMapN): first every source without a path, then
+ * the others, each group by source number. A source losing its path lets
+ * go of its window before another source is put on it, so nothing left of
+ * the old binding (a flip, a window put back on its framebuffer) can land
+ * in the window the other source has now. Sources entries in Order. */
+MW_HC_INLINE void MwDualBindOrder(const mwh_u8 *Tgt, unsigned Sources, mwh_u8 *Order)
+{
+    unsigned k = 0;
+
+    for (unsigned s = 0; s < Sources; s++)
+        if (Tgt[s] == MW_DUAL_NONE)
+            Order[k++] = (mwh_u8)s;
+    for (unsigned s = 0; s < Sources; s++)
+        if (Tgt[s] != MW_DUAL_NONE)
+            Order[k++] = (mwh_u8)s;
+}
+
+/* ---- an extra source's vsync ----
+ *
+ * The target an extra source's vsync is reported on (command.c SyncVsync),
+ * from one reading of its Active and Target: DualBind changes them from
+ * another processor, and a source losing its path goes Active 0, Target
+ * MW_DUAL_NONE, so two separate reads could see Active 1 with Target
+ * MW_DUAL_NONE. MW_DUAL_NONE: report nothing (inactive, or not one of the
+ * Targets the adapter has). */
+MW_HC_INLINE unsigned MwDualVsyncTarget(int Active, unsigned Target, unsigned Targets)
+{
+    return (Active && Target < Targets) ? Target : MW_DUAL_NONE;
+}
+
 /* ---- which source a primary belongs to ---- */
 
 typedef struct _MW_DUAL_SRCSIZE {
@@ -466,4 +497,18 @@ MW_HC_INLINE int MwDualCloneOk(const MW_DUAL_PATH *P, unsigned N)
     else
         return 0;
     return P[panel ^ 1].RotIdentity != 0;
+}
+
+/* By the source the runtime created it for, when that is known (IdPlus1:
+ * VidPnSourceId + 1, 0 not known): that source while it has a path, else
+ * 0 as for a size no active source has. Not known (a primary the UMD
+ * created): by size, MwDualSourceOfN. */
+MW_HC_INLINE unsigned MwDualSourceOfId(unsigned IdPlus1, unsigned W, unsigned H, const MW_DUAL_SRCSIZE *S,
+                                       unsigned N)
+{
+    if (IdPlus1 != 0) {
+        unsigned src = IdPlus1 - 1;
+        return (src != 0 && src < N && src < MW_DUAL_SOURCES_MAX && S[src].Active) ? src : 0u;
+    }
+    return MwDualSourceOfN(W, H, S, N);
 }

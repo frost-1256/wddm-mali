@@ -611,6 +611,7 @@ static void DpPoll(MW_ADAPTER *A)
     if (D->RbPending != 0 && --D->RbPending == 0 && D->Live && !H->Busy)
         MwDpReadback(A, L"DpRb2");
     Unlock(&H->HwLock);
+    MwDpReadbackLog(A);         /* the trace written outside HwLock */
     if (there == D->Connected) {
         D->Misses = 0;
         /* RK3588, the sink gone: every 5 s without an AUX answer DP0 is
@@ -655,6 +656,14 @@ static void DpPoll(MW_ADAPTER *A)
         Lock(&H->HwLock);
         (void)MwDpRefreshCaps(A);
         (void)MwDpReadEdid(A);
+        /* RK3588: VP1 still running for a path Windows kept (no commit
+         * need follow, and ApplyDp would find the timing already on the
+         * wire): the new sink's link trained now (dp.c MwDpRetrain). */
+        if (D->R88 && D->Live && !H->Busy) {
+            InterlockedExchange(&H->Busy, 1);
+            (void)MwDpRetrain(A);
+            InterlockedExchange(&H->Busy, 0);
+        }
         Unlock(&H->HwLock);
         MwLog(A, L"Dp_AuxResets", D->AuxResets);
         D->GoneMisses = 0;
@@ -2186,7 +2195,21 @@ static void DualBind(MW_ADAPTER *A, ULONG Src, ULONG Target, UINT W, UINT H2, co
             A->PathActive = FALSE;
             A->CommitsNoPath++;
         } else {
+            /* Its window is let go of too. First back on the source's own
+             * framebuffer (entered at its own address), if it shows a
+             * primary: the window may stay as it is (everything switched
+             * off) and must not be left on an IO address at a stop or D3.
+             * Pathless sources are unbound before any other is bound
+             * (MwDualBindOrder), so the window is still this source's.
+             * Then WinMst 0 stops MwScanXFlip (MwScanXWhy says off) and
+             * MwScanXToFb, which would otherwise still write this
+             * source's addresses into a window another source is given. */
+            MwScanXToFb(A, x);
             x->Active = FALSE;
+            x->WinMst = 0;
+            x->WinCfg = 0;
+            KeMemoryBarrier();
+            x->Showing = FALSE;
             x->Target = MW_DUAL_NONE;
         }
         return;
@@ -2314,7 +2337,38 @@ static NTSTATUS ApplyDp(MW_ADAPTER *A, const MW_TIMING *T)
     st = MwDpModeSet(A, T, D->ResPa.LowPart, (ULONG)T->HDisplay * 4);
     InterlockedExchange(&H->Busy, 0);
     Unlock(&H->HwLock);
+    MwDpReadbackLog(A);         /* RK3588: the mode set's readback (DpRb), outside HwLock */
     MwLog(A, L"Dp_ModeSet", (ULONG)T->HDisplay << 16 | T->VDisplay);
+    return st;
+}
+
+/* RK3588: DP's part of a commit, done before the panel's and HDMI's (VP1
+ * shares nothing with VP0 and VP2 here), so that a DP failure returns
+ * with them still as the old VidPN has them. DpT NULL: DP parked if it
+ * runs. A failed DP mode set leaves DP parked; the timing it had is set
+ * again if it had one (best effort), since Windows keeps the old VidPN.
+ * Trace: Dp_Restore (its status). */
+static NTSTATUS DualDp(MW_ADAPTER *A, const MW_TIMING *DpT)
+{
+    MW_HDMI *H = &A->Hdmi;
+    MW_DP *D = &H->Dp;
+    MW_TIMING prev = D->Wire;
+    BOOLEAN live = D->Live;
+    NTSTATUS st;
+
+    if (DpT == NULL) {
+        if (D->Live) {
+            Lock(&H->HwLock);
+            InterlockedExchange(&H->Busy, 1);
+            MwDpPark(A);
+            InterlockedExchange(&H->Busy, 0);
+            Unlock(&H->HwLock);
+        }
+        return STATUS_SUCCESS;
+    }
+    st = ApplyDp(A, DpT);
+    if (!NT_SUCCESS(st) && live && prev.Clock != 0 && !D->Live && !MwTimingEqual(&prev, DpT))
+        MwLog(A, L"Dp_Restore", (ULONG)ApplyDp(A, &prev));
     return st;
 }
 
@@ -2336,6 +2390,7 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
         MW_TIMING T;
     } use[2];
     MW_DUAL_PATH p[2];
+    mwh_u8 order[MW_DUAL_SOURCES];
     MW_TIMING m[MW_HDMI_MODES];
     ULONG n = 0, hdmiSrc = 0;
     const MW_TIMING *hdmiT = NULL, *dpT = NULL;
@@ -2406,6 +2461,16 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
         MwLog(A, L"CommitNoPath", 0);
         return STATUS_SUCCESS;
     }
+    /* RK3588: DP first (DualDp), so that its failure leaves HDMI as the
+     * old VidPN has it. The RK3576 keeps its order: HDMI, then DP. */
+    if (H->R88) {
+        st = DualDp(A, dpT);
+        if (!NT_SUCCESS(st)) {
+            H->DualFails++;
+            MwLog(A, L"Dp_CommitStatus", (ULONG)st);
+            return st;
+        }
+    }
     if (hdmiT != NULL) {
         st = ApplyHdmi(A, hdmiT, hdmiSrc, TRUE);
         if (!NT_SUCCESS(st)) {
@@ -2414,22 +2479,28 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
             return st;
         }
     }
-    if (dpT != NULL) {
+    if (!H->R88 && dpT != NULL) {
         st = ApplyDp(A, dpT);
         if (!NT_SUCCESS(st)) {
             H->DualFails++;
             MwLog(A, L"Dp_CommitStatus", (ULONG)st);
             return st;
         }
-    } else if (H->Dp.Live) {
+    } else if (!H->R88 && H->Dp.Live) {
         Lock(&H->HwLock);
         InterlockedExchange(&H->Busy, 1);
         MwDpPark(A);
         InterlockedExchange(&H->Busy, 0);
         Unlock(&H->HwLock);
     }
-    for (ULONG s = 0; s < MW_DUAL_SOURCES; s++) {
-        ULONG i = 0;
+    /* Pathless sources first (dual_calc.h MwDualBindOrder). */
+    {
+        mwh_u8 map[MW_DUAL_SOURCES];
+        MwDualMap(p, n, map);
+        MwDualBindOrder(map, MW_DUAL_SOURCES, order);
+    }
+    for (ULONG k = 0; k < MW_DUAL_SOURCES; k++) {
+        ULONG s = order[k], i = 0;
         while (i < n && use[i].Src != s)
             i++;
         if (i == n)
@@ -2460,6 +2531,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         BOOLEAN Clone;          /* HdmiDuplicate: the second display of a clone, no source of its own */
     } use[MW_DUAL_SOURCES_MAX];
     MW_DUAL_PATH p[MW_DUAL_SOURCES_MAX];
+    mwh_u8 order[MW_DUAL_SOURCES_MAX];
     MW_TIMING m[MW_HDMI_MODES];
     ULONG n = 0, before = H->PanelVp, after, hdmiSrc = 0, nsrc = H->Sources3 ? 3u : MW_DUAL_SOURCES, dual;
     ULONG cs, cloneTgt = MW_DUAL_NONE, prevClone = H->Clone ? H->CloneTgt : MW_DUAL_NONE;
@@ -2582,6 +2654,18 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         MwLog(A, L"CommitNoPath", 0);
         return STATUS_SUCCESS;
     }
+    /* RK3588 UsbcDp: DP on VP1 at its timing, or parked without a path,
+     * before the panel's steps and HDMI (DualDp): a DP failure then
+     * returns with those as the old VidPN has them. */
+    if (H->Dp.On) {
+        st = DualDp(A, dpT);
+        if (!NT_SUCCESS(st)) {
+            H->DualFails++;
+            MwLog(A, L"Dual_Fails", H->DualFails);
+            MwLog(A, L"Dual_CommitStatus", (ULONG)st);
+            return st;
+        }
+    }
     st = DualSteps(A, after, hdmiOn, hdmiT, hdmiSrc);
     if (!NT_SUCCESS(st)) {
         /* Windows keeps the VidPN it had. If the panel was on VP0 and is not
@@ -2596,22 +2680,6 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         return st;
     }
     MwLog(A, L"Dual_PanelVp", H->PanelVp);
-    /* RK3588 UsbcDp: DP on VP1 at its timing, or parked without a path. */
-    if (dpT != NULL) {
-        st = ApplyDp(A, dpT);
-        if (!NT_SUCCESS(st)) {
-            H->DualFails++;
-            MwLog(A, L"Dual_Fails", H->DualFails);
-            MwLog(A, L"Dual_CommitStatus", (ULONG)st);
-            return st;
-        }
-    } else if (H->Dp.On && H->Dp.Live) {
-        Lock(&H->HwLock);
-        InterlockedExchange(&H->Busy, 1);
-        MwDpPark(A);
-        InterlockedExchange(&H->Busy, 0);
-        Unlock(&H->HwLock);
-    }
     /* RK3588: the panel in use is lit, window and backlight, whatever the
      * steps were (a panel that stayed on its port runs none), unless
      * Windows has its child powered down. Trace: R88_PanelLit. */
@@ -2636,9 +2704,15 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
                 CloneUnscale(A, prevClone, &use[i].T);
 
     /* The sources onto their targets: a source without a path is off (the
-     * clone's second display has none). */
-    for (ULONG s = 0; s < nsrc; s++) {
-        ULONG i = 0;
+     * clone's second display has none). Pathless sources first
+     * (dual_calc.h MwDualBindOrder). */
+    {
+        mwh_u8 map[MW_DUAL_SOURCES_MAX];
+        MwDualMapN(p, n, map, nsrc);
+        MwDualBindOrder(map, nsrc, order);
+    }
+    for (ULONG k = 0; k < nsrc; k++) {
+        ULONG s = order[k], i = 0;
         while (i < n && (use[i].Src != s || use[i].Clone))
             i++;
         if (i == n)
@@ -2706,11 +2780,13 @@ NTSTATUS MwDualVisibility(MW_ADAPTER *A, ULONG Src, BOOLEAN Visible)
     return STATUS_SUCCESS;
 }
 
-/* Which source a primary is for, by its size (dual_calc.h MwDualSourceOf,
- * MwDualSourceOfN with three sources). 0 without HdmiExtend. Any IRQL. */
+/* Which source a primary is for: the one the runtime created it for
+ * (MW_ALLOC_SRC_*, memory.c), else by its size (dual_calc.h
+ * MwDualSourceOfId). 0 without HdmiExtend. Any IRQL. */
 ULONG MwDualSourceOfAlloc(MW_ADAPTER *A, const MW_ALLOCATION *P)
 {
     MW_DUAL_SRCSIZE s[MW_DUAL_SOURCES_MAX];
+    ULONG id;
 
     if (!A->Hdmi.Extend || P == NULL)
         return 0;
@@ -2720,12 +2796,15 @@ ULONG MwDualSourceOfAlloc(MW_ADAPTER *A, const MW_ALLOCATION *P)
     s[1].Active = A->Hdmi.S2.Active;
     s[1].W = A->Hdmi.S2.Width;
     s[1].H = A->Hdmi.S2.Height;
-    if (!A->Hdmi.Sources3)
-        return MwDualSourceOf(P->Width, P->Height, s);
-    s[2].Active = A->Hdmi.S3.Active;
+    s[2].Active = A->Hdmi.Sources3 && A->Hdmi.S3.Active;
     s[2].W = A->Hdmi.S3.Width;
     s[2].H = A->Hdmi.S3.Height;
-    return MwDualSourceOfN(P->Width, P->Height, s, 3);
+    /* The source memory.c noted at creation (the VidPN's, so through the
+     * swap as it stands now, MwSrcIn), else by size. */
+    id = (P->Flags & MW_ALLOC_SRC_MASK) >> MW_ALLOC_SRC_SHIFT;
+    if (id != 0)
+        id = MwSrcIn(A, id - 1) + 1;
+    return MwDualSourceOfId(id, P->Width, P->Height, s, A->Hdmi.Sources3 ? 3u : MW_DUAL_SOURCES);
 }
 
 /* One extra source's copy, CopyLock held: the current primary scanned out

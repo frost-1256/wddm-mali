@@ -403,6 +403,54 @@ static void test_source_of(void)
     CHECK(MwDualSourceOf(2560, 1440, s) == 0, "same size on both: source 0");
 }
 
+static void test_vsync_target(void)
+{
+    CHECK(MwDualVsyncTarget(1, 1, 2) == 1, "active source: its target");
+    CHECK(MwDualVsyncTarget(0, 1, 2) == MW_DUAL_NONE, "inactive: none");
+    CHECK(MwDualVsyncTarget(1, MW_DUAL_NONE, 2) == MW_DUAL_NONE, "active read before the unbind, target after: none");
+    CHECK(MwDualVsyncTarget(1, 2, 2) == MW_DUAL_NONE, "a target the adapter does not have: none");
+    CHECK(MwDualVsyncTarget(1, 2, 3) == 2, "three targets: DP's");
+}
+
+static void test_bind_order(void)
+{
+    mwh_u8 t[3], o[3];
+
+    t[0] = 1; t[1] = MW_DUAL_NONE; t[2] = 0;
+    MwDualBindOrder(t, 3, o);
+    CHECK(o[0] == 1 && o[1] == 0 && o[2] == 2, "pathless source 1 first, then 0 and 2");
+    t[0] = MW_DUAL_NONE; t[1] = MW_DUAL_NONE; t[2] = 2;
+    MwDualBindOrder(t, 3, o);
+    CHECK(o[0] == 0 && o[1] == 1 && o[2] == 2, "two pathless, by number");
+    t[0] = 0; t[1] = 1;
+    MwDualBindOrder(t, 2, o);
+    CHECK(o[0] == 0 && o[1] == 1, "all bound: source order as before");
+    t[0] = MW_DUAL_NONE; t[1] = MW_DUAL_NONE;
+    MwDualBindOrder(t, 2, o);
+    CHECK(o[0] == 0 && o[1] == 1, "none bound: source order as before");
+}
+
+static void test_source_of_id(void)
+{
+    MW_DUAL_SRCSIZE s[3] = { { 1, 800, 1280 }, { 1, 1920, 1080 }, { 1, 1920, 1080 } };
+
+    CHECK(MwDualSourceOfId(0, 1920, 1080, s, 3) == 0, "not known, two of the size: by size, source 0");
+    CHECK(MwDualSourceOfId(2, 1920, 1080, s, 3) == 1 && MwDualSourceOfId(3, 1920, 1080, s, 3) == 2,
+          "known: HDMI and DP of the same size told apart");
+    CHECK(MwDualSourceOfId(1, 1920, 1080, s, 3) == 0, "known source 0");
+    CHECK(MwDualSourceOfId(3, 1920, 1080, s, 2) == 0, "a source the adapter does not have: 0");
+    CHECK(MwDualSourceOfId(9, 1920, 1080, s, 3) == 0, "out of range: 0");
+    s[2].Active = 0;
+    CHECK(MwDualSourceOfId(3, 1920, 1080, s, 3) == 0, "known source without a path: 0, as by size");
+    CHECK(MwDualSourceOfId(0, 1920, 1080, s, 3) == 1, "not known, one active of the size: by size");
+    {
+        MW_DUAL_SRCSIZE t[2] = { { 1, 800, 1280 }, { 1, 2560, 1440 } };
+        CHECK(MwDualSourceOfId(0, 2560, 1440, t, 2) == MwDualSourceOf(2560, 1440, t) &&
+                  MwDualSourceOfId(0, 800, 1280, t, 2) == MwDualSourceOf(800, 1280, t),
+              "two sources, not known: MwDualSourceOf's answers");
+    }
+}
+
 int main(void)
 {
     test_vp2_against_vendor();
@@ -414,6 +462,9 @@ int main(void)
     test_rk3588_topologies();
     test_clone();
     test_source_of();
+    test_vsync_target();
+    test_bind_order();
+    test_source_of_id();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

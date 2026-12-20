@@ -159,6 +159,13 @@ typedef struct _MW_SRC2 {
  * Alt Mode. Setting is the Device Parameter (0 by default); On says the DP
  * child and the second source were reported. With Setting 0 none of this
  * is used and nothing is mapped. */
+/* One value of dp.c's readback (MwDpReadback): its trace name and value. */
+#define MW_DP_RB_MAX 72
+typedef struct _MW_DP_RBV {
+    PCWSTR N;
+    ULONG V;
+} MW_DP_RBV;
+
 typedef struct _MW_DP {
     BOOLEAN Setting, On;
     BOOLEAN Present;            /* the firmware's alt mode is there and the sink's DPCD answered */
@@ -178,6 +185,11 @@ typedef struct _MW_DP {
     ULONG AuxLast;              /* AUX_STATUS of the last transfer; bit 31: no reply event (GENERAL_INTERRUPT) */
     ULONG PollNt, PollPow;      /* the presence poll's AUX status, MwDpPowerBits */
     ULONG LastGoneAux, LastGoneNt, LastGonePow, LastGoneGrf, LastGoneHpd;
+    /* RK3588: the last readback (MwDpReadback, HwLock), RbN values with
+     * RbPrefix, until MwDpReadbackLog writes them out; RbN 0 none. */
+    MW_DP_RBV Rb[MW_DP_RB_MAX];
+    ULONG RbN;
+    PCWSTR RbPrefix;
     UCHAR Dpcd[16];
     MW_DP_CAPS Caps;
     MW_DP_TRAIN Train;
@@ -1163,7 +1175,9 @@ NTSTATUS MwDpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitc
 void MwDpPark(MW_ADAPTER *A);
 void MwDpUnmap(MW_ADAPTER *A);
 void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix);
+void MwDpReadbackLog(MW_ADAPTER *A);
 void MwDpAuxRecover(MW_ADAPTER *A);
+NTSTATUS MwDpRetrain(MW_ADAPTER *A);
 ULONG MwDpPowerBits(MW_ADAPTER *A);
 ULONG MwDpGoneState(MW_ADAPTER *A, ULONG *Hpd);
 BOOLEAN MwDpRefreshCaps(MW_ADAPTER *A);

@@ -374,6 +374,7 @@ NTSTATUS APIENTRY MwDescribeAllocation(IN_CONST_HANDLE hAdapter, DXGKARG_DESCRIB
 {
     MW_ALLOCATION *alloc = (MW_ALLOCATION *)Arg->hAllocation;
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
+    ULONG dsrc;
 
     Arg->Width = alloc->Width;
     Arg->Height = alloc->Height;
@@ -387,12 +388,13 @@ NTSTATUS APIENTRY MwDescribeAllocation(IN_CONST_HANDLE hAdapter, DXGKARG_DESCRIB
      * 241.70 MHz is 59.998 Hz. The firmware's own mode on the panel is
      * exactly 60 (display.c TimingMadeUp), which is why 60/1 never
      * mattered there. */
-    if (a != NULL && MwDualOn(a) && (alloc->Flags & MW_ALLOC_PRIMARY) && MwDualSourceOfAlloc(a, alloc) != 0 &&
-        MwDualSrc(a, MwDualSourceOfAlloc(a, alloc))->RefDen != 0) {
-        /* HdmiExtend: a primary of source 1's size has source 1's rate
+    dsrc = (a != NULL && MwDualOn(a) && (alloc->Flags & MW_ALLOC_PRIMARY)) ? MwDualSourceOfAlloc(a, alloc) : 0;
+
+    if (dsrc != 0 && MwDualSrc(a, dsrc)->RefDen != 0) {
+        /* HdmiExtend: a primary of source 1's has source 1's rate
          * (source 2's: RK3588 UsbcDp). */
-        Arg->RefreshRate.Numerator = MwDualSrc(a, MwDualSourceOfAlloc(a, alloc))->RefNum;
-        Arg->RefreshRate.Denominator = MwDualSrc(a, MwDualSourceOfAlloc(a, alloc))->RefDen;
+        Arg->RefreshRate.Numerator = MwDualSrc(a, dsrc)->RefNum;
+        Arg->RefreshRate.Denominator = MwDualSrc(a, dsrc)->RefDen;
     } else if (a != NULL && a->Hdmi.Switch && (alloc->Flags & MW_ALLOC_PRIMARY) && a->Hdmi.RefDen != 0) {
         Arg->RefreshRate.Numerator = a->Hdmi.RefNum;
         Arg->RefreshRate.Denominator = a->Hdmi.RefDen;
@@ -440,6 +442,10 @@ NTSTATUS APIENTRY MwGetStandardAllocationDriverData(IN_CONST_HANDLE hAdapter,
         h = Arg->pCreateSharedPrimarySurfaceData->Height;
         f = Arg->pCreateSharedPrimarySurfaceData->Format;
         flags |= MW_ALLOC_PRIMARY;
+        /* Which source it is for (hpd.c MwDualSourceOfAlloc), so that
+         * sources of the same size are told apart. */
+        if (Arg->pCreateSharedPrimarySurfaceData->VidPnSourceId < 0xF)
+            flags |= (Arg->pCreateSharedPrimarySurfaceData->VidPnSourceId + 1) << MW_ALLOC_SRC_SHIFT;
         break;
     case D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE:
         w = Arg->pCreateShadowSurfaceData->Width;
