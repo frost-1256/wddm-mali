@@ -45,6 +45,22 @@
  * are written, never read back. Two VOP2 reads remain, both of status the
  * firmware itself polls: VP0's interrupt raw status for DSP_HOLD_VALID
  * (Vop2DsiHandoffOsHandler) and nothing else.
+ *
+ * The RK3588 (A->Hdmi.R88, rk3588_hdmi_calc.h) has the same controller and
+ * PHY twice, HDMI0 and HDMI1. The DDC, PHY and controller code below serves
+ * both SoCs; H->Ctl, H->Phy and H->PhyGrf are the port in use. What the
+ * RK3588 does differently is in "the RK3588" near the end of this file and
+ * in the few places marked R88: the port is VP2, where edk2-rk3588 always
+ * drives its one output, through the firmware's own window; the output is
+ * chosen in DSP_IF_EN; DCLK_VOP2 is switched to the PHY's pixel clock in
+ * CLKSEL_CON(112); HPD is in SYS_GRF SOC_STATUS1; the PHY resets are split
+ * between the CRU and the PMU1CRU; the PHY PLL is waited for as mainline
+ * and edk2-rk3588 do (CLK_RDY only); the controller is written only once
+ * the PHY PLL runs (edk2-rk3588 DwHdmiQpSetup: "Must enable PHY PLL before
+ * accessing any HDMI config registers"); the DDC timer base and SCL counts
+ * are left as the firmware left them (edk2-rk3588 never writes them); and
+ * mclk for audio is the firmware's. At start the RK3588 path reads what
+ * the firmware left on VP2 (MwR88Settings) and puts it back for the panel.
  */
 #include "maliwddm.h"
 
@@ -282,11 +298,22 @@ static PUCHAR *RegionVa(MW_HDMI *H, ULONG I)
     return (PUCHAR *)((PUCHAR)H + Regions[I].Field);
 }
 
+static NTSTATUS R88Map(MW_ADAPTER *A);
+static void R88Unmap(MW_ADAPTER *A);
+static BOOLEAN R88Powered(MW_ADAPTER *A);
+static BOOLEAN R88Clocked(MW_HDMI *H, ULONG *Raw);
+static BOOLEAN R88ReadHpd(MW_ADAPTER *A, ULONG *Raw);
+static NTSTATUS R88ModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitch);
+static NTSTATUS R88DsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch);
+static void HdmiClocks(MW_HDMI *H);
+
 NTSTATUS MwHdmiMap(MW_ADAPTER *A)
 {
     MW_HDMI *H = &A->Hdmi;
     if (A->Hdmi.R68)
         return MwR68Map(A);
+    if (A->Hdmi.R88)
+        return R88Map(A);
 
     for (ULONG i = 0; i < ARRAYSIZE(Regions); i++) {
         PUCHAR *va = RegionVa(H, i);
@@ -304,6 +331,10 @@ void MwHdmiUnmap(MW_ADAPTER *A)
     MW_HDMI *H = &A->Hdmi;
     if (A->Hdmi.R68) {
         MwR68Unmap(A);
+        return;
+    }
+    if (A->Hdmi.R88) {
+        R88Unmap(A);
         return;
     }
 
@@ -326,6 +357,8 @@ BOOLEAN MwHdmiPowered(MW_ADAPTER *A)
     ULONG v;
     if (A->Hdmi.R68)
         return MwR68Powered(A);
+    if (A->Hdmi.R88)
+        return R88Powered(A);
 
     if (H->Mapped != M_ALL)
         return FALSE;
@@ -340,8 +373,13 @@ BOOLEAN MwHdmiPowered(MW_ADAPTER *A)
  * itself (HdmiClocks). Raw: the three gate words packed for the trace. */
 static BOOLEAN Clocked(MW_HDMI *H, ULONG *Raw)
 {
-    ULONG g63 = Rd(H->Cru, 0x800 + 63 * 4), g64 = Rd(H->Cru, 0x800 + 64 * 4);
-    ULONG p0 = Rd(H->Pmu1Cru, 0x800);
+    ULONG g63, g64, p0;
+
+    if (H->R88)
+        return R88Clocked(H, Raw);
+    g63 = Rd(H->Cru, 0x800 + 63 * 4);
+    g64 = Rd(H->Cru, 0x800 + 64 * 4);
+    p0 = Rd(H->Pmu1Cru, 0x800);
 
     *Raw = (g63 & 0x700B) | (g64 & 0x0380) << 16 | (p0 & 0x2) << 30;
     return (g63 & 0x700B) == 0 && (g64 & 0x0380) == 0 && (p0 & 0x2) == 0;
@@ -361,6 +399,8 @@ BOOLEAN MwHdmiReadHpd(MW_ADAPTER *A, ULONG *Raw)
     ULONG st, pad;
     if (A->Hdmi.R68)
         return MwR68ReadHpd(A, Raw);
+    if (A->Hdmi.R88)
+        return R88ReadHpd(A, Raw);
 
     if ((H->Mapped & (M_IOC | M_GPIO4)) != (M_IOC | M_GPIO4)) {
         *Raw = 0xFFFFFFFFu;
@@ -392,15 +432,19 @@ static ULONG64 Now100ns(void)
     return KeQueryInterruptTime();
 }
 
-/* DwHdmiI2cInit. */
-static void DdcInit(PUCHAR C)
+/* DwHdmiI2cInit. R88: the timer base and SCL counts as the firmware left
+ * them (edk2-rk3588's DwHdmiI2cInit does not write them). */
+static void DdcInit(PUCHAR C, BOOLEAN R88)
 {
     Wr(C, MAINUNIT_0_INT_MASK_N, 0);
     Wr(C, MAINUNIT_1_INT_MASK_N, 0);
-    Wr(C, TIMER_BASE_CONFIG0, 0x179A7B00);     /* 396 MHz */
+    if (!R88)
+        Wr(C, TIMER_BASE_CONFIG0, 0x179A7B00);     /* 396 MHz */
     Wr(C, I2CM_CONTROL0, 0x01);                 /* software reset */
-    Wr(C, I2CM_SM_SCL_CONFIG0, 0x085c085c);
-    Wr(C, I2CM_FM_SCL_CONFIG0, 0x085c085c);
+    if (!R88) {
+        Wr(C, I2CM_SM_SCL_CONFIG0, 0x085c085c);
+        Wr(C, I2CM_FM_SCL_CONFIG0, 0x085c085c);
+    }
     Mod(C, I2CM_INTERFACE_CONTROL0, 0, I2CM_FM_EN);
     Wr(C, MAINUNIT_1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
 }
@@ -640,6 +684,13 @@ NTSTATUS MwHdmiReadEdid(MW_ADAPTER *A, UCHAR *Buf, ULONG Max, ULONG *Len)
     {
         ULONG gates;
         BOOLEAN on = Clocked(&A->Hdmi, &gates);
+        /* R88: the other port's clocks may never have been opened since
+         * the firmware; open them (R88Clocks) rather than give up. */
+        if (!on && A->Hdmi.R88) {
+            MwLog(A, L"Edid_GatesBefore", gates);
+            HdmiClocks(&A->Hdmi);
+            on = Clocked(&A->Hdmi, &gates);
+        }
         MwLog(A, L"Edid_Gates", gates);
         if (!on) {
             MwLog(A, L"Edid_Status", (ULONG)STATUS_DEVICE_NOT_READY);
@@ -650,7 +701,7 @@ NTSTATUS MwHdmiReadEdid(MW_ADAPTER *A, UCHAR *Buf, ULONG Max, ULONG *Len)
     d.A = A;
     d.C = A->Hdmi.Ctl;
     d.Deadline = t0 + 2000 * 10000ull;          /* 2 s for all of it */
-    DdcInit(d.C);
+    DdcInit(d.C, A->Hdmi.R88);
     for (b = 0; b <= ext && (b + 1) * 128 <= Max; b++) {
         ULONG retry;
         for (retry = 4; retry > 0; retry--) {
@@ -724,8 +775,14 @@ ULONG MwHdmiScrambleCheck(MW_ADAPTER *A)
 
 /* ---- clocks and resets (HdmiTxIomux, without the board's GPIO) ---- */
 
+static void R88Clocks(MW_HDMI *H);
+
 static void HdmiClocks(MW_HDMI *H)
 {
+    if (H->R88) {
+        R88Clocks(H);
+        return;
+    }
     Wr(H->Cru, CRU_GATE(61), 0x3F0D0000);       /* VOP root and VP clocks */
     Wr(H->Cru, CRU_GATE(62), 0x00030000);       /* DCLK_VP1, DCLK_VP2 */
     Wr(H->Cru, CRU_GATE(63), 0x700B0000);       /* VO0 root, HDCP0 bus clocks */
@@ -754,13 +811,43 @@ static __inline void PhyBits(MW_HDMI *H, ULONG Reg, ULONG Mask, ULONG V)
     Wr(H->Phy, PHYR(Reg), (o & ~Mask) | (V & Mask));
 }
 
+/* The PHY's INIT, CMN and LANE resets (MW_R88_RST_* bits), asserted or
+ * released: on the RK3576 all three in PMU1CRU SOFTRST_CON01, one write;
+ * on the RK3588 the port's bits in PMU1CRU CON03/CON04. */
+static void PhyRst(MW_HDMI *H, ULONG Which, BOOLEAN Assert)
+{
+    if (H->R88) {
+        MW_R88_RST r[2];
+        ULONG n = MwR88PhyResets(H->R88Port, Which, r);
+        for (ULONG i = 0; i < n; i++)
+            Hw(H->Pmu1Cru, r[i].Off, r[i].Mask, Assert ? r[i].Mask : 0);
+        return;
+    }
+    {
+        ULONG m = ((Which & MW_R88_RST_INIT) ? HDPTX_INIT_RST : 0) | ((Which & MW_R88_RST_CMN) ? HDPTX_CMN_RST : 0) |
+                  ((Which & MW_R88_RST_LANE) ? HDPTX_LANE_RST : 0);
+        Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON01, m, Assert ? m : 0);
+    }
+}
+
+/* The PHY's APB reset: PMU1CRU SOFTRST_CON00 on the RK3576, CRU
+ * SOFTRST_CON72 (SRST_P_HDPTX0/1) on the RK3588. */
+static void PhyApbRst(MW_HDMI *H, BOOLEAN Assert)
+{
+    if (H->R88)
+        Hw(H->Cru, R88_CRU_SOFTRST(R88_HDPTX_APB_RST_CON), R88_HDPTX_APB_RST(H->R88Port),
+           Assert ? R88_HDPTX_APB_RST(H->R88Port) : 0);
+    else
+        Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON00, HDPTX_APB_RST, Assert ? HDPTX_APB_RST : 0);
+}
+
 /* HdptxPrePowerUp (RK_HDPTX_QUIESCE_BEFORE_POWERDOWN off, as built). */
 static void PhyPrePowerUp(MW_HDMI *H)
 {
-    Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON00, HDPTX_APB_RST, HDPTX_APB_RST);
+    PhyApbRst(H, TRUE);
     Us(20);
-    Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON00, HDPTX_APB_RST, 0);
-    Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON01, HDPTX_ALL_RST, HDPTX_ALL_RST);
+    PhyApbRst(H, FALSE);
+    PhyRst(H, MW_R88_RST_INIT | MW_R88_RST_CMN | MW_R88_RST_LANE, TRUE);
     Hw(H->PhyGrf, GRF_HDPTX_CON0, HDPTX_I_PLL_EN | HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN, 0);
 }
 
@@ -771,15 +858,17 @@ static NTSTATUS PhyPostEnablePll(MW_HDMI *H, ULONG *Status)
 
     Hw(H->PhyGrf, GRF_HDPTX_CON0, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN);
     Us(10);
-    Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON01, HDPTX_INIT_RST, 0);
+    PhyRst(H, MW_R88_RST_INIT, FALSE);
     Us(10);
     Hw(H->PhyGrf, GRF_HDPTX_CON0, HDPTX_I_PLL_EN, HDPTX_I_PLL_EN);
     Us(10);
-    Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON01, HDPTX_CMN_RST, 0);
+    PhyRst(H, MW_R88_RST_CMN, FALSE);
     Us(50);
     for (ULONG i = 0; i < 50; i++) {
         v = Rd(H->PhyGrf, GRF_HDPTX_STATUS);
-        if ((v & HDPTX_O_PHY_CLK_RDY) && (v & HDPTX_O_PLL_LOCK_DONE)) {
+        /* R88: CLK_RDY alone, as mainline's rk_hdptx_post_enable_pll and
+         * edk2-rk3588 wait; the lock is waited for with the lanes. */
+        if ((v & HDPTX_O_PHY_CLK_RDY) && (H->R88 || (v & HDPTX_O_PLL_LOCK_DONE))) {
             *Status = v;
             return STATUS_SUCCESS;
         }
@@ -876,13 +965,17 @@ static NTSTATUS PhyPostEnableLane(MW_HDMI *H, ULONG *Status)
 {
     ULONG v = 0;
 
-    Hw(H->Pmu1Cru, PMU1CRU_SOFTRST_CON01, HDPTX_LANE_RST, 0);
+    PhyRst(H, MW_R88_RST_LANE, FALSE);
     Hw(H->PhyGrf, GRF_HDPTX_CON0, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN);
     PhyW(H, 0x207, 0x0f);                       /* four lanes */
-    PhyW(H, 0x301, 0x80);                       /* drivers out of electrical idle */
-    PhyW(H, 0x401, 0x80);
-    PhyW(H, 0x501, 0x80);
-    PhyW(H, 0x601, 0x80);
+    if (!H->R88) {
+        /* edk2-rk3576's; neither mainline's rk_hdptx_post_enable_lane nor
+         * edk2-rk3588's HdptxPostEnableLane writes these. */
+        PhyW(H, 0x301, 0x80);                   /* drivers out of electrical idle */
+        PhyW(H, 0x401, 0x80);
+        PhyW(H, 0x501, 0x80);
+        PhyW(H, 0x601, 0x80);
+    }
     Us(200);
     for (ULONG i = 0; i < 50; i++) {
         v = Rd(H->PhyGrf, GRF_HDPTX_STATUS);
@@ -1077,6 +1170,32 @@ static void Infoframes(MW_HDMI *H, const MW_TIMING *T, const MW_SINK *S, BOOLEAN
     Mod(c, PKTSCHED_PKT_EN, PKTSCHED_VSI_TX_EN, PKTSCHED_VSI_TX_EN);
 }
 
+/* [0] interrupts masked, the timer base at 396 MHz; [0b] the I2C master
+ * again for it (R88: the timer base and SCL counts left as they are, as
+ * in DdcInit); [1b] nothing left scheduled from before; [2] the video
+ * data path out of software disable. */
+static void CtlPrepare(MW_HDMI *H)
+{
+    PUCHAR c = H->Ctl;
+
+    Wr(c, MAINUNIT_0_INT_MASK_N, 0);
+    Wr(c, MAINUNIT_1_INT_MASK_N, 0);
+    if (!H->R88)
+        Wr(c, TIMER_BASE_CONFIG0, 0x179A7B00);
+    Wr(c, I2CM_CONTROL0, 0x01);
+    if (!H->R88) {
+        Wr(c, I2CM_SM_SCL_CONFIG0, 0x085c085c);
+        Wr(c, I2CM_FM_SCL_CONFIG0, 0x085c085c);
+    }
+    Mod(c, I2CM_INTERFACE_CONTROL0, 0, I2CM_FM_EN);
+    Wr(c, MAINUNIT_1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
+    Wr(c, PKTSCHED_PKT_EN, 0);
+    Wr(c, PKTSCHED_PKT_CONTROL0, 0);
+    Mod(c, GLOBAL_SWDISABLE, 0, VIDEO_SWDISABLE);
+}
+
+static void R88DclkToPhy(MW_HDMI *H, const MW_VP_REGS *R);
+
 static NTSTATUS HdmiSetup(MSET *M, const MW_TIMING *T, const MW_VP_REGS *R)
 {
     MW_HDMI *H = M->H;
@@ -1094,21 +1213,9 @@ static NTSTATUS HdmiSetup(MSET *M, const MW_TIMING *T, const MW_VP_REGS *R)
         return STATUS_NOT_SUPPORTED;
     H->Scrambling = FALSE;
 
-    /* [0] interrupts masked, the timer base at 396 MHz; [0b] the I2C master
-     * again for it. */
-    Wr(c, MAINUNIT_0_INT_MASK_N, 0);
-    Wr(c, MAINUNIT_1_INT_MASK_N, 0);
-    Wr(c, TIMER_BASE_CONFIG0, 0x179A7B00);
-    Wr(c, I2CM_CONTROL0, 0x01);
-    Wr(c, I2CM_SM_SCL_CONFIG0, 0x085c085c);
-    Wr(c, I2CM_FM_SCL_CONFIG0, 0x085c085c);
-    Mod(c, I2CM_INTERFACE_CONTROL0, 0, I2CM_FM_EN);
-    Wr(c, MAINUNIT_1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
-    /* [1b] nothing left scheduled from before. */
-    Wr(c, PKTSCHED_PKT_EN, 0);
-    Wr(c, PKTSCHED_PKT_CONTROL0, 0);
-    /* [2] the video data path out of software disable. */
-    Mod(c, GLOBAL_SWDISABLE, 0, VIDEO_SWDISABLE);
+    /* [0] to [2] (CtlPrepare); the RK3588 after the PHY PLL. */
+    if (!H->R88)
+        CtlPrepare(H);
 
     /* [3] the PHY PLL. */
     Step(M, 3);
@@ -1119,23 +1226,35 @@ static NTSTATUS HdmiSetup(MSET *M, const MW_TIMING *T, const MW_VP_REGS *R)
 
     /* [4] DCLK_VP0 onto clk_hdmiphy_pixel0, with VP0 in standby across the
      * switch. The firmware reads VP0_DSP_CTRL back here; this writes the
-     * value it computed instead (scanout.c's rule). */
+     * value it computed instead (scanout.c's rule). R88: DCLK_VOP2 onto
+     * the port's clk_hdmiphy_pixel, VP2 out of standby (R88DclkToPhy). */
     Step(M, 4);
-    VopW(H, VP0_DSP_CTRL, R->DspCtrl | MW_VP_DSP_STANDBY);
-    VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP0);
-    Ms(20);
-    Wr(H->Cru, CRU_GATE(61), 0x20002000);
-    Wr(H->Cru, CRU_CLKSEL(147), 0x08000800);
-    Wr(H->Cru, CRU_GATE(61), 0x20000000);
-    Us(2000);
-    VopW(H, VP0_DSP_CTRL, R->DspCtrl);
-    VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP0);
-    Ms(20);
+    if (H->R88) {
+        R88DclkToPhy(H, R);
+        CtlPrepare(H);
+    } else {
+        VopW(H, VP0_DSP_CTRL, R->DspCtrl | MW_VP_DSP_STANDBY);
+        VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP0);
+        Ms(20);
+        Wr(H->Cru, CRU_GATE(61), 0x20002000);
+        Wr(H->Cru, CRU_CLKSEL(147), 0x08000800);
+        Wr(H->Cru, CRU_GATE(61), 0x20000000);
+        Us(2000);
+        VopW(H, VP0_DSP_CTRL, R->DspCtrl);
+        VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP0);
+        Ms(20);
+    }
 
     /* [4d] TMDS, not FRL; [5] RGB, 8 bpc; [6] HDCP2 bypass; [7] HDMI, not
-     * DVI (forced, as the firmware does); [7b] no scrambling. */
-    Hw(H->Vo0Grf, VO0_GRF_SOC_CON1, 1u << 0, 0);
-    Hw(H->Vo0Grf, VO0_GRF_SOC_CON8, 0xFFu << 4, 0);
+     * DVI (forced, as the firmware does); [7b] no scrambling. R88: the
+     * colour format and depth in VO1_GRF_CON3 / CON6 (Rk3588SetColorFormat:
+     * RGB, 8 bpc); FRL is never set there. */
+    if (H->R88) {
+        Hw(H->Vo0Grf, R88_GRF_VO1_COLOR(H->R88Port), 0xFFu, 0);
+    } else {
+        Hw(H->Vo0Grf, VO0_GRF_SOC_CON1, 1u << 0, 0);
+        Hw(H->Vo0Grf, VO0_GRF_SOC_CON8, 0xFFu << 4, 0);
+    }
     Mod(c, HDCP2LOGIC_CONFIG0, HDCP2_BYPASS, HDCP2_BYPASS);
     Mod(c, LINK_CONFIG0, 0, OPMODE_FRL | OPMODE_FRL_4LANES | OPMODE_DVI);
     Wr(c, SCRAMB_CONFIG0, 0);
@@ -1350,6 +1469,8 @@ NTSTATUS MwHdmiModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pi
     BOOLEAN held;
     if (A->Hdmi.R68)
         return MwR68ModeSet(A, T, FbAddr, Pitch);
+    if (A->Hdmi.R88)
+        return R88ModeSet(A, T, FbAddr, Pitch);
 
     RtlZeroMemory(&m, sizeof(m));
     m.A = A;
@@ -1412,7 +1533,7 @@ ULONG MwHdmiVpRawStatus(MW_ADAPTER *A)
 
     if (H->Vop == NULL || !MwHdmiPowered(A))
         return 0xFFFFFFFFu;
-    return Rd(H->Vop, VOP_VP0_INT_RAW);
+    return Rd(H->Vop, A->Hdmi.R88 ? R88_VP_INT_RAW(R88_FW_VP) : VOP_VP0_INT_RAW);
 }
 
 /* Back to the TaishanPi 3M's panel on MIPI0: the DSI host and the panel were
@@ -1426,6 +1547,8 @@ NTSTATUS MwHdmiDsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch)
     ULONG div;
     if (A->Hdmi.R68)
         return MwR68DsiRestore(A, FbAddr, Pitch);
+    if (A->Hdmi.R88)
+        return R88DsiRestore(A, FbAddr, Pitch);
 
     H->Scrambling = FALSE;          /* HDMI is no longer driven */
     if (!H->HavePanel || !MwHdmiPowered(A)) {
@@ -1506,6 +1629,8 @@ NTSTATUS MwHdmiPanelToVp2(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch, BOOLEAN From
     const MW_TIMING *T = &H->Panel;
     if (A->Hdmi.R68)
         return MwR68PanelToVp2(A, FbAddr, Pitch, FromVp0);
+    if (A->Hdmi.R88)
+        return STATUS_NOT_SUPPORTED;    /* no HdmiExtend on the RK3588 (hpd.c) */
 
     if (!H->HavePanel || !MwHdmiPowered(A)) {
         MwLog(A, L"Dual_P2Status", (ULONG)STATUS_DEVICE_NOT_READY);
@@ -1586,8 +1711,8 @@ void MwHdmiVp2Park(MW_ADAPTER *A)
     MW_HDMI *H = &A->Hdmi;
     MW_REGW w[MW_OVL_WRITES], en;
     ULONG n;
-    if (A->Hdmi.R68)
-        return;             /* the panel never leaves its port (rk356x.c) */
+    if (A->Hdmi.R68 || A->Hdmi.R88)
+        return;             /* the panel never leaves its port (rk356x.c); no HdmiExtend on the RK3588 */
 
     if (!MwHdmiPowered(A))
         return;
@@ -1598,4 +1723,486 @@ void MwHdmiVp2Park(MW_ADAPTER *A)
     n = MwOvlWrites(2, 0xF, w);
     VopList(H, w, n);
     VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP2);
+}
+
+/* ---- the RK3588 (A->Hdmi.R88, rk3588_hdmi_calc.h) ----
+ *
+ * HDMI0 and HDMI1 each have the controller and HDPTX PHY above; one of
+ * them is in use (R88Port), and H->Ctl, H->Phy and H->PhyGrf point at its
+ * blocks. Video comes from VP2 through the window the firmware left on
+ * it: edk2-rk3588 drives its one output on VP2 (HDMI0, HDMI1 or a DSI
+ * panel), and that port, its window and its overlay stay where the
+ * firmware put them. A mode set changes VP2's timing, which output VP2
+ * feeds (DSP_IF_EN), DCLK_VOP2's parent and the window's buffer and size;
+ * the panel's way back writes what the firmware left (R88Snap). Mapped
+ * here: SYS_GRF (H->Ioc), VO1_GRF (H->Vo0Grf), VOP_GRF, CRU, PMU1CRU, PMU,
+ * the VOP2 and both ports' controller, PHY and PHY GRF. */
+
+enum { R_SYSGRF = 1, R_VO1 = 2, R_VOPGRF = 4, R_CRU = 8, R_PMU1CRU = 16, R_PMU = 32, R_VOP = 64,
+       R_CTL0 = 128, R_CTL1 = 256, R_PHY0 = 512, R_PHY1 = 1024, R_PGRF0 = 2048, R_PGRF1 = 4096,
+       R_ALL = 8191 };
+
+static const REGION R88Regions[] = {
+    { FIELD_OFFSET(MW_HDMI, Ioc), R88_PA_SYS_GRF, PAGE_SIZE, R_SYSGRF },
+    { FIELD_OFFSET(MW_HDMI, Vo0Grf), R88_PA_VO1_GRF, PAGE_SIZE, R_VO1 },
+    { FIELD_OFFSET(MW_HDMI, R88VopGrf), R88_PA_VOP_GRF, PAGE_SIZE, R_VOPGRF },
+    { FIELD_OFFSET(MW_HDMI, Cru), R88_PA_CRU, PAGE_SIZE, R_CRU },
+    { FIELD_OFFSET(MW_HDMI, Pmu1Cru), R88_PA_PMU1CRU, PAGE_SIZE, R_PMU1CRU },
+    { FIELD_OFFSET(MW_HDMI, Pmu), R88_PA_PMU, PAGE_SIZE, R_PMU },
+    { FIELD_OFFSET(MW_HDMI, Vop), R88_PA_VOP, R88_VOP_SIZE, R_VOP },
+    { FIELD_OFFSET(MW_HDMI, R88Ctl[0]), R88_PA_HDMI(0), SZ_HDMI, R_CTL0 },
+    { FIELD_OFFSET(MW_HDMI, R88Ctl[1]), R88_PA_HDMI(1), SZ_HDMI, R_CTL1 },
+    { FIELD_OFFSET(MW_HDMI, R88Phy[0]), R88_PA_HDPTX(0), SZ_PHY, R_PHY0 },
+    { FIELD_OFFSET(MW_HDMI, R88Phy[1]), R88_PA_HDPTX(1), SZ_PHY, R_PHY1 },
+    { FIELD_OFFSET(MW_HDMI, R88PhyGrf[0]), R88_PA_HDPTX_GRF(0), PAGE_SIZE, R_PGRF0 },
+    { FIELD_OFFSET(MW_HDMI, R88PhyGrf[1]), R88_PA_HDPTX_GRF(1), PAGE_SIZE, R_PGRF1 },
+};
+
+static PUCHAR *R88RegionVa(MW_HDMI *H, ULONG I)
+{
+    return (PUCHAR *)((PUCHAR)H + R88Regions[I].Field);
+}
+
+static NTSTATUS R88Map(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+
+    for (ULONG i = 0; i < ARRAYSIZE(R88Regions); i++) {
+        PUCHAR *va = R88RegionVa(H, i);
+        if (*va == NULL)
+            *va = MapOne(R88Regions[i].Pa, R88Regions[i].Len);
+        if (*va != NULL)
+            H->Mapped |= R88Regions[i].Bit;
+    }
+    H->Ctl = H->R88Ctl[H->R88Port & 1];
+    H->Phy = H->R88Phy[H->R88Port & 1];
+    H->PhyGrf = H->R88PhyGrf[H->R88Port & 1];
+    MwLog(A, L"Hpd_Mapped", H->Mapped);
+    return H->Mapped == R_ALL ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static void R88Unmap(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+
+    for (ULONG i = 0; i < ARRAYSIZE(R88Regions); i++) {
+        PUCHAR *va = R88RegionVa(H, i);
+        if (*va != NULL) {
+            MmUnmapIoSpace(*va, R88Regions[i].Len);
+            *va = NULL;
+        }
+    }
+    H->Ctl = H->Phy = H->PhyGrf = NULL;
+    H->Mapped = 0;
+}
+
+/* PD_VOP and PD_VO1 up (an access to a domain that is off is an external
+ * abort), and the VOP2's bus clocks (HCLK_VOP, ACLK_VOP: CLKGATE_CON52
+ * bits 8 and 9) running. */
+static BOOLEAN R88Powered(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+
+    if (H->Mapped != R_ALL)
+        return FALSE;
+    if ((Rd(H->Pmu, R88_PMU_REPAIR_STATUS) & (R88_PD_VOP | R88_PD_VO1)) != (R88_PD_VOP | R88_PD_VO1))
+        return FALSE;
+    return (Rd(H->Cru, R88_CRU_GATE(52)) & ((1u << 8) | (1u << 9))) == 0;
+}
+
+/* The port's controller and PHY bus clocks ungated (MwR88Gates). Raw: bit
+ * i set for each gate word with a gate closed, the port in bit 8. */
+static BOOLEAN R88Clocked(MW_HDMI *H, ULONG *Raw)
+{
+    MW_R88_GATE g[MW_R88_GATES];
+    ULONG n = MwR88Gates(H->R88Port, g), raw = (H->R88Port & 1) << 8;
+
+    for (ULONG i = 0; i < n; i++)
+        if (g[i].Mask != 0 && (Rd(H->Cru, R88_CRU_GATE(g[i].Con)) & g[i].Mask) != 0)
+            raw |= 1u << i;
+    *Raw = raw;
+    return (raw & 0xFF) == 0;
+}
+
+/* SYS_GRF SOC_STATUS1, as dw_hdmi_qp_rk3588_read_hpd and the firmware's
+ * DwHdmiReadHpd read it; HdmiHpdSource picks the bit (MwR88Hpd). Nothing
+ * is written: SOC_CON2's HPD interrupt clear and mask stay as the
+ * firmware left them, and go to Hpd_Raw (MwR88HpdRaw). */
+static BOOLEAN R88ReadHpd(MW_ADAPTER *A, ULONG *Raw)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG st;
+
+    if (!(H->Mapped & R_SYSGRF)) {
+        *Raw = 0xFFFFFFFFu;
+        return FALSE;
+    }
+    st = Rd(H->Ioc, R88_GRF_SOC_STATUS1);
+    *Raw = MwR88HpdRaw(st, Rd(H->Ioc, R88_GRF_SOC_CON2), H->R88Port);
+    return MwR88Hpd(st, H->R88Port, H->Source) != 0;
+}
+
+/* The poll thread, with nothing connected: the other port when it has a
+ * monitor and the one in use has none. Rk3588HdmiPort pins the port. */
+ULONG MwR88PortWanted(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG st, p = H->R88Port & 1;
+
+    if (!H->R88 || H->R88Fixed || !(H->Mapped & R_SYSGRF))
+        return p;
+    st = Rd(H->Ioc, R88_GRF_SOC_STATUS1);
+    if (!MwR88Hpd(st, p, H->Source) && MwR88Hpd(st, p ^ 1, H->Source))
+        return p ^ 1;
+    return p;
+}
+
+/* Port's blocks become H->Ctl, H->Phy and H->PhyGrf. HwLock held, or no
+ * other user yet. */
+void MwR88UsePort(MW_ADAPTER *A, ULONG Port)
+{
+    MW_HDMI *H = &A->Hdmi;
+
+    H->R88Port = Port & 1;
+    H->Ctl = H->R88Ctl[H->R88Port];
+    H->Phy = H->R88Phy[H->R88Port];
+    H->PhyGrf = H->R88PhyGrf[H->R88Port];
+    MwLog(A, L"R88_Port", H->R88Port);
+}
+
+/* The port's gates open and its resets released (the RK3576's HdmiClocks
+ * for the RK3588's clocks, mainline clk-rk3588.c and rst-rk3588.c), the
+ * VOP2's bus clocks, dclk_vop2_src and DCLK_VOP2 running, the PHY's bias
+ * and bandgap on. */
+static void R88Clocks(MW_HDMI *H)
+{
+    MW_R88_GATE g[MW_R88_GATES];
+    ULONG n = MwR88Gates(H->R88Port, g), p = H->R88Port;
+
+    for (ULONG i = 0; i < n; i++)
+        if (g[i].Mask != 0)
+            Wr(H->Cru, R88_CRU_GATE(g[i].Con), g[i].Mask << 16);
+    Wr(H->Cru, R88_CRU_GATE(52), ((1u << 8) | (1u << 9) | (1u << 12)) << 16);
+    Wr(H->Cru, R88_CRU_GATE(R88_DCLK_VOP2_GATE), R88_DCLK_VOP2_GATE_BIT << 16);
+    Hw(H->PhyGrf, GRF_HDPTX_CON0, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN, HDPTX_I_BIAS_EN | HDPTX_I_BGR_EN);
+    Us(100);
+    Wr(H->Cru, R88_CRU_SOFTRST(61), R88_RST_HDMITX_REF(p) << 16);
+    Wr(H->Cru, R88_CRU_SOFTRST(73), R88_RST_HDMIHDP(p) << 16);
+    Wr(H->Cru, R88_CRU_SOFTRST(64), R88_RST_LINKSYM(p) << 16);
+    Ms(5);
+}
+
+static __inline void R88CfgDone(MW_HDMI *H)
+{
+    VopW(H, VOP_CFG_DONE, MwCfgDone(R88_FW_VP));
+}
+
+/* VP2 into standby at the end of its frame (STANDBY alone, as VpStandby
+ * does VP0). TRUE if DSP_HOLD_VALID said so within 50 ms. */
+static BOOLEAN R88VpStandby(MW_HDMI *H)
+{
+    const ULONG clr = (VP_INT_DSP_HOLD_VALID << 16) | VP_INT_DSP_HOLD_VALID;
+
+    VopW(H, R88_VP_INT_CLR(R88_FW_VP), clr);
+    VopW(H, R88_VP(R88_FW_VP) + R88_VP_DSP_CTRL, R88_DSP_STANDBY);
+    R88CfgDone(H);
+    for (ULONG w = 0; w < 500; w++) {
+        if (Rd(H->Vop, R88_VP_INT_RAW(R88_FW_VP)) & VP_INT_DSP_HOLD_VALID) {
+            VopW(H, R88_VP_INT_CLR(R88_FW_VP), clr);
+            return TRUE;
+        }
+        Us(100);
+    }
+    VopW(H, R88_VP_INT_CLR(R88_FW_VP), clr);
+    return FALSE;
+}
+
+/* DCLK_VOP2's parent (R88_DCLK_VOP2_*), gated across the switch. VP2 in
+ * standby. */
+static void R88Dclk(MW_HDMI *H, ULONG Sel)
+{
+    Wr(H->Cru, R88_CRU_GATE(R88_DCLK_VOP2_GATE), (R88_DCLK_VOP2_GATE_BIT << 16) | R88_DCLK_VOP2_GATE_BIT);
+    Wr(H->Cru, R88_CRU_CLKSEL(R88_DCLK_VOP2_SEL), (3u << (R88_DCLK_VOP2_SHIFT + 16)) | ((Sel & 3) << R88_DCLK_VOP2_SHIFT));
+    Wr(H->Cru, R88_CRU_GATE(R88_DCLK_VOP2_GATE), R88_DCLK_VOP2_GATE_BIT << 16);
+    Us(2000);
+}
+
+/* HdmiSetup [4] on the RK3588: the PHY PLL runs, so DCLK_VOP2 onto the
+ * port's clk_hdmiphy_pixel (Vop2Dxe: DCLK_VOP2_SEL_CLK_HDMIPHY_PIXEL0/1_O)
+ * and VP2 out of standby (R88VpProgram left it in). */
+static void R88DclkToPhy(MW_HDMI *H, const MW_VP_REGS *R)
+{
+    R88Dclk(H, R88_DCLK_VOP2_PIXEL(H->R88Port));
+    VopW(H, R88_VP(R88_FW_VP) + R88_VP_DSP_CTRL, R->DspCtrl);
+    R88CfgDone(H);
+    Ms(20);
+}
+
+/* VP2 for HDMI R88Port at T, scanning out FbAddr, left in standby:
+ * DSP_IF_EN/CTRL (MwR88IfEnHdmi, MwR88IfCtrlHdmi), the GRFs
+ * (rk3588_set_intf_mux), VP2's timing, the firmware's window on FbAddr.
+ * Mixers, overlay and BG_DLY stay as the firmware set them for VP2. */
+static void R88VpProgram(MW_ADAPTER *A, const MW_TIMING *T, const MW_VP_REGS *R, ULONG FbAddr, ULONG Pitch)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG b = R88_VP(R88_FW_VP), w = R88_ESMART(H->R88Win), p = H->R88Port;
+    ULONG size = ((ULONG)T->VDisplay - 1) << 16 | (((ULONG)T->HDisplay - 1) & 0xFFFF);
+
+    H->R88IfCtrl = MwR88IfCtrlHdmi(H->R88IfCtrl, p);
+    H->R88IfEn = MwR88IfEnHdmi(H->R88IfEn, p);
+    MwLog(A, L"R88_W_IfEn", H->R88IfEn);
+    MwLog(A, L"R88_W_IfCtrl", H->R88IfCtrl);
+    MwLog(A, L"R88_W_SyncPol", MwR88SyncPol(T, p));
+    VopW(H, R88_DSP_IF_CTRL, H->R88IfCtrl);
+    VopW(H, R88_DSP_IF_EN, H->R88IfEn);
+    Hw(H->R88VopGrf, R88_GRF_VOP_CON2, R88_VOP_GRF_HDMITX_EN(p), R88_VOP_GRF_HDMITX_EN(p));
+    Wr(H->Vo0Grf, R88_GRF_VO1_CON0, MwR88SyncPol(T, p));
+    VopW(H, b + R88_VP_MIPI_CTRL, 0);
+    VopW(H, b + R88_VP_CLK_CTRL, R->ClkCtrl);
+    VopW(H, b + R88_VP_DSP_CTRL, R->DspCtrl | R88_DSP_STANDBY);
+    VopW(H, b + R88_VP_HTOTAL_HS_END, R->HTotalHsEnd);
+    VopW(H, b + R88_VP_HACT_ST_END, R->HActStEnd);
+    VopW(H, b + R88_VP_VACT_ST_END, R->VActStEnd);
+    VopW(H, b + R88_VP_VTOTAL_VS_END, R->VTotalVsEnd);
+    VopW(H, b + R88_VP_POST_HACT, R->PostHAct);
+    VopW(H, b + R88_VP_POST_VACT, R->PostVAct);
+    VopW(H, b + R88_VP_POST_SCL, R->PostSclFactor);
+    VopW(H, b + R88_VP_POST_SCL_CTRL, R->PostSclCtrl);
+    VopW(H, b + R88_VP_PRE_SCAN, R->PreScan);
+    VopW(H, R88_LINE_FLAG(R88_FW_VP), R->LineFlag);
+    VopW(H, w + R88_WIN_VIR, Pitch / 4);
+    VopW(H, w + R88_WIN_YRGB_MST, FbAddr);
+    VopW(H, w + R88_WIN_ACT_INFO, size);
+    VopW(H, w + R88_WIN_DSP_INFO, size);
+    VopW(H, w + R88_WIN_DSP_ST, 0);
+    VopW(H, w + R88_WIN_SCL_CTRL, 0);
+    VopW(H, w + R88_WIN_REGION0_CTRL, H->R88Snap.WinCtrl | 1u);
+    R88CfgDone(H);
+    VopW(H, R88_VP_INT_CLR(R88_FW_VP), (VP_INT_POST_BUF_EMPTY << 16) | VP_INT_POST_BUF_EMPTY);
+}
+
+/* HDMI R88Port on VP2 at T, from FbAddr. As MwHdmiModeSet: PASSIVE_LEVEL,
+ * HwLock held, flips held off; the same Mset_* trace, and R88_* for what
+ * is the RK3588's. Order: clocks, VP2 to standby and onto dclk_vop2_src
+ * (the PHY is about to be reset), VP2 programmed and kept in standby, the
+ * PHY PLL, DCLK_VOP2 onto the PHY and VP2 released, then the controller
+ * and the lanes (HdmiSetup). */
+static NTSTATUS R88ModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitch)
+{
+    MW_HDMI *H = &A->Hdmi;
+    MSET m;
+    MW_VP_REGS r;
+    NTSTATUS st;
+
+    RtlZeroMemory(&m, sizeof(m));
+    m.A = A;
+    m.H = H;
+    m.D.A = A;
+    m.D.C = H->Ctl;
+    MwLog(A, L"Mset_Clock", T->Clock);
+    MwLog(A, L"Mset_Size", (ULONG)T->HDisplay << 16 | T->VDisplay);
+    MwLog(A, L"R88_MsetPort", H->R88Port);
+    if (!MwHdmiPowered(A) || !MwTimingUsable(T, 0xFFFFFFFFu) || T->HDisplay > MW_VP0_MAX_W ||
+        T->VDisplay > MW_VP0_MAX_H) {
+        MwLog(A, L"Mset_Status", (ULONG)STATUS_DEVICE_NOT_READY);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    MwR88VpRegs(T, H->R88Snap.DspCtrl, &r);
+    LogWritten(A, T, &r, FbAddr, Pitch);
+    Step(&m, 1);
+    HdmiClocks(H);
+    Step(&m, 2);
+    MwLog(A, L"Mset_Hold", R88VpStandby(H));
+    R88Dclk(H, R88_DCLK_VOP2_SRC);
+    R88VpProgram(A, T, &r, FbAddr, Pitch);
+    st = HdmiSetup(&m, T, &r);
+    if (NT_SUCCESS(st) && H->Audio && H->Sink.IsHdmi && H->Sink.BasicAudio) {
+        /* The controller's audio; the I2S5/I2S6 clock and path are the
+         * firmware's (PcdHdmiAudioPreset). Aud_Status 4. */
+        Step(&m, 11);
+        MwLog(A, L"Aud_Cts", AudioSetup(H, T));
+        MwLog(A, L"Aud_Status", 4);
+    } else if (NT_SUCCESS(st)) {
+        MwLog(A, L"Aud_Status", H->Audio ? 3 : 0);
+    }
+    if (NT_SUCCESS(st))
+        Step(&m, 12);
+    if (NT_SUCCESS(st) && H->Diag == 1) {
+        VopW(H, R88_VP(R88_FW_VP) + R88_VP_COLOR_BAR, H->R88Snap.ColorBar | 1u);
+        R88CfgDone(H);
+        MwLog(A, L"Mset_W_ColorBar", H->R88Snap.ColorBar | 1u);
+    }
+    MwLog(A, L"Mset_Status", (ULONG)st);
+    return st;
+}
+
+/* Back to the panel the firmware lit on VP2: everything it left there
+ * written back (R88Snap), the window on FbAddr. The DSI host, its PHY and
+ * the panel were never touched, nor dclk_vop2_src's rate: only VP2 was
+ * taken off them. Trace: Dsi_Step, Dsi_Hold, Dsi_Status. */
+static NTSTATUS R88DsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG b = R88_VP(R88_FW_VP), w = R88_ESMART(H->R88Win);
+
+    H->Scrambling = FALSE;
+    if (!H->R88Dsi || !MwHdmiPowered(A)) {
+        MwLog(A, L"Dsi_Status", (ULONG)STATUS_DEVICE_NOT_READY);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    MwLog(A, L"Dsi_Step", 1);
+    MwLog(A, L"Dsi_Hold", R88VpStandby(H));
+    R88Dclk(H, (H->R88Snap.Clksel112 >> R88_DCLK_VOP2_SHIFT) & 3);
+    MwLog(A, L"Dsi_Step", 2);
+    H->R88IfEn = H->R88Snap.IfEn;
+    H->R88IfCtrl = H->R88Snap.IfCtrl;
+    VopW(H, R88_DSP_IF_CTRL, H->R88IfCtrl);
+    VopW(H, R88_DSP_IF_EN, H->R88IfEn);
+    VopW(H, b + R88_VP_MIPI_CTRL, H->R88Snap.MipiCtrl);
+    VopW(H, b + R88_VP_CLK_CTRL, H->R88Snap.ClkCtrl);
+    VopW(H, b + R88_VP_DSP_CTRL, H->R88Snap.DspCtrl | R88_DSP_STANDBY);
+    VopW(H, b + R88_VP_HTOTAL_HS_END, H->R88Snap.HTotalHsEnd);
+    VopW(H, b + R88_VP_HACT_ST_END, H->R88Snap.HActStEnd);
+    VopW(H, b + R88_VP_VACT_ST_END, H->R88Snap.VActStEnd);
+    VopW(H, b + R88_VP_VTOTAL_VS_END, H->R88Snap.VTotalVsEnd);
+    VopW(H, b + R88_VP_POST_HACT, H->R88Snap.PostHAct);
+    VopW(H, b + R88_VP_POST_VACT, H->R88Snap.PostVAct);
+    VopW(H, b + R88_VP_POST_SCL, H->R88Snap.PostScl);
+    VopW(H, b + R88_VP_POST_SCL_CTRL, H->R88Snap.PostSclCtrl);
+    VopW(H, b + R88_VP_PRE_SCAN, H->R88Snap.PreScan);
+    VopW(H, R88_LINE_FLAG(R88_FW_VP), H->R88Snap.LineFlag);
+    VopW(H, w + R88_WIN_VIR, Pitch / 4);
+    VopW(H, w + R88_WIN_YRGB_MST, FbAddr);
+    VopW(H, w + R88_WIN_ACT_INFO, H->R88Snap.WinAct);
+    VopW(H, w + R88_WIN_DSP_INFO, H->R88Snap.WinDsp);
+    VopW(H, w + R88_WIN_DSP_ST, H->R88Snap.WinSt);
+    VopW(H, w + R88_WIN_REGION0_CTRL, H->R88Snap.WinCtrl);
+    R88CfgDone(H);
+    VopW(H, R88_VP_INT_CLR(R88_FW_VP), (VP_INT_POST_BUF_EMPTY << 16) | VP_INT_POST_BUF_EMPTY);
+    VopW(H, b + R88_VP_DSP_CTRL, H->R88Snap.DspCtrl & ~R88_DSP_STANDBY);
+    R88CfgDone(H);
+    Ms(20);
+    MwLog(A, L"Dsi_Step", 3);
+    MwLog(A, L"Dsi_Status", 0);
+    return STATUS_SUCCESS;
+}
+
+/* From MwHpdSettings, with HdmiHpd 1 or more on an RK3588: is this path to
+ * run, and what did the firmware leave. Reads only (DSP_IF_EN, the
+ * windows, OVL_PORT_SEL, VP2's registers, CLKSEL_CON(112), HPD), the
+ * registers the firmware and scanout.c's R88Window read themselves. FALSE
+ * (and nothing left mapped) when the firmware's output is not one VP2
+ * output this path knows, or its window is not found on VP2. Trace:
+ * R88_Off (1 not mapped, 2 not powered, 3 the output, 4 the window),
+ * R88_IfEn, R88_IfCtrl, R88_FwKind, R88_FwPort, R88_Win, R88_PortSel,
+ * R88_DspCtrl, R88_Clksel112, R88_Port, R88_Fixed. */
+BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG port = 0, kind = 0, win = 4, sel = 0, why = 0, fb = A->Fb.PhysicAddress.LowPart;
+    ULONG b = R88_VP(R88_FW_VP), set;
+    unsigned fwPort = 0;
+
+    H->R88 = FALSE;
+    if (A->Gpu.Soc == NULL || A->Gpu.Soc->Id != MK_SOC_RK3588 || Level == 0)
+        return FALSE;
+    H->R88 = TRUE;              /* MwHdmiMap and friends take the RK3588's way from here */
+    H->R88Port = 0;
+    if (!NT_SUCCESS(R88Map(A)))
+        why = 1;
+    else if (!R88Powered(A))
+        why = 2;
+    if (why == 0) {
+        H->R88IfEn = Rd(H->Vop, R88_DSP_IF_EN);
+        H->R88IfCtrl = Rd(H->Vop, R88_DSP_IF_CTRL);
+        MwLog(A, L"R88_IfEn", H->R88IfEn);
+        MwLog(A, L"R88_IfCtrl", H->R88IfCtrl);
+        kind = MwR88FwOutput(H->R88IfEn, &fwPort);
+        port = fwPort;
+        MwLog(A, L"R88_FwKind", kind);
+        MwLog(A, L"R88_FwPort", port);
+        if (kind == MW_R88_FW_NONE)
+            why = 3;
+        for (ULONG n = 0; why == 0 && n < 4 && win == 4; n++)
+            if ((Rd(H->Vop, R88_ESMART(n) + R88_WIN_REGION0_CTRL) & 1) &&
+                Rd(H->Vop, R88_ESMART(n) + R88_WIN_YRGB_MST) == fb)
+                win = n;
+        if (why == 0) {
+            sel = Rd(H->Vop, R88_OVL_PORT_SEL);
+            MwLog(A, L"R88_Win", win);
+            MwLog(A, L"R88_PortSel", sel);
+            if (win == 4 || ((sel >> (24 + 2 * win)) & 3) != R88_FW_VP)
+                why = 4;
+        }
+        if (why == 0) {
+            H->R88FwKind = kind;
+            H->R88FwPort = port;
+            H->R88Dsi = kind == MW_R88_FW_DSI;
+            H->R88Win = win;
+            H->R88Snap.IfEn = H->R88IfEn;
+            H->R88Snap.IfCtrl = H->R88IfCtrl;
+            H->R88Snap.DspCtrl = Rd(H->Vop, b + R88_VP_DSP_CTRL);
+            H->R88Snap.MipiCtrl = Rd(H->Vop, b + R88_VP_MIPI_CTRL);
+            H->R88Snap.ColorBar = Rd(H->Vop, b + R88_VP_COLOR_BAR);
+            H->R88Snap.ClkCtrl = Rd(H->Vop, b + R88_VP_CLK_CTRL);
+            H->R88Snap.PreScan = Rd(H->Vop, b + R88_VP_PRE_SCAN);
+            H->R88Snap.PostHAct = Rd(H->Vop, b + R88_VP_POST_HACT);
+            H->R88Snap.PostVAct = Rd(H->Vop, b + R88_VP_POST_VACT);
+            H->R88Snap.PostScl = Rd(H->Vop, b + R88_VP_POST_SCL);
+            H->R88Snap.PostSclCtrl = Rd(H->Vop, b + R88_VP_POST_SCL_CTRL);
+            H->R88Snap.HTotalHsEnd = Rd(H->Vop, b + R88_VP_HTOTAL_HS_END);
+            H->R88Snap.HActStEnd = Rd(H->Vop, b + R88_VP_HACT_ST_END);
+            H->R88Snap.VTotalVsEnd = Rd(H->Vop, b + R88_VP_VTOTAL_VS_END);
+            H->R88Snap.VActStEnd = Rd(H->Vop, b + R88_VP_VACT_ST_END);
+            H->R88Snap.LineFlag = Rd(H->Vop, R88_LINE_FLAG(R88_FW_VP));
+            H->R88Snap.Clksel112 = Rd(H->Cru, R88_CRU_CLKSEL(R88_DCLK_VOP2_SEL));
+            H->R88Snap.WinCtrl = Rd(H->Vop, R88_ESMART(win) + R88_WIN_REGION0_CTRL);
+            H->R88Snap.WinVir = Rd(H->Vop, R88_ESMART(win) + R88_WIN_VIR);
+            H->R88Snap.WinAct = Rd(H->Vop, R88_ESMART(win) + R88_WIN_ACT_INFO);
+            H->R88Snap.WinDsp = Rd(H->Vop, R88_ESMART(win) + R88_WIN_DSP_INFO);
+            H->R88Snap.WinSt = Rd(H->Vop, R88_ESMART(win) + R88_WIN_DSP_ST);
+            MwLog(A, L"R88_DspCtrl", H->R88Snap.DspCtrl);
+            MwLog(A, L"R88_ClkCtrl", H->R88Snap.ClkCtrl);
+            MwLog(A, L"R88_Clksel112", H->R88Snap.Clksel112);
+            MwLog(A, L"R88_WinCtrl", H->R88Snap.WinCtrl);
+        }
+    }
+    if (why != 0) {
+        MwLog(A, L"R88_Off", why);
+        R88Unmap(A);
+        H->R88 = FALSE;
+        return FALSE;
+    }
+    /* The HDMI port: Rk3588HdmiPort 0 or 1 pins it; without it the
+     * firmware's on an HDMI boot, and next to a panel the one with a
+     * monitor (HDMI1 when both or neither have one). */
+    H->Source = MwSetting(A, L"HdmiHpdSource", 0);
+    set = MwSetting(A, L"Rk3588HdmiPort", 0xFFFFFFFFu);
+    H->R88Fixed = set <= 1;
+    if (H->R88Fixed) {
+        port = set;
+    } else if (!H->R88Dsi) {
+        port = H->R88FwPort;
+    } else {
+        ULONG st = Rd(H->Ioc, R88_GRF_SOC_STATUS1);
+        port = (MwR88Hpd(st, 0, H->Source) && !MwR88Hpd(st, 1, H->Source)) ? 0 : 1;
+    }
+    MwR88UsePort(A, port);
+    MwLog(A, L"R88_Fixed", H->R88Fixed);
+    MwLog(A, L"R88_Dsi", H->R88Dsi);
+    return TRUE;
+}
+
+/* The panel's timing as VP2 ran it at start (hpd.c: H->Panel); never
+ * programmed from this, the way back writes R88Snap. */
+BOOLEAN MwR88PanelTiming(MW_ADAPTER *A, MW_TIMING *T)
+{
+    MW_HDMI *H = &A->Hdmi;
+
+    RtlZeroMemory(T, sizeof(*T));
+    if (!H->R88 || !H->R88Dsi)
+        return FALSE;
+    T->Clock = A->TimingPixelRate / 1000;
+    return T->Clock != 0 && MwR68TimingFromVp(H->R88Snap.HTotalHsEnd, H->R88Snap.HActStEnd,
+                                              H->R88Snap.VTotalVsEnd, H->R88Snap.VActStEnd, T) != 0;
 }

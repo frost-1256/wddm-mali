@@ -89,12 +89,25 @@ void MwHpdSettings(MW_ADAPTER *A)
      * the default on both kinds of boot, and with a panel two sources
      * (HdmiExtend 1): the panel never leaves its port, so there is nothing
      * of the RK3576's panel move to stay away from. */
-    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !MwR68Settings(A)) {
+    /* The RK3588 (hdmi.c "the RK3588"): off unless HdmiHpd is set, so
+     * that without the value the driver is what it was (Hpd_LevelFrom 3,
+     * nothing mapped). With it, Hpd_LevelFrom 0, or 5 when the firmware's
+     * output or window is not one this path knows (R88_Off says which). */
+    if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588) {
+        ULONG set = MwSetting(A, L"HdmiHpd", MW_HPD_UNSET);
+        ULONG lvl = (set == MW_HPD_UNSET) ? 0 : (set > 3 ? 3 : set);
+        if (lvl == 0 || !MwR88Settings(A, lvl)) {
+            H->Level = 0;
+            MwLog(A, L"Hpd_LevelFrom", lvl == 0 ? 3u : 5u);
+            return;
+        }
+        H->Level = lvl;
+        MwLog(A, L"Hpd_LevelFrom", 0);
+    } else if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !MwR68Settings(A)) {
         H->Level = 0;
         MwLog(A, L"Hpd_LevelFrom", 3);
         return;
-    }
-    {
+    } else {
         ULONG set = MwSetting(A, L"HdmiHpd", MW_HPD_UNSET);
         BOOLEAN panel = set == MW_HPD_UNSET && MwBacklightPresent(A);
         H->Level = MwHpdLevelFor(set, panel);
@@ -129,14 +142,14 @@ void MwHpdSettings(MW_ADAPTER *A)
     /* HdmiExtend (docs/DUAL-DISPLAY.md), off by default: on a DSI boot two
      * VidPN sources, the panel and HDMI at once. It replaces HdmiExclusive,
      * which exists only because there was one source. */
-    H->ExtendSetting = MwSetting(A, L"HdmiExtend", H->R68 ? 1 : 0) != 0;
+    H->ExtendSetting = !H->R88 && MwSetting(A, L"HdmiExtend", H->R68 ? 1 : 0) != 0;   /* RK3588: exclusive only */
     if (H->ExtendSetting)
         H->Exclusive = FALSE;
     H->LastSup = H->LastEnum = 0xFFFFFFFFu;
     /* UsbcDp (dp.c, docs/USBC-DP.md), off by default: on an HDMI boot whose
      * firmware entered DisplayPort Alt Mode, DP on VP1 as a second source.
      * Like HdmiExtend it needs the driver's own mode sets (level 3). */
-    H->Dp.Setting = !H->R68 && MwSetting(A, L"UsbcDp", 0) != 0;
+    H->Dp.Setting = !H->R68 && !H->R88 && MwSetting(A, L"UsbcDp", 0) != 0;
     MwLog(A, L"Dp_Setting", H->Dp.Setting);
     /* HdmiScrambling (default 1): TMDS above 340 MHz with scrambling, for a
      * sink whose EDID says it takes it (hdmi_calc.h MwEdidLimitsHf). */
@@ -181,7 +194,7 @@ NTSTATUS MwHpdReserve(MW_ADAPTER *A)
     n = (n + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
     /* RK3576: DRAM starts at 1 GB, the IOMMU's IO addresses are below. The
      * RK3566's starts at 0, and scanout.c puts the IO addresses around it. */
-    lo.QuadPart = H->R68 ? 0 : 0x40000000ll;
+    lo.QuadPart = (H->R68 || H->R88) ? 0 : 0x40000000ll;
     hi.QuadPart = 0xFFFFFFFFll;
     none.QuadPart = 0;
     H->ResVa = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(n, lo, hi, none, MmWriteCombined);
@@ -606,6 +619,32 @@ static void ScrambleCheck(MW_ADAPTER *A)
         MwLog(A, L"Scr_Checks", H->ScrChecks);
 }
 
+/* RK3588, nothing connected: when the HDMI port in use has no monitor and
+ * the other has one, move to the other (hdmi.c MwR88PortWanted). Its level
+ * then counts as an edge and goes through the debounce like a plug; the
+ * timing on the wire is forgotten, so that the next commit sets a mode on
+ * the new port. Trace: R88_Port, R88_Switches. */
+static void R88Select(MW_ADAPTER *A)
+{
+    MW_HDMI *H = &A->Hdmi;
+    ULONG want;
+
+    if (H->Connected || H->Busy)
+        return;
+    want = MwR88PortWanted(A);
+    if (want == H->R88Port)
+        return;
+    Lock(&H->HwLock);
+    if (!H->Busy) {
+        MwR88UsePort(A, want);
+        if (H->WireKind == MW_WIRE_HDMI)
+            RtlZeroMemory(&H->Wire, sizeof(H->Wire));
+        H->R88Switches++;
+        MwLog(A, L"R88_Switches", H->R88Switches);
+    }
+    Unlock(&H->HwLock);
+}
+
 static VOID HpdThread(PVOID Context)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)Context;
@@ -625,6 +664,8 @@ static VOID HpdThread(PVOID Context)
             ScrambleCheck(a);
         if (H->Dp.On)
             DpPoll(a);
+        if (H->R88)
+            R88Select(a);
         hpd = MwHdmiReadHpd(a, &raw);
         H->Polls++;
         if (raw != H->LastRaw) {
@@ -671,7 +712,7 @@ void MwHpdStart(MW_ADAPTER *A)
     if (H->Level == 0)
         return;
     InterlockedExchange(&H->Stop, 0);           /* a restart of the adapter */
-    H->Dsi = A->BlVa != NULL || (H->R68 && H->R68Dsi);
+    H->Dsi = H->R88 ? H->R88Dsi : (A->BlVa != NULL || (H->R68 && H->R68Dsi));
     if (!NT_SUCCESS(MwHdmiMap(A))) {
         /* Nothing is reported or set; MwHpdDisplayStop still frees. */
         MwLog(A, L"Hpd_Off", 1);
@@ -693,6 +734,11 @@ void MwHpdStart(MW_ADAPTER *A)
          * the dual decisions: the panel is never programmed. */
         H->HavePanel = MwR68PanelTiming(A, &H->Panel);
         MwLog(A, L"R68_Panel", (ULONG)H->Panel.HDisplay << 16 | H->Panel.VDisplay);
+    } else if (H->R88) {
+        /* RK3588: the same, from what VP2 ran at start; the way back to
+         * the panel writes back what the firmware left (hdmi.c). */
+        H->HavePanel = MwR88PanelTiming(A, &H->Panel);
+        MwLog(A, L"R88_Panel", (ULONG)H->Panel.HDisplay << 16 | H->Panel.VDisplay);
     } else if (H->Dsi && A->Fb.Width == 800 && A->Fb.Height == 1280) {
         TspiPanel(&H->Panel);
         H->HavePanel = TRUE;

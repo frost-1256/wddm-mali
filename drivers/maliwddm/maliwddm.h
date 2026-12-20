@@ -25,6 +25,7 @@
 #include "dual_calc.h"
 #include "dp_calc.h"
 #include "rk3568_calc.h"
+#include "rk3588_hdmi_calc.h"
 
 /* The adapter's own power and ACPI target (video.h; dispmprt.h has it in newer WDKs). */
 #ifndef DISPLAY_ADAPTER_HW_ID
@@ -327,6 +328,25 @@ typedef struct _MW_HDMI {
 #define MW_R68_WINS 6
     ULONG R68WinPa[MW_R68_WINS], R68WinBytes[MW_R68_WINS];
     ULONG R68Wins;
+
+    /* RK3588 (hdmi.c, rk3588_hdmi_calc.h, docs/HDMI-HPD.md): only with
+     * HdmiHpd set to 1 or more; with it unset or 0 nothing of this runs
+     * and nothing is mapped. R88 says this path runs. The firmware drives
+     * one output on VP2 (R88FwKind, MW_R88_FW_*); HDMI is driven on VP2
+     * through the firmware's window (R88Win, Esmart0..3). R88Port is the
+     * HDMI port in use (0 HDMI0, 1 HDMI1), R88Fixed when Rk3588HdmiPort
+     * pins it. H->Ctl, Phy and PhyGrf point at R88Port's blocks. R88Snap:
+     * what the firmware left on VP2, written back for the panel. */
+    BOOLEAN R88, R88Dsi, R88Fixed;
+    ULONG R88FwKind, R88FwPort, R88Port, R88Win, R88Switches;
+    ULONG R88IfEn, R88IfCtrl;   /* what DSP_IF_EN and DSP_IF_CTRL hold now */
+    PUCHAR R88Ctl[2], R88Phy[2], R88PhyGrf[2], R88VopGrf;
+    struct {
+        ULONG DspCtrl, MipiCtrl, ColorBar, ClkCtrl, PreScan, PostHAct, PostVAct, PostScl, PostSclCtrl;
+        ULONG HTotalHsEnd, HActStEnd, VTotalVsEnd, VActStEnd, LineFlag;
+        ULONG IfEn, IfCtrl, Clksel112;
+        ULONG WinCtrl, WinVir, WinAct, WinDsp, WinSt;
+    } R88Snap;
 } MW_HDMI;
 
 typedef struct _MW_DEVICE {
@@ -1091,6 +1111,14 @@ ULONG MwHdmiVpRawStatus(MW_ADAPTER *A);
 /* rk356x.c: the RK3566/RK3568 display hardware (hdmi.c's functions when
  * A->Hdmi.R68). MwR68Settings decides R68 (from MwHpdSettings). */
 BOOLEAN MwR68Settings(MW_ADAPTER *A);
+/* RK3588 (hdmi.c): MwR88Settings decides A->Hdmi.R88 from MwHpdSettings
+ * (HdmiHpd 1 or more only); MwR88PortWanted and MwR88UsePort let the
+ * poll thread move to the other HDMI port while nothing is connected;
+ * MwR88PanelTiming is the panel's timing as VP2 ran it at start. */
+BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level);
+ULONG MwR88PortWanted(MW_ADAPTER *A);
+void MwR88UsePort(MW_ADAPTER *A, ULONG Port);
+BOOLEAN MwR88PanelTiming(MW_ADAPTER *A, MW_TIMING *T);
 NTSTATUS MwR68Map(MW_ADAPTER *A);
 void MwR68Unmap(MW_ADAPTER *A);
 BOOLEAN MwR68Powered(MW_ADAPTER *A);
