@@ -33,5 +33,8 @@ int vp_check_plane_views(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Shad
  * Cr differ, so a swapped or dropped channel shows. */
 static inline uint8_t vdec_fake_cb(unsigned index) { return (uint8_t)(0x80 ^ index); }
 static inline uint8_t vdec_fake_cr(unsigned index) { return (uint8_t)(0x40 ^ index); }
+/* A 10-bit decoder's fake writes each of those bytes b as the 10-bit
+ * sample (b << 2) | 1 (video/vdec.h vdec_fake_10). */
+static inline uint16_t vdec_fake_10(uint8_t b) { return (uint16_t)((b << 2) | 1); }
 
 #endif

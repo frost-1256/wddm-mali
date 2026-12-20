@@ -397,16 +397,21 @@ probe(Test *t)
    printf("NV12 format support: 0x%08lx 0x%08x%s%s\n", (unsigned long)hr, fs,
           (fs & D3D11_FORMAT_SUPPORT_DECODER_OUTPUT) ? " decoder-output" : "",
           (fs & D3D11_FORMAT_SUPPORT_TEXTURE2D) ? " texture2d" : "");
+   fs = 0;
+   hr = t->dev->CheckFormatSupport(DXGI_FORMAT_P010, &fs);
+   printf("P010 format support: 0x%08lx 0x%08x%s\n", (unsigned long)hr, fs,
+          (fs & D3D11_FORMAT_SUPPORT_DECODER_OUTPUT) ? " decoder-output" : "");
    n = t->vdev->GetVideoDecoderProfileCount();
    printf("decoder profiles: %u\n", n);
    for (UINT i = 0; i < n; i++) {
       GUID g;
-      BOOL nv12 = FALSE;
+      BOOL nv12 = FALSE, p010 = FALSE;
       if (FAILED(t->vdev->GetVideoDecoderProfile(i, &g)))
          continue;
       t->vdev->CheckVideoDecoderFormat(&g, DXGI_FORMAT_NV12, &nv12);
-      printf("  {%08lx-%04x-%04x-...} %s NV12 %s\n", g.Data1, g.Data2, g.Data3, codec_profile_name(g),
-             nv12 ? "yes" : "no");
+      t->vdev->CheckVideoDecoderFormat(&g, DXGI_FORMAT_P010, &p010);
+      printf("  {%08lx-%04x-%04x-...} %s NV12 %s P010 %s\n", g.Data1, g.Data2, g.Data3, codec_profile_name(g),
+             nv12 ? "yes" : "no", p010 ? "yes" : "no");
       if (IsEqualGUID(g, ProfileH264) && nv12)
          found = 1;
    }

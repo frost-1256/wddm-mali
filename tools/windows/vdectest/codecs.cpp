@@ -1,5 +1,6 @@
 /*
- * codecs.cpp - vdectest for HEVC Main, VP9 profile 0 and AV1 Main: the
+ * codecs.cpp - vdectest for HEVC Main, VP9 profile 0 and AV1 Main (and
+ * HEVC Main 10, VP9 profile 2 into P010 where the adapter offers them): the
  * stream through ID3D11VideoDevice the way FFmpeg's d3d11va hands it over,
  * each shown frame copied to a staging texture and checked.
  *
@@ -18,8 +19,9 @@
  * The bitstream is padded with zeros to 128 bytes.
  *
  * Output as vdpu383test writes it, so that "output md5" can be compared
- * with the kits' FFmpeg references: I420, each frame at its own size
- * (VP9, AV1) or cropped (HEVC).
+ * with the kits' FFmpeg references: I420 (10 bit: yuv420p10le, the P010
+ * words shifted down), each frame at its own size (VP9, AV1) or cropped
+ * (HEVC).
  *
  * Copyright (c) 2026 Ga Hing Woo <gahing@gahingwoo.com>
  * SPDX-License-Identifier: GPL-2.0-only
@@ -97,6 +99,7 @@ struct CTest {
    ID3D11VideoDecoderOutputView *views[MAX_SLOTS];
    const GUID *guid;
    const char *name;
+   DXGI_FORMAT format;          /* NV12, or P010 for 10 bit */
    unsigned slots, tex_w, tex_h;
    CodecOptions opt;
 
@@ -124,8 +127,10 @@ setup_decoder(CTest *t, unsigned sample_w, unsigned sample_h)
    BOOL ok = FALSE;
    HRESULT hr;
 
-   if (FAILED(t->vdev->CheckVideoDecoderFormat(t->guid, DXGI_FORMAT_NV12, &ok)) || !ok) {
-      printf("%s: the adapter offers no decoder with NV12 output\n", t->name);
+   const char *fname = t->format == DXGI_FORMAT_P010 ? "P010" : "NV12";
+
+   if (FAILED(t->vdev->CheckVideoDecoderFormat(t->guid, t->format, &ok)) || !ok) {
+      printf("%s: the adapter offers no decoder with %s output\n", t->name, fname);
       return 3;
    }
    t->tex_w = (sample_w + 15) & ~15u;
@@ -133,7 +138,7 @@ setup_decoder(CTest *t, unsigned sample_w, unsigned sample_h)
    desc.Guid = *t->guid;
    desc.SampleWidth = sample_w;
    desc.SampleHeight = sample_h;
-   desc.OutputFormat = DXGI_FORMAT_NV12;
+   desc.OutputFormat = t->format;
    hr = t->vdev->GetVideoDecoderConfigCount(&desc, &nc);
    printf("%s decoder configs for %ux%u: %u (0x%08lx)\n", t->name, sample_w, sample_h, nc, (unsigned long)hr);
    for (UINT i = 0; i < nc; i++) {
@@ -153,12 +158,12 @@ setup_decoder(CTest *t, unsigned sample_w, unsigned sample_h)
    td.Height = t->tex_h;
    td.MipLevels = 1;
    td.ArraySize = t->slots;
-   td.Format = DXGI_FORMAT_NV12;
+   td.Format = t->format;
    td.SampleDesc.Count = 1;
    td.Usage = D3D11_USAGE_DEFAULT;
    td.BindFlags = D3D11_BIND_DECODER;
    hr = t->dev->CreateTexture2D(&td, NULL, &t->tex);
-   printf("NV12 decoder texture array %ux%u x %u: 0x%08lx\n", td.Width, td.Height, td.ArraySize,
+   printf("%s decoder texture array %ux%u x %u: 0x%08lx\n", fname, td.Width, td.Height, td.ArraySize,
           (unsigned long)hr);
    if (FAILED(hr))
       return 1;
@@ -168,7 +173,7 @@ setup_decoder(CTest *t, unsigned sample_w, unsigned sample_h)
    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
    hr = t->dev->CreateTexture2D(&td, NULL, &t->staging);
    if (FAILED(hr)) {
-      printf("NV12 staging texture: 0x%08lx\n", (unsigned long)hr);
+      printf("%s staging texture: 0x%08lx\n", fname, (unsigned long)hr);
       return 1;
    }
    for (UINT i = 0; i < t->slots; i++) {
@@ -264,7 +269,8 @@ output(CTest *t, int slot, unsigned x0, unsigned y0, unsigned w, unsigned h, uns
 {
    D3D11_MAPPED_SUBRESOURCE m;
    unsigned cw = (w + 1) / 2, ch = (h + 1) / 2;
-   size_t fsize = (size_t)w * h + 2 * (size_t)cw * ch;
+   const unsigned bps = t->format == DXGI_FORMAT_P010 ? 2 : 1;      /* bytes per sample */
+   size_t fsize = ((size_t)w * h + 2 * (size_t)cw * ch) * bps;
    HRESULT hr;
 
    if (!t->dec || slot < 0 || (unsigned)slot >= t->slots)
@@ -285,15 +291,31 @@ output(CTest *t, int slot, unsigned x0, unsigned y0, unsigned w, unsigned h, uns
    const uint8_t *s = (const uint8_t *)m.pData;
    const uint8_t *c = s + (size_t)m.RowPitch * t->tex_h;
    uint8_t *p = t->frame;
-   for (unsigned y = 0; y < h; y++, p += w)
-      memcpy(p, s + (size_t)(y + y0) * m.RowPitch + x0, w);
-   uint8_t *u = p, *v = p + (size_t)cw * ch;
-   for (unsigned y = 0; y < ch; y++)
-      for (unsigned x = 0; x < cw; x++) {
-         const uint8_t *q = c + (size_t)(y + y0 / 2) * m.RowPitch + (x + x0 / 2) * 2;
-         u[y * cw + x] = q[0];
-         v[y * cw + x] = q[1];
-      }
+   if (bps == 1) {
+      for (unsigned y = 0; y < h; y++, p += w)
+         memcpy(p, s + (size_t)(y + y0) * m.RowPitch + x0, w);
+      uint8_t *u = p, *v = p + (size_t)cw * ch;
+      for (unsigned y = 0; y < ch; y++)
+         for (unsigned x = 0; x < cw; x++) {
+            const uint8_t *q = c + (size_t)(y + y0 / 2) * m.RowPitch + (x + x0 / 2) * 2;
+            u[y * cw + x] = q[0];
+            v[y * cw + x] = q[1];
+         }
+   } else {
+      /* P010: 16-bit words, the sample in the upper ten bits; out as
+       * yuv420p10le (little-endian 16-bit, the sample in the lower ten) */
+      uint16_t *py = (uint16_t *)(void *)p;
+      for (unsigned y = 0; y < h; y++)
+         for (unsigned x = 0; x < w; x++)
+            *py++ = (uint16_t)(((const uint16_t *)(const void *)(s + (size_t)(y + y0) * m.RowPitch))[x + x0] >> 6);
+      uint16_t *u = py, *v = py + (size_t)cw * ch;
+      for (unsigned y = 0; y < ch; y++)
+         for (unsigned x = 0; x < cw; x++) {
+            const uint16_t *q = (const uint16_t *)(const void *)(c + (size_t)(y + y0 / 2) * m.RowPitch) + (x + x0 / 2) * 2;
+            u[y * cw + x] = (uint16_t)(q[0] >> 6);
+            v[y * cw + x] = (uint16_t)(q[1] >> 6);
+         }
+   }
    t->ctx->Unmap(t->staging, 0);
 
    md5_update(&t->total, t->frame, fsize);
@@ -302,10 +324,13 @@ output(CTest *t, int slot, unsigned x0, unsigned y0, unsigned w, unsigned h, uns
    if (t->opt.fake) {
       uint8_t ly = (uint8_t)t->slot_status[slot], lu = vdec_fake_cb((unsigned)slot),
               lv = vdec_fake_cr((unsigned)slot);
-      size_t bad = 0, ysz = (size_t)w * h, usz = (size_t)cw * ch;
-      for (size_t i = 0; i < fsize; i++)
-         if (t->frame[i] != (i < ysz ? ly : i < ysz + usz ? lu : lv))
+      size_t bad = 0, ysz = (size_t)w * h, usz = (size_t)cw * ch, n = fsize / bps;
+      for (size_t i = 0; i < n; i++) {
+         uint8_t want = i < ysz ? ly : i < ysz + usz ? lu : lv;
+         if (bps == 1 ? t->frame[i] != want
+                      : ((const uint16_t *)(const void *)t->frame)[i] != vdec_fake_10(want))
             bad++;
+      }
       if (bad) {
          if (!t->mismatches++)
             t->first_mismatch = t->frames_out;
@@ -334,6 +359,12 @@ hevc_decode(void *ctx, const HevcPicture *pic)
    unsigned ns = 0, slot = V383_PIC_INDEX(pp.CurrPic);
 
    if (!t->dec) {
+      /* Main 10: the 10-bit profile and P010, as FFmpeg picks them */
+      if (V383_HEVC_BIT_DEPTH_LUMA_MINUS8(&pic->pp) == 2) {
+         t->guid = &ProfileHevcMain10;
+         t->name = "HEVC Main 10";
+         t->format = DXGI_FORMAT_P010;
+      }
       int rc = setup_decoder(t, pic->width, pic->height);
       if (rc) {
          t->failed = rc;
@@ -455,6 +486,7 @@ codec_run(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11VideoDevice *vdev, 
    t->vdev = vdev;
    t->vctx = vctx;
    t->opt = *opt;
+   t->format = DXGI_FORMAT_NV12;
    if (opt->ref && !(t->ref = read_whole(opt->ref, &t->ref_len))) {
       fprintf(stderr, "cannot read %s\n", opt->ref);
       return 1;
@@ -483,8 +515,14 @@ codec_run(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11VideoDevice *vdev, 
       t->slots = VP9_MAX_SLOTS;
       vp9_init(p, NULL, NULL);
       prc = vp9_run(p, data, len, opt->max_pictures, NULL, NULL);
-      if (!prc && p->max_bit_depth > 8) {
-         printf("VP9: %u-bit stream; this decoder takes profile 0 (8 bit) only\n", p->max_bit_depth);
+      if (!prc && p->max_bit_depth == 10) {
+         /* profile 2: P010, as FFmpeg picks it */
+         t->guid = &ProfileVp9Profile2;
+         t->name = "VP9 profile 2";
+         t->format = DXGI_FORMAT_P010;
+      } else if (!prc && p->max_bit_depth > 8) {
+         printf("VP9: %u-bit stream; this decoder takes profile 0 (8 bit) and profile 2 (10 bit) only\n",
+                p->max_bit_depth);
          free(p);
          rc = 3;
          goto done;
