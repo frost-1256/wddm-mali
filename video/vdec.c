@@ -104,6 +104,11 @@ struct vdec {
     V383_Av1Surface as[V383_AV1_MAX_SURFACES];
     vdec_buf aux, rcb, strm, colmv[2];
     unsigned aux_len;                   /* bytes of aux the builder writes (reglog) */
+    /* H.264 and HEVC: the builders write the auxiliary buffer a byte at a
+     * time, which in the decoder's uncached, write-combined buffer cost
+     * 2.2 ms per HEVC picture on the RK3588 (A76 at 2.2 GHz); they write
+     * this cached copy instead, copied whole to aux afterwards. */
+    uint8_t *aux_shadow;
     unsigned pictures;
     VDPU383_RUN_IN *run_in;
     VDPU383_RUN_OUT *run_out;
@@ -1520,6 +1525,9 @@ vdec *vdec_create(vdec_codec codec, unsigned width, unsigned height, const vdec_
     }
     if (buf_alloc_zero(aux, &d->aux))
         goto nomem;
+    if ((codec == VDEC_CODEC_H264 || codec == VDEC_CODEC_HEVC) &&
+        !(d->aux_shadow = (uint8_t *)calloc(1, d->aux_len)))
+        goto nomem;
     return d;
 
 nomem:
@@ -1589,6 +1597,7 @@ void vdec_destroy(vdec *d)
     buf_free(&d->colmv[1]);
     free(d->rps);
     free(d->vp9_381);
+    free(d->aux_shadow);
     free(d->run_in);
     free(d->run_out);
     free(d);
@@ -1827,7 +1836,7 @@ int vdec_h264_decode(vdec *d, const V383_DXVA_PicParams_H264 *pp,
     bi.stream_cpu = d->strm.cpu;
     bi.stream_dma = d->strm.dma;
     bi.stream_len = align_up(bitstream_len, 16);
-    bi.aux_cpu = d->aux.cpu;
+    bi.aux_cpu = d->aux_shadow;
     bi.aux_dma = d->aux.dma;
     bi.rcb_dma = d->rcb.dma;
     bi.surfaces = d->vs;
@@ -1836,6 +1845,7 @@ int vdec_h264_decode(vdec *d, const V383_DXVA_PicParams_H264 *pp,
     bi.ver_stride = d->ver;
 
     rc = (unsigned)(g_ip == 381 ? v381_h264_build(&bi, &rf) : v383_h264_build(&bi, &rf));
+    memcpy(d->aux.cpu, d->aux_shadow, d->aux_len);
     if (rc) {
         set_err(err, errlen, "register builder refused the picture (%d)", rc, 0);
         goto fail;
@@ -1911,7 +1921,7 @@ int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXV
     bi.stream_cpu = d->strm.cpu;
     bi.stream_dma = d->strm.dma;
     bi.stream_len = bitstream_len;
-    bi.aux_cpu = d->aux.cpu;
+    bi.aux_cpu = d->aux_shadow;
     bi.aux_dma = d->aux.dma;
     bi.rcb_dma = d->rcb.dma;
     bi.surfaces = d->vs;
@@ -1921,6 +1931,7 @@ int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXV
     bi.rebuild_scratch = d->rps;
 
     rc = g_ip == 381 ? v381_hevc_build(&bi, &rf) : v383_hevc_build(&bi, &rf);
+    memcpy(d->aux.cpu, d->aux_shadow, d->aux_len);
     if (rc) {
         set_err(err, errlen, rc == V383_E_UNSUPPORTED ? "no reference set table fits the picture's slices (%d)"
                                                       : "register builder refused the picture (%d)",
