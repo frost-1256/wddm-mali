@@ -218,6 +218,12 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
         o->bad_reg = bad;
         o->status = r == VDPU383_RUN_OK ? (fk_ip == 381 ? 0x0004u : V383_STA_FRAME_RDY) : 0;
         o->elapsed_us = r == VDPU383_RUN_OK ? 2200 : 0;
+        /* interface 6: the driver's timing words */
+        o->regs[VDPU383_TIMING_SETUP_US] = 20;
+        o->regs[VDPU383_TIMING_HW_US] = r == VDPU383_RUN_OK ? 2150 : 0;
+        o->regs[VDPU383_TIMING_WAKE_US] = r == VDPU383_RUN_OK ? 30 : 0;
+        o->regs[VDPU383_TIMING_DRIVER_US] = r == VDPU383_RUN_OK ? 2210 : 20;
+        o->regs[VDPU383_TIMING_MAGIC] = VDPU383_TIMING_MAGIC_VALUE;
         cnt.last_result = r;
         cnt.last_bad_reg = bad;
         if (r == VDPU383_RUN_OK)

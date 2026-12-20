@@ -32,8 +32,10 @@
  * their counters in VDPU383_INFO. Nothing changes for a user-mode handle.
  * 5: VDPU383_INFO.ip: the same driver runs the RK3588's VDPU381 (ip 381),
  * whose register file is another one (lib/vdpu381_h264.h); 0 from an
- * older driver means 383. Nothing else changes. */
-#define VDPU383_INTERFACE_VERSION   5
+ * older driver means 383. Nothing else changes.
+ * 6: a run without VDPU383_RUN_READBACK says where its time went in the
+ * first words of VDPU383_RUN_OUT.regs (VDPU383_TIMING_*). */
+#define VDPU383_INTERFACE_VERSION   6
 
 #ifndef CTL_CODE
 #define CTL_CODE(t, f, m, a) (((t) << 16) | ((a) << 14) | ((f) << 2) | (m))
@@ -217,6 +219,19 @@ typedef struct VDPU383_RUN_OUT {
     unsigned int reset_status;              /* link 0x4C after an IP reset, if one was done */
     unsigned int regs[V383_NUM_REGS];       /* with VDPU383_RUN_READBACK */
 } VDPU383_RUN_OUT;
+
+/* Interface 6: a run without VDPU383_RUN_READBACK puts its timing in
+ * regs[] (all microseconds, KeQueryPerformanceCounter): the driver from the
+ * call's start to the decoder's start (checks, IOMMU, register writes);
+ * the decoder from its start to its interrupt; the interrupt to the
+ * waiting thread running again; the whole call in the driver. MAGIC holds
+ * VDPU383_TIMING_MAGIC_VALUE when they are there (0 from older drivers). */
+#define VDPU383_TIMING_SETUP_US     0
+#define VDPU383_TIMING_HW_US        1
+#define VDPU383_TIMING_WAKE_US      2
+#define VDPU383_TIMING_DRIVER_US    3
+#define VDPU383_TIMING_MAGIC        4
+#define VDPU383_TIMING_MAGIC_VALUE  0x54494D45u     /* "TIME" */
 
 #pragma pack(pop)
 

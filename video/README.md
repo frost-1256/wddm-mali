@@ -28,7 +28,9 @@ board test are in [docs/VIDEO-DECODE.md](../docs/VIDEO-DECODE.md).
   VDPU381 files (`lib/vdpu381_h264.*`, the shared RPS packer in
   `lib/vdpu383_h264.*`, interface 5 with `VDPU383_INFO.ip`, the VDPU381
   address check) are from woa-rockchip 07798c3; vdec.c picks the VDPU381
-  builder when the driver reports ip 381, and offers it H.264 only. Keep the files
+  builder when the driver reports ip 381, and offers it H.264 only.
+  `vdpu383_ioctl.h` is at interface 6 (timing words, woa-rockchip
+  07ce912 on r88-vdec-perf). Keep the files
   identical to that tree; sha256 at the copy:
 
 ```
@@ -50,7 +52,7 @@ e0e62f53651b80e9009b41df1e83958067f84cd3b0ded9ef6afaf00d3d698568  lib/vdpu383_vp
 10eca42edffed73a2869bbbf57f1732d353742ba9a341829d8313d0f1eebc007  lib/vdpu383_av1.c
 81d91d1a583f3a8f336f9d81051fc49c27141b4e8e26f3f590a7e99e5d633681  lib/vdpu383_av1.h
 a4294a22a13b5fa5eadbd1ab5ec8452a7a89e6937bf318a72d7f1abb0a9976d2  lib/vdpu383_av1_cdf.c
-e24c0deb69fa9efb89c381e3741765d500c1cf25792473ba2d423ee78d3441fc  vdpu383_ioctl.h
+d8bfad60b33e24e167e906bd9551b1c7095cc433f1e953388c33ed245487960d  vdpu383_ioctl.h
 3e68e74493499429fa0624e4f0530cecc303219a1b96feb147be044703ce5ccf  vdpu383_check.h
 fa934aab5719c7271eab227328871a62f1f8f735fb50560fc46d5cdb4c362760  vdpu383_import.h
 ```

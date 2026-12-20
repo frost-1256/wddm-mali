@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -106,6 +107,12 @@ struct vdec {
     V383_HevcRpsTable *rps;
     V383_Vp9State vp9;
     V383_Av1State av1;
+    /* D3D10UMD_VDEC_PROFILE: where each picture's time went, us */
+    struct {
+        double enter, exit;             /* this picture's decode call, the last one's end */
+        unsigned n, nt;                 /* pictures; those with the driver's timing */
+        double app, prep, call, setup, hw, wake, drv, call_max;
+    } prof;
 };
 
 static int g_state;                     /* 0 not tried, 1 available, -1 not */
@@ -144,6 +151,37 @@ static void set_err(char *err, size_t errlen, const char *fmt, unsigned a, unsig
 {
     if (err && errlen)
         snprintf(err, errlen, fmt, a, b);
+}
+
+/* microseconds, for D3D10UMD_VDEC_PROFILE */
+static double now_us(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER f;
+    LARGE_INTEGER t;
+
+    if (!f.QuadPart)
+        QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1e6 / (double)f.QuadPart;
+#else
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+#endif
+}
+
+static int g_profile = -1;              /* D3D10UMD_VDEC_PROFILE set: 1 */
+
+static void prof_enter(vdec *d)
+{
+    if (g_profile < 0) {
+        const char *v = getenv("D3D10UMD_VDEC_PROFILE");
+        g_profile = v && v[0] ? 1 : 0;
+    }
+    if (g_profile && d)
+        d->prof.enter = now_us();
 }
 
 static int env_fake(void)
@@ -1160,10 +1198,38 @@ vdec *vdec_h264_create(unsigned width, unsigned height, char *err, size_t errlen
     return vdec_create(VDEC_CODEC_H264, width, height, NULL, err, errlen);
 }
 
+/* D3D10UMD_VDEC_PROFILE=<file>: one line per decoder, means per picture
+ * in us: the application between pictures (and the D3D runtime and the
+ * frontend), this backend before the call (surfaces, register builder),
+ * the call (through maliwddm or straight to the driver), and of the call
+ * the driver's parts (VDPU383_TIMING_*): before the start, the decoder,
+ * the interrupt to the thread, the whole driver; the rest of the call is
+ * the escape and maliwddm. */
+static void prof_report(const vdec *d)
+{
+    const char *path = getenv("D3D10UMD_VDEC_PROFILE");
+    FILE *f;
+    double n = d->prof.n ? d->prof.n : 1, nt = d->prof.nt ? d->prof.nt : 1;
+
+    if (!g_profile || !d->prof.n || !path || !(f = fopen(path, "a")))
+        return;
+    fprintf(f, "%s %ux%u ip %u path %u: %u pictures, per picture us: app %.0f, prep %.0f, call %.0f (max %.0f)",
+            codec_names[d->codec], d->width, d->height, g_ip, (unsigned)g_path, d->prof.n,
+            d->prof.app / (d->prof.n > 1 ? d->prof.n - 1 : 1), d->prof.prep / n, d->prof.call / n,
+            d->prof.call_max);
+    if (d->prof.nt)
+        fprintf(f, "; driver %.0f = setup %.0f + decoder %.0f + wake %.0f + rest; call outside the driver %.0f",
+                d->prof.drv / nt, d->prof.setup / nt, d->prof.hw / nt, d->prof.wake / nt,
+                (d->prof.call - d->prof.drv) / nt);
+    fprintf(f, "\n");
+    fclose(f);
+}
+
 void vdec_destroy(vdec *d)
 {
     if (!d)
         return;
+    prof_report(d);
     free_surfaces(d);
     buf_free(&d->aux);
     buf_free(&d->strm);
@@ -1243,10 +1309,15 @@ static int finish(vdec *d, const V383_RegFile *rf, unsigned idx, unsigned status
 {
     const uint8_t *pic = d->zc == 1 ? d->fb[idx].cpu : d->surf[idx].cpu;
 
+    double t_built = g_profile ? now_us() : 0, t_ran;
+
     reglog(d, rf);
     d->pictures++;
     if (g_path != VDEC_PATH_MEM) {
-        int rc = run(d, rf, err, errlen);
+        int rc;
+
+        t_built = g_profile ? now_us() : 0;
+        rc = run(d, rf, err, errlen);
         /* A texture's pages were taken back (evicted) since it was
          * imported: the new pages at the same addresses, the same
          * registers again. Nothing was started. */
@@ -1256,6 +1327,25 @@ static int finish(vdec *d, const V383_RegFile *rf, unsigned idx, unsigned status
         }
         if (rc)
             return -1;
+    }
+    t_ran = g_profile ? now_us() : 0;
+    if (g_profile) {
+        const VDPU383_RUN_OUT *o = d->run_out;
+
+        if (d->prof.exit)
+            d->prof.app += d->prof.enter - d->prof.exit;
+        d->prof.prep += t_built - d->prof.enter;
+        d->prof.call += t_ran - t_built;
+        if (t_ran - t_built > d->prof.call_max)
+            d->prof.call_max = t_ran - t_built;
+        if (g_path != VDEC_PATH_MEM && o->regs[VDPU383_TIMING_MAGIC] == VDPU383_TIMING_MAGIC_VALUE) {
+            d->prof.setup += o->regs[VDPU383_TIMING_SETUP_US];
+            d->prof.hw += o->regs[VDPU383_TIMING_HW_US];
+            d->prof.wake += o->regs[VDPU383_TIMING_WAKE_US];
+            d->prof.drv += o->regs[VDPU383_TIMING_DRIVER_US];
+            d->prof.nt++;
+        }
+        d->prof.n++;
     }
     /* the fake: the pattern, after the KMD (a test's) took the decode */
     if (g_fake) {
@@ -1278,6 +1368,8 @@ static int finish(vdec *d, const V383_RegFile *rf, unsigned idx, unsigned status
     out->luma_rows = d->ver;
     out->width = w;
     out->height = h;
+    if (g_profile)
+        d->prof.exit = now_us();
     return 0;
 }
 
@@ -1299,6 +1391,7 @@ int vdec_h264_decode(vdec *d, const V383_DXVA_PicParams_H264 *pp,
     V383_RegFile rf;
     unsigned idx, i, need, rc, w, h, fmo;
 
+    prof_enter(d);
     if (check_codec(d, VDEC_CODEC_H264, err, errlen))
         goto fail;
     if (!pp || !bitstream || !bitstream_len) {
@@ -1378,6 +1471,7 @@ int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXV
     unsigned idx, i, need, w, h, cb;
     int rc;
 
+    prof_enter(d);
     if (check_codec(d, VDEC_CODEC_HEVC, err, errlen))
         goto fail;
     if (!pp || !bitstream || !bitstream_len) {
@@ -1457,6 +1551,7 @@ int vdec_vp9_decode(vdec *d, const V383_DXVA_PicParams_VP9 *pp, const uint8_t *f
     unsigned idx, i, need;
     int rc;
 
+    prof_enter(d);
     if (check_codec(d, VDEC_CODEC_VP9, err, errlen))
         goto fail;
     if (!pp || !frame || !frame_len) {
@@ -1533,6 +1628,7 @@ int vdec_av1_decode(vdec *d, const V383_DXVA_PicParams_AV1 *pp, const V383_DXVA_
     unsigned idx, i, need, len, sum = 0, hdr = d && d->opt.av1_synth ? 16 : 0, rcb;
     int rc;
 
+    prof_enter(d);
     if (check_codec(d, VDEC_CODEC_AV1, err, errlen))
         goto fail;
     if (!pp || !tiles || !num_tiles || !data) {
