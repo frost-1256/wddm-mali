@@ -143,7 +143,7 @@ typedef struct V381_Vp9Input {
      * V381_VP9_OPT_SURFACE_COLMV. */
     const V383_Surface *surfaces;
     unsigned int   num_surfaces;
-    unsigned int   hor_stride;          /* bytes, multiple of 16 */
+    unsigned int   hor_stride;          /* bytes, multiple of 16; 10 bit: v381_nv15_hor_stride() */
     unsigned int   ver_stride;          /* lines, multiple of 8 */
 } V381_Vp9Input;
 
@@ -164,7 +164,7 @@ int v381_vp9_read_compressed_header(const V383_DXVA_PicParams_VP9 *pp, const uns
 void v381_vp9_write_delta(const V383_DXVA_PicParams_VP9 *pp, const V381_Vp9CompHdr *h, unsigned char *out);
 
 /* Build the register file, fill the auxiliary buffer and advance the state.
- * V383_E_UNSUPPORTED: not profile 0 8 bit, or more superblocks than 8192 x 4608. */
+ * V383_E_UNSUPPORTED: not profile 0 (8 bit) or 2 (10 bit) 4:2:0, or more superblocks than 8192 x 4608. */
 int v381_vp9_build(const V381_Vp9Input *in, V383_RegFile *out);
 
 #ifdef __cplusplus

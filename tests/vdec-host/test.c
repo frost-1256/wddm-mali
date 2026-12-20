@@ -10,7 +10,14 @@
  * (vdpu383test-reglog.patch, README.md). `make run`.
  *
  *   vdec-host STREAM [--frames N] [--reglog-md5 MD5] [--av1-synth 0|1] [--log FILE] [--zero-copy]
- *             [--import-fail N] [--tex-rows-align N] [--kmd [--revoke-at N]]
+ *             [--import-fail N] [--tex-rows-align N] [--kmd [--revoke-at N]] [--ip 381 [--ten-bit]]
+ *
+ * --ten-bit (with --ip 381): a 10-bit decoder (vdec_options.ten_bit) for an
+ * HEVC Main 10 or VP9 profile 2 stream. Every picture must come out as NV15
+ * at MPP's pitch (v381_nv15_hor_stride), never in a texture (--zero-copy
+ * gives targets that must all be refused), and is checked through
+ * vdec_picture_to_p010: the fake's pattern as P010 words. The RK3576's
+ * VDPU383 (every run without --ip 381) must refuse 10-bit decoders.
  *
  * --zero-copy: every picture but every fourth is given a target, a slice of
  * one "texture array" of this test's (zero copy, vdec_set_target), laid out
@@ -57,6 +64,7 @@
 #include "../../tools/windows/vdectest/md5.h"
 #include "../../video/vdec.h"
 #include "../../video/vdpu383/lib/vdpu383_av1.h"
+#include "../../video/vdpu383/lib/v38x_nv15.h"
 #include "fakekmd.h"
 
 #define MAX_SLOTS 128
@@ -82,6 +90,10 @@ static unsigned tex_rows_align, revoke_at, revoked;
 static int async_mode;
 /* --kmd: the decoding process, and another one */
 static int kmd;
+/* --ten-bit */
+static int ten_bit;
+static unsigned g_codec;
+static V383_DXVA_PicParams_HEVC last_hevc_pp;
 static fk_process proc_a = { 100, 1 }, proc_b = { 200, 1 };
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -165,6 +177,16 @@ static int decoded(unsigned slot, unsigned status, int rc, const vdec_picture *o
     CHECK(slot < MAX_SLOTS);
     CHECK(out->stride >= out->width && out->stride % 64 == 0);
     CHECK(out->luma_rows >= out->height);
+    if (ten_bit) {
+        /* NV15 in the decoder's own surface, MPP's pitch: HEVC from the
+         * picture's width aligned to 64, VP9 from the decoder's */
+        CHECK(out->format == VDEC_FMT_NV15 && !out->in_target && out->data != NULL);
+        CHECK(out->stride == (g_codec == VDEC_CODEC_HEVC ? v381_nv15_hor_stride(out->width, V381_NV15_HEVC)
+                                                         : v381_nv15_hor_stride(max_w, V381_NV15_VP9)));
+        CHECK(out->stride % 256 == 0 && (out->stride / 256) % 2 == 1);
+    } else {
+        CHECK(out->format == VDEC_FMT_NV12);
+    }
     status_of[slot] = status;
     last_pic[slot] = *out;
     if (out->in_target) {
@@ -196,6 +218,37 @@ static void check_output(int slot, unsigned w, unsigned h)
         CHECK(k.runs >= pictures - (revoke_at ? 0u : 0u));
     }
     p = &last_pic[slot];
+    if (ten_bit) {
+        /* what the frontend does with a 10-bit picture: unpacked into the
+         * application's P010 texture, here one with 32 rows and 64 bytes
+         * of slack */
+        unsigned w2 = (w + 1) & ~1u, h2 = (h + 1) & ~1u, ds = w2 * 2 + 64, dr = h2 + 32;
+        uint16_t *t = calloc((size_t)ds * dr * 3 / 2, 1);
+        const uint8_t *tb = (const uint8_t *)t;
+
+        CHECK(t != NULL);
+        if (!t)
+            return;
+        CHECK(vdec_picture_to_p010(p, (uint8_t *)t, ds, dr, w2, h2) == 0);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+                bad += ((const uint16_t *)(const void *)(tb + (size_t)y * ds))[x] !=
+                       (uint16_t)(vdec_fake_10(vdec_fake_luma(status_of[slot])) << 6);
+        for (y = 0; y < h2 / 2; y++)
+            for (x = 0; x < w2; x++)
+                bad += ((const uint16_t *)(const void *)(tb + (size_t)(dr + y) * ds))[x] !=
+                       (uint16_t)(vdec_fake_10((x & 1) ? vdec_fake_chroma_v((unsigned)slot)
+                                                       : vdec_fake_chroma((unsigned)slot)) << 6);
+        /* sizes it cannot do */
+        CHECK(vdec_picture_to_p010(p, (uint8_t *)t, ds, dr, w2 + 1, h2) == -1);
+        CHECK(vdec_picture_to_p010(p, (uint8_t *)t, ds, dr, w2 + 2, h2) == -1);
+        CHECK(vdec_picture_to_p010(p, (uint8_t *)t, w2 * 2 - 2, dr, w2, h2) == -1);
+        CHECK(vdec_picture_to_p010(p, (uint8_t *)t, ds, h2 - 2, w2, h2) == -1);
+        free(t);
+        CHECK(bad == 0);
+        outputs++;
+        return;
+    }
     for (y = 0; y < h; y++)
         for (x = 0; x < w; x++)
             bad += p->data[(size_t)y * p->stride + x] != vdec_fake_luma(status_of[slot]);
@@ -246,6 +299,7 @@ static int hevc_cb(void *ctx, const HevcPicture *pic)
     if (make_decoder(VDEC_CODEC_HEVC, pic->width, pic->height))
         return -1;
     pp.StatusReportFeedbackNumber = pic->decode_index + 1;
+    last_hevc_pp = pp;
     give_target(V383_PIC_INDEX(pp.CurrPic), pic->decode_index, pic->width, pic->height);
     /* The matrix as FFmpeg hands it over: only with scaling lists on. */
     rc = vdec_hevc_decode(dec, &pp, V383_HEVC_SCALING_LIST_ENABLED(&pp) ? &pic->qm : NULL, pic->stream,
@@ -515,6 +569,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--revoke-at") && i + 1 < argc) revoke_at = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ip") && i + 1 < argc) ip = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--async")) async_mode = 1;
+        else if (!strcmp(argv[i], "--ten-bit")) ten_bit = 1;
         else if (!path) path = argv[i];
         else {
             printf("unknown argument %s\n", argv[i]);
@@ -553,6 +608,25 @@ int main(int argc, char **argv)
 
     codec = av1_probe(data, n) ? VDEC_CODEC_AV1 : vp9_probe(data, n) ? VDEC_CODEC_VP9 :
             hevc_probe(data, n) ? VDEC_CODEC_HEVC : VDEC_CODEC_H264;
+    g_codec = codec;
+    opts.ten_bit = (unsigned)ten_bit;
+    /* 10-bit decoders: the VDPU381 only, HEVC and VP9 only */
+    CHECK(vdec_ten_bit_possible() == (ip == 381));
+    {
+        static const vdec_codec cs[] = { VDEC_CODEC_H264, VDEC_CODEC_HEVC, VDEC_CODEC_VP9, VDEC_CODEC_AV1 };
+        vdec_options o = opts;
+        char e[160] = "";
+        unsigned k;
+
+        o.ten_bit = 1;
+        for (k = 0; k < 4; k++) {
+            vdec *x = vdec_create(cs[k], 176, 144, &o, e, sizeof(e));
+            CHECK((x != NULL) == (ip == 381 && (cs[k] == VDEC_CODEC_HEVC || cs[k] == VDEC_CODEC_VP9)));
+            if (!x)
+                printf("10-bit %u decoder refused (%s)\n", (unsigned)cs[k], e);
+            vdec_destroy(x);
+        }
+    }
     if (codec == VDEC_CODEC_H264) {
         H264Parser *p = calloc(1, sizeof(*p));
         h264_init(p, h264_out, NULL);
@@ -634,9 +708,9 @@ int main(int argc, char **argv)
     }
     /* VP9 writes 64-row superblocks: a texture with rows not a multiple of
      * 64 is not decoded into */
-    zc_none = zero_copy && tex_rows_align && codec == VDEC_CODEC_VP9 && tex_rows % 64;
+    zc_none = zero_copy && ((tex_rows_align && codec == VDEC_CODEC_VP9 && tex_rows % 64) || ten_bit);
     if (zc_none) {
-        printf("zero copy: %u of %u pictures given a %u-row texture, %u decoded into it (VP9: none expected)\n",
+        printf("zero copy: %u of %u pictures given a %u-row texture, %u decoded into it (VP9 rows or 10 bit: none expected)\n",
                zc_given, pictures, tex_rows, zc_in);
         CHECK(zc_in == 0 && st.imports == 0);
     } else if (zero_copy) {
@@ -673,6 +747,18 @@ int main(int argc, char **argv)
         big.wFrameHeightInMbsMinus1 = 200;
         V383_PP_SET(&big, V383_PP_CHROMA_FORMAT_IDC, 2, 1);
         CHECK(vdec_h264_decode(dec, &big, NULL, data, 16, &out, err, sizeof err) == -1);
+    }
+    /* A 10-bit decoder refuses 8-bit pictures (and an 8-bit one 10-bit
+     * pictures, which the 8-bit runs' parser never hands over). */
+    if (codec == VDEC_CODEC_HEVC && dec) {
+        V383_DXVA_PicParams_HEVC hp = last_hevc_pp;
+        vdec_picture out;
+        char err[160] = "";
+        unsigned depth = ten_bit ? 0u : 2u;
+        hp.wFormatAndSequenceInfoFlags = (unsigned short)((hp.wFormatAndSequenceInfoFlags & ~(0x3Fu << 3)) |
+                                                          depth << 3 | depth << 6);
+        CHECK(vdec_hevc_decode(dec, &hp, NULL, data, 16, &out, err, sizeof err) == -1);
+        printf("HEVC: %u-bit picture into a %u-bit decoder refused (%s)\n", depth + 8, ten_bit ? 10 : 8, err);
     }
     /* A decoder of one codec refuses another's pictures. */
     if (codec != VDEC_CODEC_HEVC && dec) {

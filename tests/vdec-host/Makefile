@@ -26,7 +26,8 @@ run: vdec-host
 	  echo "== $$s $$o --zero-copy"; ./vdec-host $(D)/$$s --frames $$f $$o --zero-copy --log zc-$$s.txt; \
 	done
 	@# a refused import asked again later, with a new export (video/vdec.c import_get)
-	@set -e; grep -v '^#' reglog.md5 | while read s f m o; do \
+	@# (10 bit is never decoded into a texture: no import to refuse)
+	@set -e; grep -v '^#' reglog.md5 | grep -v -- '--ten-bit' | while read s f m o; do \
 	  echo "== $$s $$o --zero-copy --import-fail 1"; \
 	  ./vdec-host $(D)/$$s --frames $$f $$o --zero-copy --import-fail 1 --log zf-$$s.txt; \
 	done
@@ -40,6 +41,8 @@ run: vdec-host
 	@set -e; grep -v '^#' reglog.md5 | while read s f m o; do \
 	  echo "== $$s $$o --kmd"; \
 	  ./vdec-host $(D)/$$s --frames $$f --reglog-md5 $$m $$o --kmd --log kmd-$$s.txt; \
+	  case "$$o" in *--ten-bit*) echo "== $$s $$o --kmd --zero-copy"; \
+	    ./vdec-host $(D)/$$s --frames $$f $$o --kmd --zero-copy --log kzc-$$s.txt; continue;; esac; \
 	  echo "== $$s $$o --kmd --zero-copy --revoke-at 3"; \
 	  ./vdec-host $(D)/$$s --frames $$f $$o --kmd --zero-copy --revoke-at 3 --log kzc-$$s.txt; \
 	done
@@ -52,6 +55,7 @@ run: vdec-host
 	  ./vdec-host $(D)/$$s --frames $$f $$o --zero-copy --async --log za-$$s.txt; \
 	  echo "== $$s $$o --kmd --zero-copy --async"; \
 	  ./vdec-host $(D)/$$s --frames $$f $$o --kmd --zero-copy --async --log ka-$$s.txt; \
+	  case "$$o" in *--ten-bit*) continue;; esac; \
 	  echo "== $$s $$o --kmd --zero-copy --async --revoke-at 3"; \
 	  ./vdec-host $(D)/$$s --frames $$f $$o --kmd --zero-copy --async --revoke-at 3 --log kar-$$s.txt; \
 	done

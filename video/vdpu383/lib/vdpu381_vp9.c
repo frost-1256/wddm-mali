@@ -34,7 +34,8 @@
  * register 132 (error reference) is the current picture (MPP: 0); the
  * timeout is mainline's by picture size (MPP: 0x3ffff).
  *
- * Only profile 0 (4:2:0, 8 bit), raster NV12 output.
+ * Profile 0 (8 bit, NV12 output) and profile 2 (10 bit, NV15 output:
+ * v38x_nv15.h turns it into P010), 4:2:0, raster.
  *
  * Copyright (c) 2026 Ga Hing Woo <gahing@gahingwoo.com>
  * SPDX-License-Identifier: GPL-2.0-only
@@ -570,8 +571,14 @@ int v381_vp9_build(const V381_Vp9Input *in, V383_RegFile *rf)
 
     if (!pp || !s || !in->aux_cpu || !in->surfaces || !rf || !in->stream_cpu)
         return V383_E_INVALID;
-    if (pp->profile != 0 || pp->BitDepthMinus8Luma || pp->BitDepthMinus8Chroma)
+    /* profile 0 (8 bit) and profile 2 (10 bit), 4:2:0 (profiles 1 and 3
+     * are 4:2:2/4:4:0/4:4:4); 12 bit is not decoded */
+    if ((pp->profile != 0 && pp->profile != 2) || pp->BitDepthMinus8Luma != pp->BitDepthMinus8Chroma ||
+        (pp->BitDepthMinus8Luma != 0 && pp->BitDepthMinus8Luma != 2) ||
+        (pp->profile == 0 && pp->BitDepthMinus8Luma))
         return V383_E_UNSUPPORTED;
+    if ((unsigned long long)in->hor_stride * 8 < (unsigned long long)pp->width * (8 + pp->BitDepthMinus8Luma))
+        return V383_E_INVALID;
     if (!pp->width || !pp->height || pp->width > 8192 || pp->height > 8192)
         return V383_E_INVALID;
     if (DIV_UP(pp->width, 64u) * DIV_UP(pp->height, 64u) * 32 > V381_VP9_SEGID_BYTES)

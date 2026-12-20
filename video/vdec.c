@@ -23,6 +23,13 @@
  * co-located motion vectors and the CDF buffers) belongs to the decoder
  * object, so two decoders in one process never share it.
  *
+ * 10 bit (vdec_options.ten_bit, the VDPU381 only): HEVC Main 10 and VP9
+ * profile 2 decode into NV15 surfaces of the decoder's own at MPP's row
+ * pitch (v381_nv15_hor_stride: a 64-aligned pitch decodes 352-wide VP9
+ * wrong on the board), never into the application's texture, which is
+ * P010; the caller unpacks each picture into it (vdec_picture_to_p010).
+ * vdpu383test lays its 10-bit surfaces out the same way.
+ *
  * Copyright (c) 2026 Ga Hing Woo <gahing@gahingwoo.com>
  * SPDX-License-Identifier: GPL-2.0-only
  */
@@ -52,6 +59,7 @@
 #include "vdpu383/lib/vdpu381_h264.h"
 #include "vdpu383/lib/vdpu381_hevc.h"
 #include "vdpu383/lib/vdpu381_vp9.h"
+#include "vdpu383/lib/v38x_nv15.h"
 
 #define VDEC_MAX_SURFACES   128         /* DXVA Index7Bits */
 #define VDEC_MIN_STREAM     (4u << 20)
@@ -546,6 +554,23 @@ int vdec_available(void)
     return g_state == 1;
 }
 
+int vdec_ten_bit_possible(void)
+{
+    return vdec_available() && g_ip == 381;
+}
+
+int vdec_picture_to_p010(const vdec_picture *pic, uint8_t *dst, unsigned dst_stride, unsigned dst_rows,
+                         unsigned width, unsigned height)
+{
+    if (!pic || !pic->data || pic->in_target || pic->format != VDEC_FMT_NV15 || !dst || (width & 1) ||
+        (height & 1) || width > ((pic->width + 1) & ~1u) || height > ((pic->height + 1) & ~1u) ||
+        (width + 3) / 4 * 5 > pic->stride || height > pic->luma_rows ||
+        (unsigned long long)width * 2 > dst_stride || height > dst_rows)
+        return -1;
+    v38x_nv15_to_p010(pic->data, pic->stride, pic->luma_rows, dst, dst_stride, dst_rows, width, height);
+    return 0;
+}
+
 /* ------------------------------------------------------------ buffers */
 
 static int buf_alloc(uint32_t size, vdec_buf *b)
@@ -660,7 +685,8 @@ static int setup_geometry(vdec *d, unsigned w, unsigned h, unsigned key, unsigne
     d->width = w;
     d->height = h;
     d->frame_mbs_only = key;
-    d->hor = align_up(w, 64);
+    /* 10 bit: NV15 rows at MPP's pitch (vdpu383test's, v38x_nv15.h) */
+    d->hor = d->opt.ten_bit ? v381_nv15_hor_stride(w, V381_NV15_HEVC) : align_up(w, 64);
     d->ver = align_up(h, 16);
     /* Zero copy decided for each stream geometry, from the texture of its
      * first picture: the surfaces' layout becomes the texture's. Rows as
@@ -761,7 +787,8 @@ static int target_fits(const vdec *d, unsigned hor, unsigned ver, unsigned rows_
 {
     const vdec_target *t = &d->tgt;
 
-    if (!d->have_tgt || !t->token || !g_can_import || d->opt.no_zero_copy || g_zc_env == 0)
+    /* 10 bit: the texture is P010, the decoder writes NV15 */
+    if (!d->have_tgt || !t->token || !g_can_import || d->opt.no_zero_copy || d->opt.ten_bit || g_zc_env == 0)
         return 0;
     return t->stride % 64 == 0 && t->stride >= hor && t->stride <= 16384 && t->luma_rows >= ver &&
            t->luma_rows % rows_align == 0 && t->luma_rows <= 16384 && t->offset % 256 == 0 &&
@@ -1451,12 +1478,20 @@ vdec *vdec_create(vdec_codec codec, unsigned width, unsigned height, const vdec_
         set_err(err, errlen, "VP9 %ux%u: the VDPU381 decodes VP9 from 32x32", width, height);
         return NULL;
     }
+    /* 10 bit: HEVC Main 10 and VP9 profile 2 on the VDPU381 only (the
+     * VDPU383's 10-bit layout is another) */
+    if (opt && opt->ten_bit && (!vdec_ten_bit_possible() || (codec != VDEC_CODEC_HEVC && codec != VDEC_CODEC_VP9))) {
+        set_err(err, errlen, "10 bit: HEVC and VP9 on the VDPU381 (RK3588) only (codec %u, decoder %u)",
+                (unsigned)codec, g_ip);
+        return NULL;
+    }
     d = (vdec *)calloc(1, sizeof(*d));
     if (!d)
         return NULL;
     d->codec = codec;
     if (opt)
         d->opt = *opt;
+    d->opt.ten_bit = d->opt.ten_bit ? 1 : 0;
     /* H.264, HEVC: a bound. VP9, AV1: the geometry of every surface, as
      * given (vdpu383test sizes them from the stream's largest frame). */
     d->max_w = width ? width : 16;
@@ -1491,7 +1526,7 @@ vdec *vdec_create(vdec_codec codec, unsigned width, unsigned height, const vdec_
         d->aux_len = aux;
         d->width = d->max_w;
         d->height = d->max_h;
-        d->hor = align_up(d->max_w, 64);
+        d->hor = d->opt.ten_bit ? v381_nv15_hor_stride(d->max_w, V381_NV15_VP9) : align_up(d->max_w, 64);
         d->ver = align_up(d->max_h, 64);
         d->surf_size = align_up(d->hor * d->ver * 3 / 2, 4096);
         if (buf_alloc_zero((g_ip == 381 ? v381_rcb_size(d->max_w, d->max_h) :
@@ -1664,6 +1699,19 @@ static int run(vdec *d, const V383_RegFile *rf, char *err, size_t errlen)
     return 0;
 }
 
+/* A row of NV15: n 10-bit samples, a at even positions, b at odd ones. */
+static void nv15_fill_row(uint8_t *row, unsigned n, unsigned a, unsigned b)
+{
+    unsigned i;
+
+    memset(row, 0, (n * 10 + 7) / 8);
+    for (i = 0; i < n; i++) {
+        unsigned v = (i & 1) ? b : a, bit = i * 10;
+        row[bit >> 3] |= (uint8_t)(v << (bit & 7));
+        row[(bit >> 3) + 1] |= (uint8_t)(v >> (8 - (bit & 7)));
+    }
+}
+
 /* The fake decoder's pattern, where the picture went. */
 static void fake_pattern(vdec *d, const uint8_t *pic, unsigned idx, unsigned status_report)
 {
@@ -1671,6 +1719,18 @@ static void fake_pattern(vdec *d, const uint8_t *pic, unsigned idx, unsigned sta
     size_t luma = (size_t)d->hor * d->ver;
     uint8_t *c = s + luma;
     size_t i;
+
+    if (d->opt.ten_bit) {
+        /* the same pattern in 10-bit samples, every row as many as fit */
+        unsigned n = d->hor * 8 / 10, y;
+        for (y = 0; y < d->ver; y++)
+            nv15_fill_row(s + (size_t)y * d->hor, n, vdec_fake_10(vdec_fake_luma(status_report)),
+                          vdec_fake_10(vdec_fake_luma(status_report)));
+        for (y = 0; y < d->ver / 2; y++)
+            nv15_fill_row(c + (size_t)y * d->hor, n & ~1u, vdec_fake_10(vdec_fake_chroma(idx)),
+                          vdec_fake_10(vdec_fake_chroma_v(idx)));
+        return;
+    }
 
     memset(s, vdec_fake_luma(status_report), luma);
     for (i = 0; i + 1 < luma / 2; i += 2) {
@@ -1711,6 +1771,7 @@ static int finish(vdec *d, const V383_RegFile *rf, unsigned idx, unsigned status
         out->luma_rows = d->ver;
         out->width = w;
         out->height = h;
+        out->format = VDEC_FMT_NV12;
         if (g_profile)
             d->prof.exit = now_us();
         return 0;
@@ -1763,6 +1824,7 @@ static int finish(vdec *d, const V383_RegFile *rf, unsigned idx, unsigned status
     out->luma_rows = d->ver;
     out->width = w;
     out->height = h;
+    out->format = d->opt.ten_bit ? VDEC_FMT_NV15 : VDEC_FMT_NV12;
     if (g_profile)
         d->prof.exit = now_us();
     return 0;
@@ -1878,9 +1940,13 @@ int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXV
         set_err(err, errlen, "nothing to decode", 0, 0);
         goto fail;
     }
-    if (V383_HEVC_CHROMA_FORMAT_IDC(pp) != 1 || V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp) ||
-        V383_HEVC_BIT_DEPTH_CHROMA_MINUS8(pp)) {
-        set_err(err, errlen, "HEVC Main only (bit depth %u, chroma format %u)",
+    /* the decoder's depth: 8 (Main) or, with ten_bit, 10 (Main 10), luma
+     * and chroma alike; a Main 10 stream of 8-bit pictures is refused */
+    if (V383_HEVC_CHROMA_FORMAT_IDC(pp) != 1 ||
+        V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp) != (d->opt.ten_bit ? 2u : 0u) ||
+        V383_HEVC_BIT_DEPTH_CHROMA_MINUS8(pp) != (d->opt.ten_bit ? 2u : 0u)) {
+        set_err(err, errlen, d->opt.ten_bit ? "HEVC Main 10 decoder: 10-bit 4:2:0 only (bit depth %u, chroma format %u)"
+                                            : "HEVC Main only (bit depth %u, chroma format %u)",
                 V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp) + 8u, V383_HEVC_CHROMA_FORMAT_IDC(pp));
         goto fail;
     }
@@ -1965,10 +2031,13 @@ int vdec_vp9_decode(vdec *d, const V383_DXVA_PicParams_VP9 *pp, const uint8_t *f
         set_err(err, errlen, "nothing to decode", 0, 0);
         goto fail;
     }
-    if (pp->BitDepthMinus8Luma || pp->BitDepthMinus8Chroma || !V383_VP9_SUBSAMPLING_X(pp) ||
-        !V383_VP9_SUBSAMPLING_Y(pp)) {
-        set_err(err, errlen, "VP9 profile 0 only (bit depth %u, profile %u)", pp->BitDepthMinus8Luma + 8u,
-                pp->profile);
+    /* profile 0, or with ten_bit profile 2 at 10 bit; 4:2:0 */
+    if (pp->BitDepthMinus8Luma != (d->opt.ten_bit ? 2u : 0u) ||
+        pp->BitDepthMinus8Chroma != (d->opt.ten_bit ? 2u : 0u) ||
+        pp->profile != (d->opt.ten_bit ? 2u : 0u) || !V383_VP9_SUBSAMPLING_X(pp) || !V383_VP9_SUBSAMPLING_Y(pp)) {
+        set_err(err, errlen, d->opt.ten_bit ? "VP9 profile 2 decoder: 10-bit 4:2:0 only (bit depth %u, profile %u)"
+                                            : "VP9 profile 0 only (bit depth %u, profile %u)",
+                pp->BitDepthMinus8Luma + 8u, pp->profile);
         goto fail;
     }
     if (pp->width > d->max_w || pp->height > d->max_h || !pp->width || !pp->height) {
