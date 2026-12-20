@@ -855,6 +855,9 @@ static BOOLEAN R88Powered(MW_ADAPTER *A)
 
     if (H->Pmu == NULL || H->Cru == NULL)
         return FALSE;
+    /* rkusbcpd is setting the PHY up (usbcport.c): the PMA may be in reset. */
+    if (H->Dp.PhyHeld)
+        return FALSE;
     if (!(Rd(H->Pmu, R88H_PMU_REPAIR_STATUS) & R88D_PD_VO0))
         return FALSE;
     if ((Rd(H->Cru, R88H_CRU_GATE(R88D_GATE_VO0)) & R88D_GATE_BUS_VO0) ||
@@ -913,7 +916,7 @@ static BOOLEAN R88DpStart(MW_ADAPTER *A)
         Wr(H->Cru, R88H_CRU_CLKSEL(R88D_AUX16M_SEL), 0xFFu << 16 | div);
     MwLog(A, L"Dp_Aux16", v | div << 8);
     Us(10);
-    if (Rd(H->Cru, R88D_PMA_RST) & R88D_PMA_RST_BIT) {
+    if (D->PhyHeld || (Rd(H->Cru, R88D_PMA_RST) & R88D_PMA_RST_BIT)) {
         MwLog(A, L"Dp_Off", 5);                 /* DP never powered in the PHY at ExitBootServices */
         return FALSE;
     }

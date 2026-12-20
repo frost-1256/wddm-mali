@@ -137,6 +137,8 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 HDMI 启动时是第二个源；DSI 启动且 HdmiExtend 时是第三个源（屏 VP2、HDMI VP0、DP VP1）。
 细节和 trace 名见英文版 RK3588 一节，上板测试见 [USBC-DP-RK3588-TEST.zh.md](USBC-DP-RK3588-TEST.zh.md)。
 
+**热插拔，`UsbcDp` 2**（`usbcport.c`，分支 `r88-dp-usbcpd`，未上板）：配合 woa-rockchip 的 `rkusbcpd`（见其 `docs/dev/usbc-pd.md`）管理 USB-C 口。开机没插也报告 DP 子设备；rkusbcpd 通过 `\Callback\RkUsbcPort0` 通知：alt mode 没了立即断开；PHY 重新设置后（`PHY_DONE`）或模式已配置但 DP 还没起来时，在轮询线程里重新 `MwDpStart`；PHY 设置期间 `PhyHeld` 挡住所有 PMA 访问。
+
 ## 板上测试计划
 
 需要：一块 TaishanPi 3M 或 CM5-IO，HDMI 接一台显示器；USB-C 上依次接第二台显示器：(1) USB-C 转 HDMI 或 DP 的转接线，(2) 一台带 USB-C 输入、不给对方充电的显示器，(3) 一个带 DP 或 HDMI 输出的扩展坞；串口。固件和驱动用 `main` 的 CI 产物；打开固件选项，`UsbcDp` 设为 1，重启。

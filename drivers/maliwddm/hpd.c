@@ -159,7 +159,10 @@ void MwHpdSettings(MW_ADAPTER *A)
      * on the RK3588 also a third one next to HdmiExtend's two. Like
      * HdmiExtend it needs the driver's own mode sets (level 3). */
     H->Dp.Setting = !H->R68 && MwSetting(A, L"UsbcDp", 0) != 0;
-    MwLog(A, L"Dp_Setting", H->Dp.Setting);
+    /* UsbcDp 2 (RK3588, usbcport.c): hot-plug with woa-rockchip's rkusbcpd,
+     * the DP child kept even when nothing was plugged in at start. */
+    H->Dp.HotPlug = H->Dp.Setting && H->R88 && MwSetting(A, L"UsbcDp", 0) == 2;
+    MwLog(A, L"Dp_Setting", H->Dp.Setting | (ULONG)H->Dp.HotPlug << 1);
     /* HdmiScrambling (default 1): TMDS above 340 MHz with scrambling, for a
      * sink whose EDID says it takes it (hdmi_calc.h MwEdidLimitsHf). */
     H->ScrambleSetting = !H->R68 && MwSetting(A, L"HdmiScrambling", 1) != 0;    /* RK3566: up to 340 MHz */
@@ -605,6 +608,16 @@ static void DpPoll(MW_ADAPTER *A)
     ULONG every = H->PollMs >= 1000 ? 1 : 1000 / H->PollMs;
     BOOLEAN there;
 
+    /* UsbcDp 2: what rkusbcpd said, at once (usbcport.c). */
+    if (MwUsbcPortPoll(A) == MW_USBC_GONE && D->Connected) {
+        D->Misses = 0;
+        D->Connected = FALSE;
+        D->Changes++;
+        MwLog(A, L"Dp_Changes", D->Changes);
+        MwLog(A, L"Dp_Connected", 0);
+        IndicateOne(A, D->Child, FALSE, L"Dp_Indicate");
+        return;
+    }
     if (++D->PollN % every != 0)
         return;
     Lock(&H->HwLock);
@@ -628,7 +641,8 @@ static void DpPoll(MW_ADAPTER *A)
             ++D->GoneMisses;
             Lock(&H->HwLock);
             grf = MwDpGoneState(A, &hpd);
-            if (D->GoneMisses % 5 == 0 && !H->Busy)
+            /* Not while rkusbcpd has the PHY (UsbcDp 2). */
+            if (D->GoneMisses % 5 == 0 && !H->Busy && !D->PhyHeld)
                 MwDpAuxRecover(A);
             Unlock(&H->HwLock);
             if (D->AuxLast != D->LastGoneAux)
@@ -873,7 +887,8 @@ void MwHpdStart(MW_ADAPTER *A)
          * An HDMI boot: child 1 and source 1 next to HDMI on VP2. A DSI
          * boot with HdmiExtend: child 2 and a third source next to the
          * panel (VP2) and HDMI (VP0). */
-        if (H->Dp.Setting && H->Switch && H->Dp.ResVa != NULL && (!H->Dsi || H->Extend) && MwDpStart(A)) {
+        if (H->Dp.Setting && H->Switch && H->Dp.ResVa != NULL && (!H->Dsi || H->Extend) &&
+            (MwDpStart(A) || H->Dp.HotPlug)) {
             H->Dp.On = TRUE;
             H->Dp.Child = H->Children;
             H->Dp.Connected = MwDpSinkThere(A);
@@ -884,6 +899,8 @@ void MwHpdStart(MW_ADAPTER *A)
         }
         MwLog(A, L"Dp_Child", H->Dp.Child);
         MwLog(A, L"Dp_Sources3", H->Sources3);
+        if (H->Dp.On && H->Dp.HotPlug)
+            MwUsbcPortOpen(A);
     } else if (H->Dp.Setting && !H->Dsi && H->Switch && !H->Extend && H->Dp.ResVa != NULL && MwDpStart(A)) {
         H->Dp.On = TRUE;
         H->Dp.Connected = MwDpSinkThere(A);
@@ -970,6 +987,8 @@ void MwHpdStop(MW_ADAPTER *A)
 void MwHpdDisplayStop(MW_ADAPTER *A)
 {
     MW_HDMI *H = &A->Hdmi;
+
+    MwUsbcPortClose(A);
 
     if (H->FwFbVa != NULL) {
         MmUnmapIoSpace(H->FwFbVa, H->FwFbSize);

@@ -79,6 +79,7 @@
     <ClCompile Include="hdmi.c" />
     <ClCompile Include="hpd.c" />
     <ClCompile Include="dp.c" />
+    <ClCompile Include="usbcport.c" />
     <ClCompile Include="version.c" />
     <ClCompile Include="probe.c" />
     <ClCompile Include="wddm2x.c" />
