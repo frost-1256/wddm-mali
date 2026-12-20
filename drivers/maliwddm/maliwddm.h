@@ -174,6 +174,7 @@ typedef struct _MW_DP {
     ULONG FwLanes, GpllKhz, CpllKhz, R88PortSel, R88LayerSel;
     ULONG DclkKhz;
     ULONG Starts, RbPending;    /* MwDpStart calls (RK3588); poll-thread readbacks left (DpRb2) */
+    ULONG AuxResets, GoneMisses; /* RK3588: AUX block resets while the sink was gone, polls without it */
     UCHAR Dpcd[16];
     MW_DP_CAPS Caps;
     MW_DP_TRAIN Train;
@@ -1134,6 +1135,8 @@ NTSTATUS MwDpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitc
 void MwDpPark(MW_ADAPTER *A);
 void MwDpUnmap(MW_ADAPTER *A);
 void MwDpReadback(MW_ADAPTER *A, PCWSTR Prefix);
+void MwDpAuxRecover(MW_ADAPTER *A);
+BOOLEAN MwDpRefreshCaps(MW_ADAPTER *A);
 ULONG MwHdmiVpRawStatus(MW_ADAPTER *A);
 
 /* rk356x.c: the RK3566/RK3568 display hardware (hdmi.c's functions when

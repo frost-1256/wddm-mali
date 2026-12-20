@@ -605,15 +605,30 @@ static void DpPoll(MW_ADAPTER *A)
     Unlock(&H->HwLock);
     if (there == D->Connected) {
         D->Misses = 0;
+        /* RK3588, the sink gone: every 5 s without an AUX answer the AUX
+         * block is reset, in case it, not the sink, stopped answering. A
+         * pulled adapter (no alt mode any more) just stays gone. */
+        if (!there && D->R88 && ++D->GoneMisses % 5 == 0) {
+            Lock(&H->HwLock);
+            if (!H->Busy)
+                MwDpAuxRecover(A);
+            Unlock(&H->HwLock);
+        }
         return;
     }
     if (++D->Misses < 2)
         return;
     D->Misses = 0;
     if (there) {
+        /* Back (the DP cable behind the adapter replugged, the monitor on
+         * again, or another one): its caps and EDID again; Windows then
+         * commits a path to it and ApplyDp retrains and sets the mode. */
         Lock(&H->HwLock);
+        (void)MwDpRefreshCaps(A);
         (void)MwDpReadEdid(A);
         Unlock(&H->HwLock);
+        MwLog(A, L"Dp_AuxResets", D->AuxResets);
+        D->GoneMisses = 0;
     }
     D->Connected = there;
     D->Changes++;

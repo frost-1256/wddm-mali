@@ -540,6 +540,51 @@ BOOLEAN MwDpSinkThere(MW_ADAPTER *A)
     return !(D->Dpcd[5] & 1) || (c & 0xBF) != 0;
 }
 
+/* RK3588: the AUX block reset (DW_DP_SOFT_RESET_CTRL AUX_RESET) and its
+ * reply event enabled again, for a sink that stopped answering (the DP
+ * cable behind the adapter pulled). The link and video registers are not
+ * touched. HwLock held. */
+void MwDpAuxRecover(MW_ADAPTER *A)
+{
+    MW_DP *D = &A->Hdmi.Dp;
+
+    if (!D->R88 || !D->Present || !Powered(A))
+        return;
+    Rmw(D->Ctl, MW_DP_SOFT_RESET, 1u << 4, 1u << 4);
+    Us(10);
+    Rmw(D->Ctl, MW_DP_SOFT_RESET, 1u << 4, 0);
+    Rmw(D->Ctl, MW_DP_GEN_INT_EN, 0, MW_DP_GEN_INT_AUX_REPLY);
+    Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_AUX_REPLY | MW_DP_GEN_INT_AUX_INVAL);
+    D->AuxResets++;
+}
+
+/* A sink that came back (maybe another monitor): its DPCD caps read again
+ * and, on the RK3588, the lanes to train. TRUE if they answered. Trace:
+ * Dp_Caps0, Dp_Lanes. HwLock held. */
+BOOLEAN MwDpRefreshCaps(MW_ADAPTER *A)
+{
+    MW_DP *D = &A->Hdmi.Dp;
+    UCHAR dpcd[16];
+
+    if (!D->Present || !Powered(A) || !NT_SUCCESS(DpcdRead(D, MW_DPCD_REV, dpcd, 16)))
+        return FALSE;
+    if (dpcd[0x0E] & 0x80) {
+        UCHAR ext[16];
+        if (NT_SUCCESS(DpcdRead(D, MW_DPCD_EXT_CAPS, ext, 16)))
+            RtlCopyMemory(dpcd, ext, 14);
+    }
+    RtlCopyMemory(D->Dpcd, dpcd, sizeof(D->Dpcd));
+    MwDpCaps(dpcd, &D->Caps);
+    MwLog(A, L"Dp_Caps0", (ULONG)dpcd[0] | (ULONG)dpcd[1] << 8 | (ULONG)dpcd[2] << 16 | (ULONG)dpcd[3] << 24);
+    if (D->R88) {
+        ULONG l = MwR88DpLanes(D->FwLanes, D->Caps.MaxLanes);
+        if (l != 0)
+            D->Lanes = l;
+        MwLog(A, L"Dp_Lanes", D->Lanes);
+    }
+    return TRUE;
+}
+
 /* ---- VP1 ---- */
 
 static BOOLEAN Vp1Standby(MW_HDMI *H)
