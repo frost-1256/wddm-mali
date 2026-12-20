@@ -89,20 +89,21 @@ void MwHpdSettings(MW_ADAPTER *A)
      * the default on both kinds of boot, and with a panel two sources
      * (HdmiExtend 1): the panel never leaves its port, so there is nothing
      * of the RK3576's panel move to stay away from. */
-    /* The RK3588 (hdmi.c "the RK3588"): off unless HdmiHpd is set, so
-     * that without the value the driver is what it was (Hpd_LevelFrom 3,
-     * nothing mapped). With it, Hpd_LevelFrom 0, or 5 when the firmware's
-     * output or window is not one this path knows (R88_Off says which). */
+    /* The RK3588 (hdmi.c "the RK3588"): level 3 unless HdmiHpd says
+     * otherwise (board-tested on the TaishanPi 4M: DSI and HDMI boots,
+     * both ports, panel restore). Hpd_LevelFrom 6 for that default, 0 from
+     * the setting, 3 for HdmiHpd 0, or 5 when the firmware's output or
+     * window is not one this path knows (R88_Off says which). */
     if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588) {
         ULONG set = MwSetting(A, L"HdmiHpd", MW_HPD_UNSET);
-        ULONG lvl = (set == MW_HPD_UNSET) ? 0 : (set > 3 ? 3 : set);
+        ULONG lvl = (set == MW_HPD_UNSET) ? 3 : (set > 3 ? 3 : set);
         if (lvl == 0 || !MwR88Settings(A, lvl)) {
             H->Level = 0;
             MwLog(A, L"Hpd_LevelFrom", lvl == 0 ? 3u : 5u);
             return;
         }
         H->Level = lvl;
-        MwLog(A, L"Hpd_LevelFrom", 0);
+        MwLog(A, L"Hpd_LevelFrom", set == MW_HPD_UNSET ? 6u : 0u);
     } else if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !MwR68Settings(A)) {
         H->Level = 0;
         MwLog(A, L"Hpd_LevelFrom", 3);

@@ -83,8 +83,9 @@ topology in user mode without asking the driver; `ccdtest.exe` (`tools/windows/c
 
 ## RK3588 (TaishanPi 4M)
 
-Off unless `HdmiHpd` is set (1 to 3): without it the driver does exactly
-what it did before. Device key `ACPI\RKCP7410\0`. Board test:
+On by default (level 3, board-tested on the TaishanPi 4M 2026-12-20: DSI
+and HDMI boots, both ports, panel restore, HDMI audio). `HdmiHpd` 0 turns
+it off and the driver then does exactly what it did before. Device key `ACPI\RKCP7410\0`. Board test:
 [HDMI-HPD-RK3588-TEST.zh.md](HDMI-HPD-RK3588-TEST.zh.md).
 
 | | RK3576 | RK3588 |
