@@ -2254,6 +2254,36 @@ static NTSTATUS ApplyDp(MW_ADAPTER *A, const MW_TIMING *T)
     return st;
 }
 
+/* RK3588: DP's part of a commit, done before the panel's and HDMI's (VP1
+ * shares nothing with VP0 and VP2 here), so that a DP failure returns
+ * with them still as the old VidPN has them. DpT NULL: DP parked if it
+ * runs. A failed DP mode set leaves DP parked; the timing it had is set
+ * again if it had one (best effort), since Windows keeps the old VidPN.
+ * Trace: Dp_Restore (its status). */
+static NTSTATUS DualDp(MW_ADAPTER *A, const MW_TIMING *DpT)
+{
+    MW_HDMI *H = &A->Hdmi;
+    MW_DP *D = &H->Dp;
+    MW_TIMING prev = D->Wire;
+    BOOLEAN live = D->Live;
+    NTSTATUS st;
+
+    if (DpT == NULL) {
+        if (D->Live) {
+            Lock(&H->HwLock);
+            InterlockedExchange(&H->Busy, 1);
+            MwDpPark(A);
+            InterlockedExchange(&H->Busy, 0);
+            Unlock(&H->HwLock);
+        }
+        return STATUS_SUCCESS;
+    }
+    st = ApplyDp(A, DpT);
+    if (!NT_SUCCESS(st) && live && prev.Clock != 0 && !D->Live && !MwTimingEqual(&prev, DpT))
+        MwLog(A, L"Dp_Restore", (ULONG)ApplyDp(A, &prev));
+    return st;
+}
+
 /* CommitVidPn with UsbcDp: targets HDMI (0, VP0) and DP (1, VP1), each
  * from either source, as HdmiExtend's DualCommit has them but without the
  * panel's steps: HDMI is set as the single display sets it (ApplyHdmi),
@@ -2343,6 +2373,16 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
         MwLog(A, L"CommitNoPath", 0);
         return STATUS_SUCCESS;
     }
+    /* RK3588: DP first (DualDp), so that its failure leaves HDMI as the
+     * old VidPN has it. The RK3576 keeps its order: HDMI, then DP. */
+    if (H->R88) {
+        st = DualDp(A, dpT);
+        if (!NT_SUCCESS(st)) {
+            H->DualFails++;
+            MwLog(A, L"Dp_CommitStatus", (ULONG)st);
+            return st;
+        }
+    }
     if (hdmiT != NULL) {
         st = ApplyHdmi(A, hdmiT, hdmiSrc, TRUE);
         if (!NT_SUCCESS(st)) {
@@ -2351,14 +2391,14 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
             return st;
         }
     }
-    if (dpT != NULL) {
+    if (!H->R88 && dpT != NULL) {
         st = ApplyDp(A, dpT);
         if (!NT_SUCCESS(st)) {
             H->DualFails++;
             MwLog(A, L"Dp_CommitStatus", (ULONG)st);
             return st;
         }
-    } else if (H->Dp.Live) {
+    } else if (!H->R88 && H->Dp.Live) {
         Lock(&H->HwLock);
         InterlockedExchange(&H->Busy, 1);
         MwDpPark(A);
@@ -2488,6 +2528,18 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         MwLog(A, L"CommitNoPath", 0);
         return STATUS_SUCCESS;
     }
+    /* RK3588 UsbcDp: DP on VP1 at its timing, or parked without a path,
+     * before the panel's steps and HDMI (DualDp): a DP failure then
+     * returns with those as the old VidPN has them. */
+    if (H->Dp.On) {
+        st = DualDp(A, dpT);
+        if (!NT_SUCCESS(st)) {
+            H->DualFails++;
+            MwLog(A, L"Dual_Fails", H->DualFails);
+            MwLog(A, L"Dual_CommitStatus", (ULONG)st);
+            return st;
+        }
+    }
     st = DualSteps(A, after, hdmiOn, hdmiT, hdmiSrc);
     if (!NT_SUCCESS(st)) {
         /* Windows keeps the VidPN it had. If the panel was on VP0 and is not
@@ -2502,22 +2554,6 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         return st;
     }
     MwLog(A, L"Dual_PanelVp", H->PanelVp);
-    /* RK3588 UsbcDp: DP on VP1 at its timing, or parked without a path. */
-    if (dpT != NULL) {
-        st = ApplyDp(A, dpT);
-        if (!NT_SUCCESS(st)) {
-            H->DualFails++;
-            MwLog(A, L"Dual_Fails", H->DualFails);
-            MwLog(A, L"Dual_CommitStatus", (ULONG)st);
-            return st;
-        }
-    } else if (H->Dp.On && H->Dp.Live) {
-        Lock(&H->HwLock);
-        InterlockedExchange(&H->Busy, 1);
-        MwDpPark(A);
-        InterlockedExchange(&H->Busy, 0);
-        Unlock(&H->HwLock);
-    }
     /* RK3588: the panel in use is lit, window and backlight, whatever the
      * steps were (a panel that stayed on its port runs none), unless
      * Windows has its child powered down. Trace: R88_PanelLit. */
