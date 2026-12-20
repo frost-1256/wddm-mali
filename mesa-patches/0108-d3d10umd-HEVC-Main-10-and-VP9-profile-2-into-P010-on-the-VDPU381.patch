@@ -21,15 +21,18 @@ asked for 10 bit).
 Signed-off-by: gahingwoo <gahing@gahingwoo.com>
 ---
 diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
-index f3b3232..ad5b286 100644
+index f3b3232..343efda 100644
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
-@@ -818,6 +818,10 @@ CheckFormatSupportImpl(Device *pDevice,         // IN
+@@ -818,6 +818,13 @@ CheckFormatSupportImpl(Device *pDevice,         // IN
        *pFormatCaps = VideoNv12FormatSupport(pDevice);
        return;
     }
++   /* P010 only with 10-bit decode on; otherwise not supported, as before */
 +   if (Format == DXGI_FORMAT_P010) {
 +      *pFormatCaps = VideoP010FormatSupport(pDevice);
++      if (!*pFormatCaps)
++         *pFormatCaps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
 +      return;
 +   }
  
@@ -431,7 +434,7 @@ index 6a2262b..7de1a8a 100644
  /* Zero copy (docs/VIDEO-DECODE.md V3b): whether an NV12 texture made with
   * these flags is made for the decoder to write into (linear, Resource.cpp),
 diff --git a/src/gallium/frontends/d3d10umd/VideoProcessor.cpp b/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
-index bb1cbae..ff52d3f 100644
+index bb1cbae..6c52756 100644
 --- a/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
 +++ b/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
 @@ -125,6 +125,7 @@ VideoProcessorFormat(DXGI_FORMAT format)
@@ -463,8 +466,8 @@ index bb1cbae..ff52d3f 100644
 -      DebugPrintf("video: NV12 %ux%u x%u: its shader resource views alias it (R8 and R8G8 over its "
 -                  "memory)%s%s\n", tex->width0, r->nv12_luma_height, tex->array_size,
 +      DebugPrintf("video: %s %ux%u x%u: its shader resource views alias it (%s over its "
-+                  "memory)%s%s\n", r->p010 ? "P010" : "NV12", r->p010 ? "R16 and R16G16" : "R8 and R8G8",
-+                  tex->width0, r->nv12_luma_height, tex->array_size,
++                  "memory)%s%s\n", r->p010 ? "P010" : "NV12", tex->width0, r->nv12_luma_height,
++                  tex->array_size, r->p010 ? "R16 and R16G16" : "R8 and R8G8",
                    r->nv12_zc ? ", the decoder writes the texture" : "",
                    r->shared_allocation ? ", shared" : "");
        return true;
