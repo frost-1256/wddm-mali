@@ -516,12 +516,14 @@ MW_HC_INLINE mwh_u32 MwDpModes(const mwh_u8 *E, mwh_u32 Len, mwh_u32 Rate, mwh_u
 /* ---- the video stream (dw_dp_video_enable, RGB 8 bpc, dual pixel) ---- */
 
 typedef struct _MW_DP_VIDEO {
-    mwh_u32 Vsample;            /* PIXEL_MODE 1 (dual) | VIDEO_MAPPING 1 (RGB 8 bit), stream off */
+    mwh_u32 Vsample;            /* PIXEL_MODE 1 (dual) or 2 (quad) | VIDEO_MAPPING 1 (RGB 8 bit), stream off */
     mwh_u32 Pol, Cfg1, Cfg2, Cfg3, Cfg4, Cfg5, Msa1, Msa2, Msa3, Hblank;
     mwh_u32 AvgTu, AvgTuFrac, InitThr;
 } MW_DP_VIDEO;
 
-MW_HC_INLINE void MwDpVideo(const MW_TIMING *T, mwh_u32 Rate, mwh_u32 Lanes, MW_DP_VIDEO *V)
+/* Quad: the RK3588's DW_DP_MP_QUAD_PIXEL (PIXEL_MODE_SELECT 2, t1 = 3000 /
+ * 16 a lane for RGB 8 bpc); 0 is the RK3576's dual pixel mode, MwDpVideo. */
+MW_HC_INLINE void MwDpVideoPm(const MW_TIMING *T, mwh_u32 Rate, mwh_u32 Lanes, int Quad, MW_DP_VIDEO *V)
 {
     mwh_u32 hblank = (mwh_u32)T->HTotal - T->HDisplay;
     mwh_u32 vblank = (mwh_u32)T->VTotal - T->VDisplay;
@@ -529,7 +531,7 @@ MW_HC_INLINE void MwDpVideo(const MW_TIMING *T, mwh_u32 Rate, mwh_u32 Lanes, MW_
     mwh_u32 link = (Rate / 1000) * Lanes;
     mwh_u32 ts = peak * 64 / link;
     mwh_u32 avg = ts / 1000, frac = ts / 100 - avg * 10;
-    mwh_u32 t1 = (1000 / 3) * Lanes;                    /* 8 bpc RGB, dual pixel */
+    mwh_u32 t1 = Quad ? (3000 / 16) * Lanes : (1000 / 3) * Lanes;    /* 8 bpc RGB */
     mwh_u32 t2 = (Rate / 4) * 1000 / T->Clock;
     mwh_u32 t3 = frac ? avg + 1 : avg;
     mwh_u32 thr = (mwh_u32)((unsigned long long)t1 * t2 * t3 / (1000 * 1000));
@@ -537,7 +539,7 @@ MW_HC_INLINE void MwDpVideo(const MW_TIMING *T, mwh_u32 Rate, mwh_u32 Lanes, MW_
 
     if (thr <= 16 || avg < 10)
         thr = 40;
-    V->Vsample = 1u << 21 | 1u << 16;
+    V->Vsample = (Quad ? 2u : 1u) << 21 | 1u << 16;
     V->Pol = (T->PHSync ? 2u : 0) | (T->PVSync ? 1u : 0);
     V->Cfg1 = (mwh_u32)T->HDisplay << 16 | (hblank & 0x3FFF) << 2;
     /* R_V_BLANK_IN_OSC for the CEA modes dw-dp.c lists (all interlaced or
@@ -558,6 +560,11 @@ MW_HC_INLINE void MwDpVideo(const MW_TIMING *T, mwh_u32 Rate, mwh_u32 Lanes, MW_
     V->AvgTu = avg;
     V->AvgTuFrac = frac;
     V->InitThr = thr;
+}
+
+MW_HC_INLINE void MwDpVideo(const MW_TIMING *T, mwh_u32 Rate, mwh_u32 Lanes, MW_DP_VIDEO *V)
+{
+    MwDpVideoPm(T, Rate, Lanes, 0, V);
 }
 
 /* ---- VP1 and the DP0 interface ----

@@ -44,6 +44,7 @@
 #define MW_DUAL_PANEL           0u      /* target (child) 0 on a DSI boot: the panel */
 #define MW_DUAL_HDMI            1u      /* target (child) 1: HDMI */
 #define MW_DUAL_SOURCES         2u
+#define MW_DUAL_SOURCES_MAX     3u      /* RK3588 UsbcDp next to HdmiExtend: panel, HDMI, DP */
 #define MW_DUAL_NONE            0xFFu
 
 #define MW_PANEL_VP0            0u      /* the firmware's arrangement, and the single display's */
@@ -68,12 +69,14 @@ typedef struct _MW_DUAL_PATH {
 #define MW_DUAL_TOO_MANY        4u
 #define MW_DUAL_ROTATED         5u
 
-MW_HC_INLINE unsigned MwDualCheck(const MW_DUAL_PATH *P, unsigned N, unsigned Targets)
+/* With Sources sources (2, or 3 on the RK3588 with UsbcDp next to
+ * HdmiExtend); MwDualCheck is the two-source answer. */
+MW_HC_INLINE unsigned MwDualCheckN(const MW_DUAL_PATH *P, unsigned N, unsigned Targets, unsigned Sources)
 {
-    if (N > Targets || N > MW_DUAL_SOURCES)
+    if (N > Targets || N > Sources)
         return MW_DUAL_TOO_MANY;
     for (unsigned i = 0; i < N; i++) {
-        if (P[i].Src >= MW_DUAL_SOURCES || P[i].Tgt >= Targets)
+        if (P[i].Src >= Sources || P[i].Tgt >= Targets)
             return MW_DUAL_BAD_ID;
         for (unsigned j = 0; j < i; j++) {
             if (P[j].Src == P[i].Src)
@@ -87,15 +90,25 @@ MW_HC_INLINE unsigned MwDualCheck(const MW_DUAL_PATH *P, unsigned N, unsigned Ta
     return MW_DUAL_OK;
 }
 
-/* Each source's target in a checked topology, MW_DUAL_NONE for a source
- * without a path. */
-MW_HC_INLINE void MwDualMap(const MW_DUAL_PATH *P, unsigned N, mwh_u8 Tgt[MW_DUAL_SOURCES])
+MW_HC_INLINE unsigned MwDualCheck(const MW_DUAL_PATH *P, unsigned N, unsigned Targets)
 {
-    for (unsigned s = 0; s < MW_DUAL_SOURCES; s++)
+    return MwDualCheckN(P, N, Targets, MW_DUAL_SOURCES);
+}
+
+/* Each source's target in a checked topology, MW_DUAL_NONE for a source
+ * without a path; Sources entries. */
+MW_HC_INLINE void MwDualMapN(const MW_DUAL_PATH *P, unsigned N, mwh_u8 *Tgt, unsigned Sources)
+{
+    for (unsigned s = 0; s < Sources; s++)
         Tgt[s] = MW_DUAL_NONE;
     for (unsigned i = 0; i < N; i++)
-        if (P[i].Src < MW_DUAL_SOURCES)
+        if (P[i].Src < Sources)
             Tgt[P[i].Src] = P[i].Tgt;
+}
+
+MW_HC_INLINE void MwDualMap(const MW_DUAL_PATH *P, unsigned N, mwh_u8 Tgt[MW_DUAL_SOURCES])
+{
+    MwDualMapN(P, N, Tgt, MW_DUAL_SOURCES);
 }
 
 /* Where the panel goes for the outputs in use. Nothing in use (every path
@@ -400,4 +413,20 @@ MW_HC_INLINE unsigned MwDualSourceOf(unsigned W, unsigned H, const MW_DUAL_SRCSI
     int m1 = S[1].Active && S[1].W == W && S[1].H == H;
 
     return (m1 && !m0) ? 1u : 0u;
+}
+
+/* The same for N sources (at most MW_DUAL_SOURCES_MAX): the one source
+ * other than 0 that has the size, when source 0 does not; else 0. */
+MW_HC_INLINE unsigned MwDualSourceOfN(unsigned W, unsigned H, const MW_DUAL_SRCSIZE *S, unsigned N)
+{
+    unsigned hit = 0, hits = 0;
+
+    if (S[0].Active && S[0].W == W && S[0].H == H)
+        return 0;
+    for (unsigned i = 1; i < N && i < MW_DUAL_SOURCES_MAX; i++)
+        if (S[i].Active && S[i].W == W && S[i].H == H) {
+            hit = i;
+            hits++;
+        }
+    return hits == 1 ? hit : 0u;
 }

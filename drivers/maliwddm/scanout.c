@@ -342,6 +342,9 @@ void MwScanStart(MW_ADAPTER *A)
                     for (ULONG i = 0; i < ids; i++)
                         if (idPa[i] < b + span && idEnd[i] > b)
                             clash = TRUE;
+                    /* UsbcDp's framebuffer, entered at its own address below. */
+                    if (dpr != 0 && dpr < b + span && dpr + dprBytes > b)
+                        clash = TRUE;
                     if (!clash)
                         break;
                 }
@@ -675,46 +678,60 @@ BOOLEAN MwScanFlip(MW_ADAPTER *A, MW_ALLOCATION *P)
  *
  * The same two writes as a flip of source 0, to the window source 1 is
  * shown through: Esmart0 on VP0 when it is HDMI's, Esmart1 on VP2 when it
- * is the panel's. A primary is scanned out only at the size and stride of
- * source 1's framebuffer, which is its committed mode. */
-ULONG MwScan2Why(MW_ADAPTER *A, MW_ALLOCATION *P)
+ * is the panel's (RK3588 UsbcDp: source 2 through Esmart1 on VP1). A
+ * primary is scanned out only at the size and stride of the source's
+ * framebuffer, which is its committed mode. */
+ULONG MwScanXWhy(MW_ADAPTER *A, const MW_SRC2 *S, MW_ALLOCATION *P)
 {
-    const MW_SRC2 *s = &A->Hdmi.S2;
-
-    if (!A->ScanOn || !A->ScanPaging || s->WinMst == 0)
+    if (!A->ScanOn || !A->ScanPaging || S->WinMst == 0)
         return MW_SCAN_WHY_OFF;
     if (P == NULL || P->ScanIova == 0 || !P->Mapped)
         return MW_SCAN_WHY_NOT_MAPPED;
-    if (P->Width != s->FbW || P->Height != s->FbH || P->Pitch != s->FbPitch)
+    if (P->Width != S->FbW || P->Height != S->FbH || P->Pitch != S->FbPitch)
         return MW_SCAN_WHY_SIZE;
     return 0;
 }
 
-/* At the level SetVidPnSourceAddress is. */
-BOOLEAN MwScan2Flip(MW_ADAPTER *A, MW_ALLOCATION *P)
+ULONG MwScan2Why(MW_ADAPTER *A, MW_ALLOCATION *P)
 {
-    MW_SRC2 *s = &A->Hdmi.S2;
+    return MwScanXWhy(A, &A->Hdmi.S2, P);
+}
 
-    if (MwScan2Why(A, P) != 0 || A->Hdmi.Busy || A->Hdmi.Hold)
+/* At the level SetVidPnSourceAddress is. */
+BOOLEAN MwScanXFlip(MW_ADAPTER *A, MW_SRC2 *S, MW_ALLOCATION *P)
+{
+    if (MwScanXWhy(A, S, P) != 0 || A->Hdmi.Busy || A->Hdmi.Hold)
         return FALSE;
-    W(A, s->WinMst, P->ScanIova);
-    W(A, VOP_CFG_DONE, s->WinCfg);
-    s->Showing = TRUE;
-    s->ScanFlips++;
+    W(A, S->WinMst, P->ScanIova);
+    W(A, VOP_CFG_DONE, S->WinCfg);
+    S->Showing = TRUE;
+    S->ScanFlips++;
     return TRUE;
 }
 
-/* Source 1's window back on its framebuffer. Any IRQL. */
+BOOLEAN MwScan2Flip(MW_ADAPTER *A, MW_ALLOCATION *P)
+{
+    return MwScanXFlip(A, &A->Hdmi.S2, P);
+}
+
+/* An extra source's window back on its framebuffer. Any IRQL. */
+void MwScanXToFb(MW_ADAPTER *A, MW_SRC2 *S)
+{
+    if (!A->Hdmi.Extend || !A->ScanReady || !S->Showing || S->WinMst == 0 || A->Hdmi.Busy || A->Hdmi.Hold)
+        return;
+    W(A, S->WinMst, S->FbPa.LowPart);
+    W(A, VOP_CFG_DONE, S->WinCfg);
+    S->Showing = FALSE;
+    S->ToFbs++;
+}
+
+/* Source 1's window back on its framebuffer, and source 2's (RK3588
+ * UsbcDp next to HdmiExtend). Any IRQL. */
 void MwScan2ToFb(MW_ADAPTER *A)
 {
-    MW_SRC2 *s = &A->Hdmi.S2;
-
-    if (!A->Hdmi.Extend || !A->ScanReady || !s->Showing || s->WinMst == 0 || A->Hdmi.Busy || A->Hdmi.Hold)
-        return;
-    W(A, s->WinMst, s->FbPa.LowPart);
-    W(A, VOP_CFG_DONE, s->WinCfg);
-    s->Showing = FALSE;
-    s->ToFbs++;
+    MwScanXToFb(A, &A->Hdmi.S2);
+    if (A->Hdmi.Sources3)
+        MwScanXToFb(A, &A->Hdmi.S3);
 }
 
 /* A window onto a framebuffer whatever it showed, for a commit that has

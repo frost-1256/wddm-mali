@@ -26,6 +26,7 @@
 #include "dp_calc.h"
 #include "rk3568_calc.h"
 #include "rk3588_hdmi_calc.h"
+#include "rk3588_dp_calc.h"
 
 /* The adapter's own power and ACPI target (video.h; dispmprt.h has it in newer WDKs). */
 #ifndef DISPLAY_ADAPTER_HW_ID
@@ -164,7 +165,14 @@ typedef struct _MW_DP {
     BOOLEAN Connected;          /* what Windows was last told */
     BOOLEAN Live;               /* VP1 and the link are running */
     PUCHAR Ctl, Pma, Grf;
-    mwh_u8 Pad[2];              /* the PHY pads of DP lanes 0 and 1 */
+    mwh_u8 Pad[4];              /* the PHY pads of DP lanes 0..3 (the RK3576 uses 0 and 1) */
+    ULONG Child;                /* the DP child and VidPN target: MW_DPX_DP, on the RK3588 after the others */
+    ULONG Lanes;                /* lanes trained: MW_DP_LANES on the RK3576; RK3588 2 or 4 (rk3588_dp_calc.h) */
+    /* RK3588 (rk3588_dp_calc.h): this path, the firmware's lanes, GPLL and
+     * CPLL as read at start, the overlay with Esmart1 on VP1, the dclk. */
+    BOOLEAN R88;
+    ULONG FwLanes, GpllKhz, CpllKhz, R88PortSel, R88LayerSel;
+    ULONG DclkKhz;
     UCHAR Dpcd[16];
     MW_DP_CAPS Caps;
     MW_DP_TRAIN Train;
@@ -307,8 +315,12 @@ typedef struct _MW_HDMI {
      * in use. With Extend off none of this is used. */
     BOOLEAN ExtendSetting, Extend;
     ULONG PanelVp;
-    ULONG DualCommits, DualFails, LastDualSup;
+    ULONG DualCommits, DualFails, LastDualSup, LastDualSup3;
     MW_SRC2 S2;
+    /* RK3588 UsbcDp next to HdmiExtend (a DSI boot): source 2, DP's. With
+     * Sources3 FALSE it is never used. */
+    MW_SRC2 S3;
+    BOOLEAN Sources3;
 
     MW_DP Dp;
 
@@ -1078,6 +1090,10 @@ BOOLEAN MwScanFlip(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 ULONG MwScan2Why(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 BOOLEAN MwScan2Flip(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 void MwScan2ToFb(MW_ADAPTER *A);
+/* The same for a given extra source (S2 or S3); MwScan2ToFb does both. */
+ULONG MwScanXWhy(MW_ADAPTER *A, const MW_SRC2 *S, struct _MW_ALLOCATION *P);
+BOOLEAN MwScanXFlip(MW_ADAPTER *A, MW_SRC2 *S, struct _MW_ALLOCATION *P);
+void MwScanXToFb(MW_ADAPTER *A, MW_SRC2 *S);
 void MwScanWinToFb(MW_ADAPTER *A, ULONG Mst, ULONG Cfg, ULONG Pa);
 UINT MwFlipDegrees(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 void MwScanMap(MW_ADAPTER *A, struct _MW_ALLOCATION *P, PPFN_NUMBER Pfn, ULONG Pages);
@@ -1163,12 +1179,18 @@ NTSTATUS MwHpdCommitVidPn(MW_ADAPTER *A, const DXGKARG_COMMITVIDPN *Arg);
 NTSTATUS MwHpdRecommendMonitorModes(MW_ADAPTER *A, const DXGKARG_RECOMMENDMONITORMODES *Arg);
 /* hpd.c, HdmiExtend's source 1 (display.c, command.c, memory.c) */
 NTSTATUS MwDualSetAddress(MW_ADAPTER *A, const DXGKARG_SETVIDPNSOURCEADDRESS *Arg);
-NTSTATUS MwDualVisibility(MW_ADAPTER *A, BOOLEAN Visible);
+NTSTATUS MwDualVisibility(MW_ADAPTER *A, ULONG Src, BOOLEAN Visible);
+MW_SRC2 *MwDualSrc(MW_ADAPTER *A, ULONG Src);
 ULONG MwDualSourceOfAlloc(MW_ADAPTER *A, const struct _MW_ALLOCATION *P);
 void MwDualCopy(MW_ADAPTER *A);
 static __inline BOOLEAN MwDualOn(const MW_ADAPTER *A)
 {
     return A->Hdmi.Extend;
+}
+/* An extra source's id is one this adapter reported (1, or 2 with Sources3). */
+static __inline BOOLEAN MwDualSrcOk(const MW_ADAPTER *A, ULONG Src)
+{
+    return A->Hdmi.Extend && (Src == 1 || (Src == 2 && A->Hdmi.Sources3));
 }
 /* display.c's, for hpd.c */
 UINT MwPathDegrees(D3DKMDT_VIDPN_PRESENT_PATH_ROTATION R);

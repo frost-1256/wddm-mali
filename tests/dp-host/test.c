@@ -17,10 +17,27 @@
  *  - DP0_IF_CTRL for 1080p60 on VP1 (rk3576_set_intf_mux), staged without EN.
  *  - The mode filter: VP1's limits, the controller's porch limits, what
  *    two lanes carry.
+ *
+ * The RK3588 (rk3588_dp_calc.h):
+ *  - GPLL and CPLL from their registers (1188 and 1500 MHz as the firmware
+ *    sets them), clk_aux16m_0's divider for 16 MHz (gpll / 75, the clk
+ *    core's rate at or below).
+ *  - The pixel clock from GPLL or CPLL / 1..32: 1080p60, 2160p60, 720p60
+ *    exact, 1440p60 RB at GPLL / 5 (1.6 % low, offered), 1920x1200 RB
+ *    (2.6 % off at best) left out; the CRU writes for 1080p60.
+ *  - DSP_IF_EN, DSP_IF_POL and VP1's CLK_CTRL (rk3588_set_intf_mux,
+ *    rk3588_calc_cru_cfg's DP branch).
+ *  - The overlay on an HDMI boot and on top of HdmiExtend's (the firmware's
+ *    OVL_PORT_SEL 0xA5A47738, OVL_LAYER_SEL 0x76543210).
+ *  - The lanes for pins C and D in both orientations, as UsbDpTypecMap.h
+ *    maps them (UdpTypecMap, UdpGrfLaneSel, UdpPmaLaneMuxEn).
+ *  - Quad pixel TU and threshold for 1080p60 on four lanes of HBR2.
+ *  - Three VidPN sources: the topology check and the source of a primary.
  */
 #include <stdio.h>
 #include <string.h>
 #include "../../drivers/maliwddm/dp_calc.h"
+#include "../../drivers/maliwddm/rk3588_dp_calc.h"
 
 static int fails, checks;
 
@@ -230,6 +247,171 @@ static void test_vop(void)
     }
 }
 
+
+static void test_r88_clocks(void)
+{
+    MW_R88DP_DCLK d;
+    MW_REGW w[MW_R88DP_DCLK_WRITES];
+    mwh_u32 e;
+    unsigned n;
+
+    CHECK(MwR88PllKhz(198, 2u | 1u << 6, 0) == 1188000, "GPLL 1188 MHz: %u", MwR88PllKhz(198, 2u | 1u << 6, 0));
+    CHECK(MwR88PllKhz(250, 2u | 1u << 6, 0) == 1500000, "CPLL 1500 MHz");
+    CHECK(MwR88PllKhz(0, 2, 0) == 0 && MwR88PllKhz(198, 0, 0) == 0, "nonsense registers: 0");
+    CHECK(MwR88PllKhz(198, 2u | 1u << 6, 0x8000) == 1185000, "negative k (m - 0.5): %u", MwR88PllKhz(198, 2u | 1u << 6, 0x8000));
+    CHECK(MwR88Aux16Div(1188000) == 74, "aux16m divider 74 (15.84 MHz): %u", MwR88Aux16Div(1188000));
+
+    e = MwR88DpDclk(148500, 1188000, 1500000, &d);
+    CHECK(e == 0 && d.Sel == 0 && d.Div == 8 && d.Khz == 148500, "1080p60: GPLL / 8");
+    e = MwR88DpDclk(594000, 1188000, 1500000, &d);
+    CHECK(e == 0 && d.Sel == 0 && d.Div == 2, "2160p60: GPLL / 2");
+    e = MwR88DpDclk(74250, 1188000, 1500000, &d);
+    CHECK(e == 0 && d.Sel == 0 && d.Div == 16, "720p60: GPLL / 16");
+    e = MwR88DpDclk(241500, 1188000, 1500000, &d);
+    CHECK(d.Sel == 0 && d.Div == 5 && d.Khz == 237600 && e == 16149 && e <= MW_R88DP_CLK_TOL_PPM,
+          "1440p60 RB: GPLL / 5, %u ppm", e);
+    e = MwR88DpDclk(154000, 1188000, 1500000, &d);
+    CHECK(e > MW_R88DP_CLK_TOL_PPM, "1920x1200 RB: %u ppm, out", e);
+    e = MwR88DpDclk(65000, 1188000, 1500000, &d);
+    CHECK(d.Sel == 1 && d.Div == 23 && e < 5000, "1024x768: CPLL / 23, %u ppm", e);
+    e = MwR88DpDclk(1200000, 1188000, 1500000, &d);
+    CHECK(d.Khz <= R88D_MAX_KHZ, "never above 600 MHz");
+
+    MwR88DpDclk(148500, 1188000, 1500000, &d);
+    n = MwR88DpDclkWrites(&d, w);
+    CHECK(n == 5, "five writes");
+    CHECK(w[0].Off == 0x8D4 && w[0].Val == 0x00010001u, "dclk_vop1 gated: 0x%x 0x%08x", w[0].Off, w[0].Val);
+    CHECK(w[1].Off == 0x4BC && w[1].Val == 0xFE000E00u, "dclk_vop1_src GPLL / 8: 0x%x 0x%08x", w[1].Off, w[1].Val);
+    CHECK(w[2].Off == 0x8D0 && w[2].Val == 0x08000000u, "dclk_vop1_src ungated: 0x%08x", w[2].Val);
+    CHECK(w[3].Off == 0x4C0 && w[3].Val == 0x06000000u, "dclk_vop1 on dclk_vop1_src: 0x%08x", w[3].Val);
+    CHECK(w[4].Off == 0x8D4 && w[4].Val == 0x00010000u, "dclk_vop1 ungated");
+}
+
+static void test_r88_vop(void)
+{
+    MW_TIMING t = mode(148500, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, 1, 1);
+    MW_VP_REGS r;
+    MW_DUAL_WIN w;
+    mwh_u32 ps, ls, ps2 = 0, ls2 = 0;
+    unsigned win = 4;
+
+    /* The panel boot's DSP_IF_EN: MIPI1 on VP2; HdmiExtend adds HDMI0 on VP0. */
+    CHECK(MwR88IfEnDpOn(0x88, 1) == 0x1089, "DP0 on VP1: 0x%x", MwR88IfEnDpOn(0x88, 1));
+    CHECK(MwR88IfEnDpOff(0x1089) == 0x1088, "DP0 off, mux kept");
+    CHECK(MwR88IfEnDpOn(0x3089, 1) == 0x1089, "an old DP0 mux replaced");
+    CHECK(MwR88DpPol(0, &t) == 0x10000300u, "+h +v: 0x%08x", MwR88DpPol(0, &t));
+    t.PHSync = 0;
+    CHECK(MwR88DpPol(0xFFFFFFFFu, &t) == 0xFFFFFAFFu, "-h +v, the rest kept: 0x%08x", MwR88DpPol(0xFFFFFFFFu, &t));
+    t.PHSync = 1;
+    MwR88DpVpRegs(&t, 0x0000000Fu, &r);
+    CHECK(r.ClkCtrl == 0xA, "CLK_CTRL core / 4, out / 4: 0x%x", r.ClkCtrl);
+    CHECK((r.DspCtrl & 0xF) == 0xF && !(r.DspCtrl & R88H_DSP_STANDBY), "AAAA, not in standby");
+    CHECK(r.PreScan >> 16 == 54 + 960 - 1, "VP1's bg_dly 54 in PRE_SCAN: %u", r.PreScan >> 16);
+
+    /* An HDMI boot: VP0 has no layer, VP1 layers 0..3, Esmart1 on layer 3. */
+    CHECK(MwR88DpMix(0xA5A47738u, 0x76543210u, 1, &ps, &ls) == MW_R88DP_MIX_OK, "HDMI boot mix");
+    CHECK(ls == 0x76540213u && ps == 0xA5A47738u, "Esmart1 to VP1's bottom: 0x%08x 0x%08x", ls, ps);
+    CHECK(MwR88DpMix(ps, ls, 1, &ps2, &ls2) == MW_R88DP_MIX_OK && ls2 == ls && ps2 == ps, "again: unchanged");
+    /* Next to HdmiExtend (the panel on Esmart2, VP2): on top of its mix. */
+    CHECK(MwR88DualMix(0xA5A47738u, 0x76543210u, 2, &win, &ps, &ls) == MW_R88_DUAL_OK && win == 0, "HdmiExtend mix");
+    CHECK(MwR88DpMix(ps, ls, 1, &ps2, &ls2) == MW_R88DP_MIX_OK, "DP mix on top");
+    CHECK(ls2 == 0x76541032u && ps2 == 0xA4A47730u, "VP0 Esmart0, VP1 Esmart1 first: 0x%08x 0x%08x", ls2, ps2);
+    CHECK((ls2 & 0xFFFF0000u) == 0x76540000u, "VP2's layers untouched");
+    CHECK(MwR88DpMix(0xA5A47888u, 0x76543210u, 1, &ps, &ls) == MW_R88DP_MIX_NO_LAYER, "VP1 without layers");
+    CHECK(MwR88DpMix(0xA5A47731u, 0x76540123u, 1, &ps, &ls) == MW_R88DP_MIX_NOT_VP1, "Esmart1 on VP0's layers");
+    MwR88DpWin(&w);
+    CHECK(w.Esmart == 1 && w.Vp == 1 && w.Mst == 0x1A14 && w.CfgDone == 0x00028002u, "Esmart1 on VP1");
+}
+
+/* UsbDpTypecMap.h's mapping, as the firmware programs it. */
+static void fw_map(int flip, unsigned lanes, mwh_u32 *mux, mwh_u32 *grf)
+{
+    static const unsigned norm[4] = { 2, 3, 1, 0 }, flp[4] = { 0, 1, 3, 2 };
+    const unsigned *sel = flip ? flp : norm;
+    *mux = 0;
+    *grf = 0xC00u | (flip ? 0x300u : 0);
+    for (unsigned i = 0; i < lanes; i++) {
+        *mux |= 1u << (sel[i] + 4) | 1u << sel[i];
+        *grf |= i << (2 * sel[i]);
+    }
+}
+
+static void test_r88_lanes(void)
+{
+    mwh_u8 pad[4];
+    mwh_u32 mux, grf;
+
+    fw_map(0, 4, &mux, &grf);
+    CHECK(mux == 0xFF && grf == 0xC4B, "pin C normal: 0x%x 0x%x", mux, grf);
+    CHECK(MwR88DpLanePads(mux, grf, pad) == 4 && pad[0] == 2 && pad[1] == 3 && pad[2] == 1 && pad[3] == 0,
+          "pin C normal pads 2 3 1 0");
+    fw_map(1, 4, &mux, &grf);
+    CHECK(MwR88DpLanePads(mux, grf, pad) == 4 && pad[0] == 0 && pad[1] == 1 && pad[2] == 3 && pad[3] == 2,
+          "pin C flipped pads 0 1 3 2");
+    fw_map(0, 2, &mux, &grf);
+    CHECK(MwR88DpLanePads(mux, grf, pad) == 2 && pad[0] == 2 && pad[1] == 3, "pin D normal pads 2 3");
+    fw_map(1, 2, &mux, &grf);
+    CHECK(MwR88DpLanePads(mux, grf, pad) == 2 && pad[0] == 0 && pad[1] == 1, "pin D flipped pads 0 1");
+    CHECK(MwR88DpLanePads(0xC0, 0x40, pad) == 0, "muxed but not enabled: none");
+    CHECK(MwR88DpLanes(4, 4) == 4 && MwR88DpLanes(4, 2) == 2 && MwR88DpLanes(2, 4) == 2 && MwR88DpLanes(4, 1) == 1 &&
+          MwR88DpLanes(4, 3) == 2 && MwR88DpLanes(0, 4) == 0, "lanes to train");
+}
+
+static void test_r88_modes(void)
+{
+    MW_TIMING t = mode(148500, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, 1, 1);
+    MW_TIMING k4 = mode(594000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, 1, 1);
+    MW_TIMING qhd = mode(241500, 2560, 2608, 2640, 2720, 1440, 1443, 1448, 1481, 1, 0);
+    MW_TIMING m[48];
+    MW_DP_VIDEO v;
+    mwh_u32 khz = 0, n;
+    int seen1080 = 0;
+
+    CHECK(MwR88DpTimingOk(&t, 540000, 4, 3840 * 2160, 1188000, 1500000, &khz) && khz == 148500, "1080p60 4 x HBR2");
+    CHECK(!MwR88DpTimingOk(&t, 162000, 2, 3840 * 2160, 1188000, 1500000, &khz), "1080p60 not on 2 x RBR");
+    CHECK(MwR88DpTimingOk(&t, 270000, 2, 3840 * 2160, 1188000, 1500000, &khz), "1080p60 on 2 x HBR");
+    CHECK(MwR88DpTimingOk(&k4, 540000, 4, 3840 * 2160, 1188000, 1500000, &khz) && khz == 594000, "2160p60 4 x HBR2");
+    CHECK(!MwR88DpTimingOk(&k4, 540000, 2, 3840 * 2160, 1188000, 1500000, &khz), "2160p60 not on 2 lanes");
+    CHECK(!MwR88DpTimingOk(&k4, 540000, 4, 2560 * 1600, 1188000, 1500000, &khz), "2160p60 not in a 2560x1600 buffer");
+    CHECK(MwR88DpTimingOk(&qhd, 540000, 2, 3840 * 2160, 1188000, 1500000, &khz) && khz == 237600,
+          "1440p60 RB at 237.6 MHz");
+    n = MwR88DpModes(NULL, 0, 540000, 4, 3840 * 2160, 1188000, 1500000, m, 48);
+    for (mwh_u32 i = 0; i < n; i++)
+        if (m[i].HDisplay == 1920 && m[i].VDisplay == 1080 && m[i].Clock == 148500)
+            seen1080 = 1;
+    CHECK(n == 2 && seen1080, "safe set (1080p60, 720p60): %u modes, 1080p60 in it", n);
+
+    MwDpVideoPm(&t, 540000, 4, 1, &v);
+    CHECK(v.Vsample == 0x410000u, "quad pixel, RGB 8 bit: 0x%x", v.Vsample);
+    CHECK(v.AvgTu == 13 && v.AvgTuFrac == 2 && v.InitThr == 40, "TU 13.2, threshold 40: %u %u %u", v.AvgTu,
+          v.AvgTuFrac, v.InitThr);
+    CHECK(v.Cfg5 == 0x2140Du, "VIDEO_CONFIG5 0x%x", v.Cfg5);
+}
+
+static void test_three_sources(void)
+{
+    MW_DUAL_PATH p[3] = { { 0, 0, 1 }, { 1, 1, 1 }, { 2, 2, 1 } };
+    mwh_u8 t[3];
+    MW_DUAL_SRCSIZE s[3] = { { 1, 800, 1280 }, { 1, 1920, 1080 }, { 1, 2560, 1440 } };
+
+    CHECK(MwDualCheckN(p, 3, 3, 3) == MW_DUAL_OK, "panel, HDMI, DP");
+    CHECK(MwDualCheckN(p, 3, 3, 2) == MW_DUAL_TOO_MANY && MwDualCheck(p, 3, 3) == MW_DUAL_TOO_MANY, "three paths, two sources");
+    p[2].Src = 1;
+    CHECK(MwDualCheckN(p, 3, 3, 3) == MW_DUAL_CLONE, "clone refused");
+    p[2].Src = 2;
+    p[2].RotIdentity = 0;
+    CHECK(MwDualCheckN(p, 3, 3, 3) == MW_DUAL_ROTATED, "source 2 rotated");
+    p[2].RotIdentity = 1;
+    MwDualMapN(p, 2, t, 3);
+    CHECK(t[0] == 0 && t[1] == 1 && t[2] == MW_DUAL_NONE, "source 2 without a path");
+    CHECK(MwDualSourceOfN(2560, 1440, s, 3) == 2 && MwDualSourceOfN(1920, 1080, s, 3) == 1 &&
+          MwDualSourceOfN(800, 1280, s, 3) == 0, "by size");
+    s[2].W = 1920;
+    s[2].H = 1080;
+    CHECK(MwDualSourceOfN(1920, 1080, s, 3) == 0, "HDMI and DP the same size: source 0");
+    CHECK(MwDualSourceOfN(1920, 1080, s, 2) == 1, "two sources as before");
+}
+
 int main(void)
 {
     test_aux();
@@ -240,6 +422,11 @@ int main(void)
     test_train();
     test_caps_and_modes();
     test_vop();
+    test_r88_clocks();
+    test_r88_vop();
+    test_r88_lanes();
+    test_r88_modes();
+    test_three_sources();
     printf("dp-host: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

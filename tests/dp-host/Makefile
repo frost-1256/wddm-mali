@@ -2,7 +2,8 @@
 CFLAGS ?= -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 CFLAGS += -std=gnu11 -Wall -Wextra -Werror
 
-dp-host: test.c ../../drivers/maliwddm/dp_calc.h ../../drivers/maliwddm/dual_calc.h ../../drivers/maliwddm/hdmi_calc.h
+dp-host: test.c ../../drivers/maliwddm/dp_calc.h ../../drivers/maliwddm/dual_calc.h ../../drivers/maliwddm/hdmi_calc.h \
+	../../drivers/maliwddm/rk3588_dp_calc.h ../../drivers/maliwddm/rk3588_hdmi_calc.h
 	$(CC) $(CFLAGS) -o $@ test.c
 
 run: dp-host

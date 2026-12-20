@@ -864,8 +864,8 @@ NTSTATUS APIENTRY MwSetVidPnSourceVisibility(IN_CONST_HANDLE hAdapter,
     MW_ADAPTER *dev = (MW_ADAPTER *)hAdapter;
     /* HdmiExtend's second source has its own (hpd.c). Without it the
      * source is always 0. */
-    if (Arg->VidPnSourceId == 1 && MwDualOn(dev))
-        return MwDualVisibility(dev, Arg->Visible);
+    if (Arg->VidPnSourceId != 0 && MwDualSrcOk(dev, Arg->VidPnSourceId))
+        return MwDualVisibility(dev, Arg->VidPnSourceId, Arg->Visible);
     dev->SourceVisible = Arg->Visible;
     if (Arg->Visible) dev->VisibleOn++; else dev->VisibleOff++;
     if (dev->Hdmi.Switch) {
@@ -1118,7 +1118,7 @@ NTSTATUS APIENTRY MwSetVidPnSourceAddress(IN_CONST_HANDLE hAdapter, const DXGKAR
     ULONG64 t0 = MwTick();
 
     if (Arg->VidPnSourceId != 0) {
-        if (Arg->VidPnSourceId == 1 && MwDualOn(dev))
+        if (MwDualSrcOk(dev, Arg->VidPnSourceId))
             return MwDualSetAddress(dev, Arg);
         return STATUS_INVALID_PARAMETER;
     }
