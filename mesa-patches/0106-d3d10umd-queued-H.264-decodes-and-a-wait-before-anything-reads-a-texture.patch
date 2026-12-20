@@ -10,31 +10,40 @@ UMD 0.7 to 0.9 ms more between pictures, which the serial decode added
 to every picture.
 
 Nothing may read such a texture before its picture is done: every entry
-point but the video ones calls vdec_sync() (DebugTraceEntry, which all of
-them call through LOG_ENTRYPOINT), and so does the video processor's Blt.
+point calls vdec_sync() (DebugTraceEntry, which all of them call through
+LOG_ENTRYPOINT) but the maps, and so does the video processor's Blt. The
+decoder writes only textures without CPU access, which cannot be mapped,
+while the runtime maps the decoder buffers for every picture.
 vdec_sync() returns at once when nothing is queued.
 
 Signed-off-by: gahingwoo <gahing@gahingwoo.com>
 ---
 diff --git a/src/gallium/frontends/d3d10umd/Debug.cpp b/src/gallium/frontends/d3d10umd/Debug.cpp
-index e5b307b..9dff846 100644
+index e5b307b..256f55f 100644
 --- a/src/gallium/frontends/d3d10umd/Debug.cpp
 +++ b/src/gallium/frontends/d3d10umd/Debug.cpp
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
  #include "Debug.h"
  #include "util/mali_slow.h"
 +#include "video/vdec.h"
++#include <string.h>
  
  #include <stdarg.h>
  #include <stdio.h>
-@@ -460,6 +461,10 @@ DebugTraceEntry(const char *function)
+@@ -460,6 +462,16 @@ DebugTraceEntry(const char *function)
     DWORD done;
     unsigned k = (unsigned)(InterlockedIncrement(&recent_next) - 1) % DEBUG_RECENT;
  
 +   /* Every entry point but the video ones: queued decodes finish first,
 +    * so nothing reads a texture the decoder is still writing (vdec.h,
-+    * vdec_sync: returns at once when nothing is queued). */
-+   vdec_sync();
++    * vdec_sync: returns at once when nothing is queued). Not for maps:
++    * the decoder writes only USAGE_DEFAULT textures without CPU access
++    * (zero copy, 0082), which cannot be mapped, while the runtime maps
++    * the application's decoder buffers (bitstream, picture parameters)
++    * for every picture, so waiting there would serialise the decoder
++    * again (FFmpeg, board 2026-12-20). */
++   if (strcmp(function, "ResourceMap") != 0 && strcmp(function, "ResourceUnmap") != 0)
++      vdec_sync();
     recent[k].function = function;
     recent[k].tick = GetTickCount();
     recent[k].thread = GetCurrentThreadId();
