@@ -1641,13 +1641,14 @@ static void GpuInfo(MW_ADAPTER *A, MW_ESCAPE_GPU_INFO_DATA *D)
 /* UmdVideo (default 2), always 0 on a SoC without a decoder vdpu383.sys
  * runs (malisoc.h): the UMD then offers no decoder, and vdecexport.c and
  * vdecproxy.c stay off. On the RK3588 (VDPU381, H.264 only so far) the
- * default is 0 until the board has said otherwise. */
+ * default is 2 as on the RK3576. 3 crashed explorer.exe, ShellHost.exe
+ * and TabTip.exe inside the UMD on the TaishanPi 4M (2026-12-20). */
 ULONG MwUmdVideo(MW_ADAPTER *A)
 {
     if (MwSocHas(A, MK_SOC_CAP_VDPU383))
         return MwSetting(A, L"UmdVideo", 2);
     if (MwSocHas(A, MK_SOC_CAP_VDPU381))
-        return MwSetting(A, L"UmdVideo", 0);
+        return MwSetting(A, L"UmdVideo", 2);
     return 0;
 }
 
@@ -1662,12 +1663,13 @@ static ULONG UmdVideoCodecs(MW_ADAPTER *A)
     return c;
 }
 
-/* UmdVideoZeroCopy (default 1 with the VDPU383): decoding straight into
- * the application's texture (vdecexport.c). Default 0 on the RK3588,
- * where the copy path is the board-tested one. */
+/* UmdVideoZeroCopy (default 1): decoding straight into the application's
+ * texture (vdecexport.c), board-tested on both the VDPU383 and the
+ * RK3588's VDPU381. */
 ULONG MwUmdVideoZeroCopy(MW_ADAPTER *A)
 {
-    return MwSetting(A, L"UmdVideoZeroCopy", MwSocHas(A, MK_SOC_CAP_VDPU383) ? 1 : 0);
+    return MwSetting(A, L"UmdVideoZeroCopy",
+                     MwSocHas(A, MK_SOC_CAP_VDPU383) || MwSocHas(A, MK_SOC_CAP_VDPU381) ? 1 : 0);
 }
 
 /* KMTQAITYPE_UMDRIVERPRIVATE: what the UMD may offer (MW_UMD_ADAPTER_INFO,
@@ -1714,7 +1716,8 @@ static NTSTATUS UmdAdapterInfo(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *In
      * only, which its D3D11 video decoder needs (C1 of
      * docs/CHROMIUM-VIDEO.md). 0 turns it off. Read at each query like
      * UmdRedirect. */
-    u.ReportFl11 = MwSetting(A, L"UmdReportFL11", MwSocHas(A, MK_SOC_CAP_VDPU383) ? 1 : 0) == 1 ? 1 : 0;
+    u.ReportFl11 = MwSetting(A, L"UmdReportFL11",
+                             MwSocHas(A, MK_SOC_CAP_VDPU383) || MwSocHas(A, MK_SOC_CAP_VDPU381) ? 1 : 0) == 1 ? 1 : 0;
     if (n > sizeof(u))
         n = sizeof(u);
     u.Size = n;

@@ -67,11 +67,10 @@ vdpu383.sys (`ACPI\RKCP0383\0\Device Parameters`): `UserAccess` 0, 1 or
 
 Firmware: enable "Video decoder (experimental)" (`ACPI\RKCP0381`, driven
 by vdpu383.sys, which reports `VDPU383_INFO.ip` 381). H.264 only: the
-KMD always passes `UmdVideoCodecs` 1 there. Defaults on the RK3588 are
-off until the board decides: set `UmdVideo` 2 (or 3), and
-`UmdReportFL11` 1 for Chrome/Edge. `UmdVideoZeroCopy` defaults to 0
-there (copy path). Edge needs `UmdVideo` 3: with 2 its GPU process is
-not on the player list and decodes in software.
+KMD always passes `UmdVideoCodecs` 1 there. Defaults on the RK3588:
+`UmdVideo` 2, `UmdReportFL11` 1, `UmdVideoZeroCopy` 1. Edge still needs
+`UmdVideo` 3 there, and 3 crashed explorer.exe in the UMD (2026-12-20):
+do not use it as a default.
 
 Board, 2026-12-20 (TaishanPi 4M, Windows 11 26H2, maliwddm 4.24.38.591,
 vdpu383 2.30.53.426): FFmpeg `-hwaccel d3d11va` MD5 equals software
