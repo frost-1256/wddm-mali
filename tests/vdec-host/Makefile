@@ -2,7 +2,7 @@
 # fake decoder, on the host: every codec's test stream, the register files
 # compared with vdpu383test --dxva-only's (reglog.md5, README.md). `make run`.
 CFLAGS ?= -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
-CFLAGS += -std=gnu11 -Wall -Wextra
+CFLAGS += -std=gnu11 -Wall -Wextra -pthread
 
 V = ../../video
 L = $(V)/vdpu383/lib
@@ -44,5 +44,17 @@ run: vdec-host
 	  ./vdec-host $(D)/$$s --frames $$f $$o --kmd --zero-copy --revoke-at 3 --log kzc-$$s.txt; \
 	done
 
+	@# queued pictures (D3D10UMD_VDEC_ASYNC): H.264 into a texture through the
+	@# KMD goes to the backend's worker; the same register files, an eviction
+	@# while queued
+	@set -e; grep -v '^#' reglog.md5 | while read s f m o; do \
+	  echo "== $$s $$o --zero-copy --async"; \
+	  ./vdec-host $(D)/$$s --frames $$f $$o --zero-copy --async --log za-$$s.txt; \
+	  echo "== $$s $$o --kmd --zero-copy --async"; \
+	  ./vdec-host $(D)/$$s --frames $$f $$o --kmd --zero-copy --async --log ka-$$s.txt; \
+	  echo "== $$s $$o --kmd --zero-copy --async --revoke-at 3"; \
+	  ./vdec-host $(D)/$$s --frames $$f $$o --kmd --zero-copy --async --revoke-at 3 --log kar-$$s.txt; \
+	done
+
 clean:
-	rm -f vdec-host reglog-*.txt zc-*.txt zf-*.txt zr-*.txt kmd-*.txt kzc-*.txt vdec-host-reglog.txt
+	rm -f vdec-host reglog-*.txt zc-*.txt zf-*.txt zr-*.txt kmd-*.txt kzc-*.txt ka-*.txt kar-*.txt za-*.txt vdec-host-reglog.txt

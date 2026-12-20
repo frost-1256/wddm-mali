@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #include "fakekmd.h"
 
@@ -95,6 +97,14 @@ static void release_import(fk_buf *b)
     fk_export_rec *x = find_export(b->token);
     if (x && x->import_handle == b->handle)
         x->import_handle = 0;
+}
+
+/* A decode takes this long (--async tests): the worker thread queues up. */
+static unsigned fk_delay_us;
+
+void fk_set_run_delay_us(unsigned us)
+{
+    fk_delay_us = us;
 }
 
 /* The decoder the fake driver says it runs (VDPU383_INFO.ip): 383 or 381. */
@@ -211,6 +221,8 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
         memcpy(in, d, sizeof(*in));
         /* driver.c V383RunGated: the session's rules again, the check */
         v383_session_sanitize_run(in);
+        if (fk_delay_us)
+            usleep(fk_delay_us);
         r = v38x_check_addrs(fk_ip, in->regs, in->write_mask, lookup, NULL, &bad);
         free(in);
         memset(o, 0, sizeof(*o));
@@ -241,7 +253,23 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
 }
 
 /* maliwddm MwEscapeVdecCall */
+static long fk_escape_locked(void *ctx, int with_device, void *data, unsigned size);
+
+/* The backend's worker thread escapes too (--async): one at a time, as
+ * the driver's sequential queue takes them. */
+static pthread_mutex_t fk_lock = PTHREAD_MUTEX_INITIALIZER;
+
 long fk_escape(void *ctx, int with_device, void *data, unsigned size)
+{
+    long st;
+
+    pthread_mutex_lock(&fk_lock);
+    st = fk_escape_locked(ctx, with_device, data, size);
+    pthread_mutex_unlock(&fk_lock);
+    return st;
+}
+
+static long fk_escape_locked(void *ctx, int with_device, void *data, unsigned size)
 {
     const fk_process *p = (const fk_process *)ctx;
     VDEC_KMD_CALL *c, *out = (VDEC_KMD_CALL *)data;

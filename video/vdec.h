@@ -116,6 +116,7 @@ typedef struct vdec_stats {
     unsigned kmd_calls;         /* escapes to maliwddm made by this process */
     unsigned session_runs;      /* vdpu383.sys's decodes through sessions (all processes), 0 if unknown */
     unsigned ip;                /* the decoder: 383 (RK3576 VDPU383) or 381 (RK3588 VDPU381, H.264 only) */
+    unsigned async;             /* pictures queued to the worker thread (D3D10UMD_VDEC_ASYNC) */
 } vdec_stats;
 
 /*
@@ -204,6 +205,16 @@ vdec *vdec_h264_create(unsigned width, unsigned height, char *err, size_t errlen
 void vdec_h264_destroy(vdec *d);
 
 void vdec_get_stats(vdec_stats *s);
+
+/*
+ * Asynchronous decode (vdec.c, D3D10UMD_VDEC_ASYNC): vdec_sync() returns
+ * when every queued picture is in its texture. The frontend calls it
+ * before anything that may read a decoded texture: every entry point but
+ * the video ones. Nothing to wait for: returns at once. vdec_set_async(1)
+ * turns it on as the environment variable does (the KMD's switch).
+ */
+void vdec_sync(void);
+void vdec_set_async(int on);
 
 /* The pattern the fake decoder writes: every luma byte of a picture is
  * (StatusReportFeedbackNumber & 0xFF), every Cb byte 0x80 ^ the picture's

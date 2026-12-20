@@ -1,0 +1,82 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] d3d10umd: queued H.264 decodes, and a wait before anything reads a texture
+
+video/vdec.c can queue H.264 pictures decoded into the application's
+texture to a worker thread instead of waiting for each (D3D10UMD_VDEC_ASYNC,
+or MW_UMD_VIDEO_ASYNC from the KMD's UmdVideoAsync), so the application
+prepares the next picture while the decoder runs. On the RK3588 the
+decoder takes 2.2 ms for a 1080p picture and the application and the
+UMD 0.7 to 0.9 ms more between pictures, which the serial decode added
+to every picture.
+
+Nothing may read such a texture before its picture is done: every entry
+point but the video ones calls vdec_sync() (DebugTraceEntry, which all of
+them call through LOG_ENTRYPOINT), and so does the video processor's Blt.
+vdec_sync() returns at once when nothing is queued.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/d3d10umd/Debug.cpp b/src/gallium/frontends/d3d10umd/Debug.cpp
+index e5b307b..9dff846 100644
+--- a/src/gallium/frontends/d3d10umd/Debug.cpp
++++ b/src/gallium/frontends/d3d10umd/Debug.cpp
+@@ -1,5 +1,6 @@
+ #include "Debug.h"
+ #include "util/mali_slow.h"
++#include "video/vdec.h"
+ 
+ #include <stdarg.h>
+ #include <stdio.h>
+@@ -460,6 +461,10 @@ DebugTraceEntry(const char *function)
+    DWORD done;
+    unsigned k = (unsigned)(InterlockedIncrement(&recent_next) - 1) % DEBUG_RECENT;
+ 
++   /* Every entry point but the video ones: queued decodes finish first,
++    * so nothing reads a texture the decoder is still writing (vdec.h,
++    * vdec_sync: returns at once when nothing is queued). */
++   vdec_sync();
+    recent[k].function = function;
+    recent[k].tick = GetTickCount();
+    recent[k].thread = GetCurrentThreadId();
+diff --git a/src/gallium/frontends/d3d10umd/Video.cpp b/src/gallium/frontends/d3d10umd/Video.cpp
+index 36fd61c..4e3968b 100644
+--- a/src/gallium/frontends/d3d10umd/Video.cpp
++++ b/src/gallium/frontends/d3d10umd/Video.cpp
+@@ -100,6 +100,7 @@ ProcessIs(const char *const *names, unsigned count)
+  */
+ #define VIDEO_CODECS_ALL 0xFu
+ #define VIDEO_NO_ZERO_COPY (1u << 20)   /* maliwddm_abi.h MW_UMD_VIDEO_NO_ZERO_COPY */
++#define VIDEO_ASYNC (1u << 21)          /* maliwddm_abi.h MW_UMD_VIDEO_ASYNC: queued decodes (vdec.c) */
+ static unsigned g_video_codecs, g_video_av1_synth, g_video_vp9_mpp;
+ static bool g_video_zero_copy = true;
+ 
+@@ -130,6 +131,8 @@ VideoEffective(unsigned setting)
+    g_video_av1_synth = (setting >> 16) & 1;
+    g_video_vp9_mpp = (setting >> 18) & 3;
+    g_video_zero_copy = !(setting & VIDEO_NO_ZERO_COPY);
++   if (setting & VIDEO_ASYNC)
++      vdec_set_async(1);
+    if (ProcessIs(never, ARRAYSIZE(never)))
+       return 0;
+    if (level == 3)
+diff --git a/src/gallium/frontends/d3d10umd/VideoProcessor.cpp b/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
+index 123d038..bb1cbae 100644
+--- a/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
++++ b/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
+@@ -29,6 +29,7 @@
+ #include "VideoProcessor.h"
+ #include "VideoShaders.h"
+ #include "State.h"
++#include "video/vdec.h"
+ #include "Debug.h"
+ 
+ #include "cso_cache/cso_context.h"
+@@ -794,6 +795,8 @@ VideoVideoProcessorBlt(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HVIDEOPROCESSOR hVp,
+    VideoProcessorOutputView *ov = CastVpOutputView(hOutput);
+    const char *why = NULL;
+ 
++   /* its input may be a picture still being decoded (vdec.h) */
++   vdec_sync();
+    (void)OutputFrame;
+    if (!ov || !ov->resource || !ov->resource->resource)
+       return E_INVALIDARG;

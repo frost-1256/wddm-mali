@@ -331,6 +331,10 @@ typedef struct _MW_UMD_ADAPTER_INFO {
 /* UmdVideoZeroCopy 0 (default 1): the decoder's pictures are copied into
  * the application's texture by the CPU, as before zero copy (V3b). */
 #define MW_UMD_VIDEO_NO_ZERO_COPY   (1u << 20)
+/* UmdVideoAsync 1 (default 0): H.264 pictures decoded into the
+ * application's texture are queued to a worker thread (video/vdec.c,
+ * Mesa patch 0106) instead of waited for one by one. */
+#define MW_UMD_VIDEO_ASYNC          (1u << 21)
 
 /* MW_UMD_ADAPTER_INFO.Redirect. The files C:\mali\redirect and
  * C:\mali\noredirect still win over it in the UMD. */

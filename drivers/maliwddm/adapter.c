@@ -1694,7 +1694,8 @@ static NTSTATUS UmdAdapterInfo(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *In
         u.Video |= UmdVideoCodecs(A) << 8 |
                    (MwSetting(A, L"UmdAv1Synth", 0) & 1) << 16 |
                    (MwSetting(A, L"UmdVp9Mpp", 0) & 3) << 18 |
-                   (MwUmdVideoZeroCopy(A) ? 0 : MW_UMD_VIDEO_NO_ZERO_COPY);
+                   (MwUmdVideoZeroCopy(A) ? 0 : MW_UMD_VIDEO_NO_ZERO_COPY) |
+                   (MwSetting(A, L"UmdVideoAsync", 0) == 1 ? MW_UMD_VIDEO_ASYNC : 0);
     u.DecodeNode = MW_UMD_NO_NODE;      /* no decode engine yet (U5) */
     u.VirtualMode = 0;                  /* WDDM 1.3, physical (WDDM2.md P2 sets it) */
     u.KmdBuild = MW_BUILD;
