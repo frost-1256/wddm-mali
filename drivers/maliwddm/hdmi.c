@@ -2321,6 +2321,7 @@ BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level)
     H->R88HdmiVp = R88H_FW_VP;
     H->R88ExtWin = 4;
     H->R88MixOn = FALSE;
+    H->R88PanelD3 = FALSE;
     H->R88DualWhy = 0xFF;
     if (H->R88Dsi) {
         ULONG ls = Rd(H->Vop, R88H_OVL_LAYER_SEL);
@@ -2436,6 +2437,8 @@ void MwR88Readback(MW_ADAPTER *A, PCWSTR Prefix)
     v[k].N = L"S2Pte"; v[k++].V = MwScanDiag(A, H->S2.ScanAddr.LowPart, &d0, &d1);
     v[k].N = L"S2Addr"; v[k++].V = H->S2.ScanAddr.LowPart;
     v[k].N = L"MmuDte"; v[k++].V = d0 == d1 ? d0 : 0xFFFFFFFFu;
+    v[k].N = L"BlOff"; v[k++].V = A->BlOff ? 1u : 0u;
+    v[k].N = L"PanelD3"; v[k++].V = H->R88PanelD3 ? 1u : 0u;
     for (ULONG i = 0; i < k; i++) {
         RtlInitEmptyUnicodeString(&us, buf, sizeof(buf));
         if (NT_SUCCESS(RtlUnicodeStringPrintf(&us, L"%ws_%ws", Prefix, v[i].N)))

@@ -393,6 +393,23 @@ static void Indicate(MW_ADAPTER *A, BOOLEAN Connected)
         IndicateOne(A, 0, FALSE, L"Hpd_IndicatePanel");
 }
 
+/* RK3588 with HdmiExtend: SetPowerState on a child. Only the panel's
+ * child (0) drives the backlight; the HDMI child's power (Windows powers
+ * a monitor down and up around "Second screen only" and back) used to
+ * switch the panel's backlight as well, which left the panel dark after
+ * Extend on the board. The panel is lit only while it has a port (not
+ * HDMI alone). Trace: R88_ChildPower (child << 8 | on). */
+void MwHpdChildPower(MW_ADAPTER *A, ULONG Uid, BOOLEAN On)
+{
+    MW_HDMI *H = &A->Hdmi;
+
+    MwLog(A, L"R88_ChildPower", (Uid & 0xFFFFFF) << 8 | (On ? 1u : 0u));
+    if (Uid != MW_DUAL_PANEL)
+        return;
+    H->R88PanelD3 = !On;
+    MwBacklightPower(A, On && H->PanelVp != MW_PANEL_OFF);
+}
+
 /* Something that can leave the screen black, stamped once after each mode
  * set: 1 SetVidPnSourceVisibility(FALSE), 2 the window moved off a primary
  * onto A->Fb (MwScanToFb), 3 a commit with no path. Any IRQL; the poll
@@ -2341,6 +2358,17 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         return st;
     }
     MwLog(A, L"Dual_PanelVp", H->PanelVp);
+    /* RK3588: the panel in use is lit, window and backlight, whatever the
+     * steps were (a panel that stayed on its port runs none), unless
+     * Windows has its child powered down. Trace: R88_PanelLit. */
+    if (H->R88 && panelOn && H->PanelVp != MW_PANEL_OFF) {
+        Lock(&H->HwLock);
+        MwR88PanelWindow(A, TRUE);
+        Unlock(&H->HwLock);
+        if (!H->R88PanelD3)
+            MwBacklightPower(A, TRUE);
+        MwLog(A, L"R88_PanelLit", H->R88PanelD3 ? 0u : 1u);
+    }
     /* The sources onto their targets: a source without a path is off. */
     for (ULONG s = 0; s < MW_DUAL_SOURCES; s++) {
         ULONG i = 0;

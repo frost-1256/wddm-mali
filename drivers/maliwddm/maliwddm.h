@@ -346,6 +346,7 @@ typedef struct _MW_HDMI {
      * R88DualWhy MW_R88_DUAL_* (0xFF: not a DSI boot). */
     ULONG R88HdmiVp, R88ExtWin, R88DualWhy, R88MixPortSel, R88MixLayerSel;
     BOOLEAN R88MixOn;
+    BOOLEAN R88PanelD3;         /* Windows has the panel's child powered down (MwHpdChildPower) */
     PUCHAR R88Ctl[2], R88Phy[2], R88PhyGrf[2], R88VopGrf;
     struct {
         ULONG DspCtrl, MipiCtrl, ColorBar, ClkCtrl, PreScan, PostHAct, PostVAct, PostScl, PostSclCtrl;
@@ -1064,6 +1065,7 @@ BOOLEAN MwScanUsable(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 #define MW_SCAN_WHY_ROTATED     3   /* the driver has to turn it */
 #define MW_SCAN_WHY_SIZE        4   /* HdmiHpd 3: entered, but not the size VP0 shows now */
 void MwHpdBlackEvent(MW_ADAPTER *A, LONG Why);
+void MwHpdChildPower(MW_ADAPTER *A, ULONG Uid, BOOLEAN On);
 BOOLEAN MwHpdFbEnter(MW_ADAPTER *A);
 void MwHpdFbLeave(MW_ADAPTER *A);
 ULONG MwScanWhy(MW_ADAPTER *A, struct _MW_ALLOCATION *P);

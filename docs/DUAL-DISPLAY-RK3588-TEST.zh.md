@@ -21,7 +21,7 @@ reg query "$k\maliwddm" | findstr /i "R88_ R88Rb_ Dual_ Hpd_ Mset_ Dsi_ Per2_"
 4. **改分辨率**：HDMI 换 2560x1440@60、1920x1080@60、3840x2160@30（若显示器支持），每次屏不闪、
    不黑。屏方向（横/竖）改一次，HDMI 不受影响。
 5. **拔 HDMI**：屏不闪不黑，窗口回到屏上；`R88_ParkHold 1`、`Dsi_Status 0`。插拔各三次。
-6. **只用第二屏（Win+P）**：屏背光和画面都灭（`R88_PanelWin 0`），HDMI 正常；再切回“扩展”，屏回来。
+6. **只用第二屏（Win+P）**：屏背光和画面都灭（`R88_PanelWin 0`），HDMI 正常；再切回“扩展”，屏回来（`R88_PanelLit 1`；没回来就导出 `R88_ChildPower`、`R88Rb_*`）。
 7. **HDMI0 / HDMI1**：两个口各测一次第 3、5 步（`R88_MsetPort` 0 / 1）。
 8. **HDMI 灰屏/黑屏时**：插上 3 秒后导出 `R88Rb_*`（窗口、VP0、overlay、IOMMU 回读）。再依次设
    `HdmiDiag` 1（VP0 彩条）、2（驱动测试图，不走 flip），每次清 trace、重启、插 HDMI、拍照、导出整个键。
