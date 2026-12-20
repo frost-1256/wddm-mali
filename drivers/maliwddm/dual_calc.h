@@ -396,6 +396,24 @@ MW_HC_INLINE unsigned MwDclkWrites(unsigned Vp, unsigned Parent, unsigned Div, M
     return n;
 }
 
+/* The order a commit binds its sources in (hpd.c DualBind), from each
+ * source's target (MwDualMapN): first every source without a path, then
+ * the others, each group by source number. A source losing its path lets
+ * go of its window before another source is put on it, so nothing left of
+ * the old binding (a flip, a window put back on its framebuffer) can land
+ * in the window the other source has now. Sources entries in Order. */
+MW_HC_INLINE void MwDualBindOrder(const mwh_u8 *Tgt, unsigned Sources, mwh_u8 *Order)
+{
+    unsigned k = 0;
+
+    for (unsigned s = 0; s < Sources; s++)
+        if (Tgt[s] == MW_DUAL_NONE)
+            Order[k++] = (mwh_u8)s;
+    for (unsigned s = 0; s < Sources; s++)
+        if (Tgt[s] != MW_DUAL_NONE)
+            Order[k++] = (mwh_u8)s;
+}
+
 /* ---- an extra source's vsync ----
  *
  * The target an extra source's vsync is reported on (command.c SyncVsync),

@@ -2100,7 +2100,21 @@ static void DualBind(MW_ADAPTER *A, ULONG Src, ULONG Target, UINT W, UINT H2, co
             A->PathActive = FALSE;
             A->CommitsNoPath++;
         } else {
+            /* Its window is let go of too. First back on the source's own
+             * framebuffer (entered at its own address), if it shows a
+             * primary: the window may stay as it is (everything switched
+             * off) and must not be left on an IO address at a stop or D3.
+             * Pathless sources are unbound before any other is bound
+             * (MwDualBindOrder), so the window is still this source's.
+             * Then WinMst 0 stops MwScanXFlip (MwScanXWhy says off) and
+             * MwScanXToFb, which would otherwise still write this
+             * source's addresses into a window another source is given. */
+            MwScanXToFb(A, x);
             x->Active = FALSE;
+            x->WinMst = 0;
+            x->WinCfg = 0;
+            KeMemoryBarrier();
+            x->Showing = FALSE;
             x->Target = MW_DUAL_NONE;
         }
         return;
@@ -2250,6 +2264,7 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
         MW_TIMING T;
     } use[2];
     MW_DUAL_PATH p[2];
+    mwh_u8 order[MW_DUAL_SOURCES];
     MW_TIMING m[MW_HDMI_MODES];
     ULONG n = 0, hdmiSrc = 0;
     const MW_TIMING *hdmiT = NULL, *dpT = NULL;
@@ -2342,8 +2357,14 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
         InterlockedExchange(&H->Busy, 0);
         Unlock(&H->HwLock);
     }
-    for (ULONG s = 0; s < MW_DUAL_SOURCES; s++) {
-        ULONG i = 0;
+    /* Pathless sources first (dual_calc.h MwDualBindOrder). */
+    {
+        mwh_u8 map[MW_DUAL_SOURCES];
+        MwDualMap(p, n, map);
+        MwDualBindOrder(map, MW_DUAL_SOURCES, order);
+    }
+    for (ULONG k = 0; k < MW_DUAL_SOURCES; k++) {
+        ULONG s = order[k], i = 0;
         while (i < n && use[i].Src != s)
             i++;
         if (i == n)
@@ -2373,6 +2394,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         MW_TIMING T;
     } use[MW_DUAL_SOURCES_MAX];
     MW_DUAL_PATH p[MW_DUAL_SOURCES_MAX];
+    mwh_u8 order[MW_DUAL_SOURCES_MAX];
     MW_TIMING m[MW_HDMI_MODES];
     ULONG n = 0, before = H->PanelVp, after, hdmiSrc = 0, nsrc = H->Sources3 ? 3u : MW_DUAL_SOURCES;
     BOOLEAN panelOn = FALSE, hdmiOn = FALSE, bad = FALSE;
@@ -2500,8 +2522,14 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         MwLog(A, L"R88_PanelLit", H->R88PanelD3 ? 0u : 1u);
     }
     /* The sources onto their targets: a source without a path is off. */
-    for (ULONG s = 0; s < nsrc; s++) {
-        ULONG i = 0;
+    /* Pathless sources first (dual_calc.h MwDualBindOrder). */
+    {
+        mwh_u8 map[MW_DUAL_SOURCES_MAX];
+        MwDualMapN(p, n, map, nsrc);
+        MwDualBindOrder(map, nsrc, order);
+    }
+    for (ULONG k = 0; k < nsrc; k++) {
+        ULONG s = order[k], i = 0;
         while (i < n && use[i].Src != s)
             i++;
         if (i == n)

@@ -325,6 +325,24 @@ static void test_vsync_target(void)
     CHECK(MwDualVsyncTarget(1, 2, 3) == 2, "three targets: DP's");
 }
 
+static void test_bind_order(void)
+{
+    mwh_u8 t[3], o[3];
+
+    t[0] = 1; t[1] = MW_DUAL_NONE; t[2] = 0;
+    MwDualBindOrder(t, 3, o);
+    CHECK(o[0] == 1 && o[1] == 0 && o[2] == 2, "pathless source 1 first, then 0 and 2");
+    t[0] = MW_DUAL_NONE; t[1] = MW_DUAL_NONE; t[2] = 2;
+    MwDualBindOrder(t, 3, o);
+    CHECK(o[0] == 0 && o[1] == 1 && o[2] == 2, "two pathless, by number");
+    t[0] = 0; t[1] = 1;
+    MwDualBindOrder(t, 2, o);
+    CHECK(o[0] == 0 && o[1] == 1, "all bound: source order as before");
+    t[0] = MW_DUAL_NONE; t[1] = MW_DUAL_NONE;
+    MwDualBindOrder(t, 2, o);
+    CHECK(o[0] == 0 && o[1] == 1, "none bound: source order as before");
+}
+
 int main(void)
 {
     test_vp2_against_vendor();
@@ -334,6 +352,7 @@ int main(void)
     test_windows();
     test_source_of();
     test_vsync_target();
+    test_bind_order();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }
