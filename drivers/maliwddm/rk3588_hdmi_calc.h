@@ -323,3 +323,207 @@ MW_HC_INLINE mwh_u32 MwR88HpdRaw(mwh_u32 Status1, mwh_u32 Con2, unsigned Port)
     return ((Status1 >> 16) & 0x1F) | ((Status1 >> 24) & 0x1F) << 8 | (mwh_u32)(Port & 1) << 16 |
            ((Con2 >> 12) & 0xF) << 20;
 }
+
+/* ---- HdmiExtend: HDMI on VP0 next to the panel on VP2 ----
+ *
+ * On a DSI boot the panel keeps VP2, its window and its clock exactly as
+ * the firmware left them; HDMI goes on VP0 (mainline: max_output
+ * 4096x2304, the port the vendor DTs give HDMI) with an Esmart window of
+ * its own and its pixel clock from the HDMI PHY (dclk_vop0 on
+ * clk_hdmiphy_pixel0/1, as mainline does for HDMI on VP0/VP1).
+ *
+ * The overlay. edk2-rk3588 (Vop2Dxe GlobalInit, VpsConfigModeID 1) gives
+ * VP0 no layer (PORT0_MUX 8), VP1 layers 0..3 (Cluster0, Cluster1,
+ * Esmart0, Esmart1), VP2 layers 4..7 (Cluster2, Cluster3, Esmart2,
+ * Esmart3): OVL_PORT_SEL 0xA5A47738, OVL_LAYER_SEL 0x76543210. VP0 gets
+ * layer 0 (PORT0_MUX 0) with a free Esmart of VP1's that is moved onto it,
+ * the window that was on layer 0 taking its old place, as
+ * rk3568_vop2_setup_layer_mixer swaps them. VP1's last layer and VP2's
+ * layers stay as they are, so the panel's mixer is not touched. */
+#define R88H_EXT_VP              0u
+#define R88H_OVL_CTRL            0x600u
+#define R88H_OVL_LAYER_SEL       0x604u
+#define R88H_OVL_REGDONE_IMD     (1u << 28)      /* RK3568_OVL_CTRL__LAYERSEL_REGDONE_IMD */
+#define R88H_BG_MIX_CTRL(vp)     (0x6E0u + (vp) * 4u)
+/* rk3568_vop2_setup_bg_dly: pre_scan_max_dly[3] of rk3588_vop_video_ports,
+ * 54 on VP0 and VP1, 52 on VP2 (R88H_BG_DLY). */
+#define R88H_BG_DLY_VP(vp)       ((vp) >= 2 ? R88H_BG_DLY : 54u)
+
+/* Esmart window registers not above (rk3568_vop_smart_regs). */
+#define R88H_WIN_CTRL0           0x00u
+#define R88H_WIN_CTRL1           0x04u
+#define R88H_WIN_AXI_CTRL        0x08u           /* RK3588_SMART_AXI_CTRL, bus id in bit 1 */
+#define R88H_WIN_SCL_FACTOR      0x34u
+#define R88H_WIN_COLOR_KEY       0xD0u
+
+/* dclk_vop<vp>: CLKSEL_CON(112) bits 8:7, 10:9, 12:11 (dclk_vop<vp>_src,
+ * clk_hdmiphy_pixel0, clk_hdmiphy_pixel1), gates CLKGATE_CON(52) bit 13,
+ * CON(53) bits 0, 1. dclk_vop0_src: CLKSEL_CON(111) mux 8:7 (gpll, cpll,
+ * v0pll, aupll), divider 6:0, gate CON(52) bit 10 (clk-rk3588.c). VP2's
+ * values are R88H_DCLK_VOP2_*. */
+#define R88H_DCLK_VOP_SHIFT(vp)  (7u + 2u * (vp))
+#define R88H_DCLK_VOP_GATE(vp)   ((vp) == 0 ? 52u : 53u)
+#define R88H_DCLK_VOP_GATE_BIT(vp) ((vp) == 0 ? (1u << 13) : (vp) == 1 ? 1u : 2u)
+#define R88H_DCLK_VOP0_SRC_SEL   111u
+#define R88H_DCLK_VOP0_SRC_GATE_BIT (1u << 10)   /* CLKGATE_CON(52) */
+/* dclk_vop0_src while VP0 waits in standby for the PHY's clock: GPLL / 8
+ * (148.5 MHz from 1188 MHz), well under VP0's 600 MHz. Hiword-masked. */
+#define R88H_DCLK_VOP0_SRC_SAFE  ((0x1FFu << 16) | (0u << 7) | 7u)
+
+/* The Esmart windows' fixed data on the RK3588 (rk3588_vop_win_data):
+ * layer_sel_id, AXI bus and read ids. */
+MW_HC_INLINE unsigned MwR88EsmartLayerId(unsigned N)
+{
+    static const mwh_u8 id[4] = { 2, 3, 6, 7 };
+    return N < 4 ? id[N] : 0xFu;
+}
+
+/* OVL_PORT_SEL's field for Esmart N (25:24, 27:26, 29:28, 31:30). */
+#define R88H_PORT_SEL_ESMART_SHIFT(n) (24u + 2u * (n))
+
+/* Why HdmiExtend cannot have VP0 (R88_DualOff): 0 it can. */
+#define MW_R88_DUAL_OK          0u
+#define MW_R88_DUAL_VP0_USED    1u      /* VP0 has layers already */
+#define MW_R88_DUAL_VP1_EMPTY   2u      /* VP1 has fewer than two layers to give one from */
+#define MW_R88_DUAL_NO_WIN      3u      /* no Esmart of VP1's free */
+
+/* The overlay with HDMI's window on VP0: Win (0..3, never FwWin) and the
+ * new OVL_PORT_SEL and OVL_LAYER_SEL, from what the firmware left. */
+MW_HC_INLINE unsigned MwR88DualMix(mwh_u32 PortSel, mwh_u32 LayerSel, unsigned FwWin, unsigned *Win,
+                                   mwh_u32 *NewPortSel, mwh_u32 *NewLayerSel)
+{
+    unsigned mux0 = PortSel & 0xF, mux1 = (PortSel >> 4) & 0xF;
+
+    *Win = 4;
+    *NewPortSel = PortSel;
+    *NewLayerSel = LayerSel;
+    if (mux0 == 0) {
+        /* Already so (an adapter restart after HdmiExtend had VP0): layer
+         * 0 an Esmart other than the firmware's, on VP0. */
+        for (unsigned n = 0; n < 4; n++)
+            if (n != FwWin && (LayerSel & 0xF) == MwR88EsmartLayerId(n) &&
+                ((PortSel >> R88H_PORT_SEL_ESMART_SHIFT(n)) & 3) == R88H_EXT_VP) {
+                *Win = n;
+                return MW_R88_DUAL_OK;
+            }
+    }
+    if (mux0 != 8)
+        return MW_R88_DUAL_VP0_USED;
+    if (mux1 < 1 || mux1 > 7)
+        return MW_R88_DUAL_VP1_EMPTY;
+    for (unsigned n = 0; n < 4; n++) {
+        unsigned id = MwR88EsmartLayerId(n), l;
+        if (n == FwWin)
+            continue;
+        for (l = 0; l <= mux1; l++)
+            if (((LayerSel >> (4 * l)) & 0xF) == id)
+                break;
+        if (l > mux1)
+            continue;
+        /* Layer 0 gets the window; whatever layer 0 had goes to layer l. */
+        {
+            mwh_u32 first = LayerSel & 0xF;
+            mwh_u32 ls = LayerSel & ~(0xFu << (4 * l)) & ~0xFu;
+            ls |= id | first << (4 * l);
+            *NewLayerSel = ls;
+        }
+        *NewPortSel = (PortSel & ~0xFu & ~(3u << R88H_PORT_SEL_ESMART_SHIFT(n))) | (R88H_EXT_VP << R88H_PORT_SEL_ESMART_SHIFT(n));
+        *Win = n;
+        return MW_R88_DUAL_OK;
+    }
+    return MW_R88_DUAL_NO_WIN;
+}
+
+/* DSP_IF_EN with HDMI Port on Vp (VP0 or VP1), next to whatever else runs:
+ * an HDMI output already on Vp is let go of, the panel's MIPI on VP2 is
+ * not touched (MwR88IfEnHdmi is the single-output VP2 version). */
+MW_HC_INLINE mwh_u32 MwR88IfEnHdmiOn(mwh_u32 IfEn, unsigned Port, unsigned Vp)
+{
+    mwh_u32 v = IfEn;
+
+    if ((v & R88H_IF_HDMI0) && ((v >> 16) & 3) == Vp)
+        v &= ~R88H_IF_HDMI0;
+    if ((v & R88H_IF_HDMI1) && ((v >> 18) & 3) == Vp)
+        v &= ~R88H_IF_HDMI1;
+    v &= ~(3u << R88H_IF_HDMI_MUX_SHIFT(Port));
+    v |= R88H_IF_HDMI_EN(Port) | ((mwh_u32)(Vp & 3) << R88H_IF_HDMI_MUX_SHIFT(Port));
+    return v;
+}
+
+/* DSP_IF_EN with no HDMI output on Vp; the mux fields stay. */
+MW_HC_INLINE mwh_u32 MwR88IfEnHdmiOff(mwh_u32 IfEn, unsigned Vp)
+{
+    mwh_u32 v = IfEn;
+
+    if ((v & R88H_IF_HDMI0) && ((v >> 16) & 3) == Vp)
+        v &= ~R88H_IF_HDMI0;
+    if ((v & R88H_IF_HDMI1) && ((v >> 18) & 3) == Vp)
+        v &= ~R88H_IF_HDMI1;
+    return v;
+}
+
+/* VP Vp's registers for an HDMI timing: MwR88VpRegs with that port's
+ * bg_dly in PRE_SCAN. On VP2 it is MwR88VpRegs. */
+MW_HC_INLINE void MwR88VpRegsOn(const MW_TIMING *T, mwh_u32 FwDspCtrl, unsigned Vp, MW_VP_REGS *R)
+{
+    mwh_u32 hsync = (mwh_u32)T->HSyncEnd - T->HSyncStart;
+
+    MwR88VpRegs(T, FwDspCtrl, R);
+    R->PreScan = ((R88H_BG_DLY_VP(Vp) + (T->HDisplay >> 1) - 1) << 16) | hsync;
+}
+
+/* HDMI's window on VP0: every register the firmware or mainline writes on
+ * an Esmart enable for ARGB8888 at Addr, unscaled, at the origin, as
+ * (offset, value) pairs; the enable (REGION0_CTRL = the firmware window's
+ * format bits | EN) is written after these. Ctrl1 and AxiCtrl are the
+ * window's values now: only their read-id and bus fields change
+ * (VOP2_WIN_AXI_YRGB_R_ID 8:4, _UV_R_ID 16:12, YMIRROR 31; AXI_BUS_ID 1). */
+#define MW_R88_WIN_WRITES       11u
+MW_HC_INLINE unsigned MwR88EsmartWrites(unsigned N, unsigned W, unsigned H, unsigned Pitch, mwh_u32 Addr,
+                                        mwh_u32 Ctrl1, mwh_u32 AxiCtrl, MW_REGW *Out)
+{
+    static const mwh_u8 bus[4] = { 0, 0, 1, 1 };
+    static const mwh_u8 yrid[4] = { 0x0A, 0x0C, 0x0A, 0x0C };
+    static const mwh_u8 uvrid[4] = { 0x0B, 0x01, 0x0B, 0x0D };
+    mwh_u32 b = R88H_ESMART(N & 3), size = ((mwh_u32)H - 1) << 16 | (((mwh_u32)W - 1) & 0xFFFF);
+    unsigned n = 0;
+
+    Out[n].Off = b + R88H_WIN_CTRL0;       Out[n++].Val = 0;
+    Out[n].Off = b + R88H_WIN_CTRL1;
+    Out[n++].Val = (Ctrl1 & ~((0x1Fu << 4) | (0x1Fu << 12) | (1u << 31))) | (mwh_u32)yrid[N & 3] << 4 |
+                   (mwh_u32)uvrid[N & 3] << 12;
+    Out[n].Off = b + R88H_WIN_AXI_CTRL;    Out[n++].Val = (AxiCtrl & ~2u) | (mwh_u32)bus[N & 3] << 1;
+    Out[n].Off = b + R88H_WIN_COLOR_KEY;   Out[n++].Val = 0;
+    Out[n].Off = b + R88H_WIN_SCL_CTRL;    Out[n++].Val = 0;
+    Out[n].Off = b + R88H_WIN_SCL_FACTOR;  Out[n++].Val = 0x10001000u;
+    Out[n].Off = b + R88H_WIN_VIR;         Out[n++].Val = Pitch / 4;
+    Out[n].Off = b + R88H_WIN_YRGB_MST;    Out[n++].Val = Addr;
+    Out[n].Off = b + R88H_WIN_ACT_INFO;    Out[n++].Val = size;
+    Out[n].Off = b + R88H_WIN_DSP_INFO;    Out[n++].Val = size;
+    Out[n].Off = b + R88H_WIN_DSP_ST;      Out[n++].Val = 0;
+    return n;
+}
+
+/* The window a target is shown through with HdmiExtend (hpd.c DualBind):
+ * the panel through the firmware's window on VP2 unless it is off, HDMI
+ * through HdmiWin on VP0. */
+MW_HC_INLINE int MwR88DualWin(unsigned Target, unsigned PanelVp, unsigned FwWin, unsigned HdmiWin, MW_DUAL_WIN *W)
+{
+    unsigned win, vp;
+
+    if (Target == MW_DUAL_PANEL && PanelVp != MW_PANEL_OFF) {
+        win = FwWin;
+        vp = R88H_FW_VP;
+    } else if (Target == MW_DUAL_HDMI && HdmiWin < 4) {
+        win = HdmiWin;
+        vp = R88H_EXT_VP;
+    } else {
+        return 0;
+    }
+    W->Esmart = win;
+    W->Vp = vp;
+    W->Mst = R88H_ESMART(win) + R88H_WIN_YRGB_MST;
+    W->Vir = R88H_ESMART(win) + R88H_WIN_VIR;
+    W->CfgDone = MwCfgDone(vp);
+    return 1;
+}

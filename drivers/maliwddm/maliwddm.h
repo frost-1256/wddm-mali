@@ -340,6 +340,12 @@ typedef struct _MW_HDMI {
     BOOLEAN R88, R88Dsi, R88Fixed;
     ULONG R88FwKind, R88FwPort, R88Port, R88Win, R88Switches;
     ULONG R88IfEn, R88IfCtrl;   /* what DSP_IF_EN and DSP_IF_CTRL hold now */
+    /* HdmiExtend (DSI boot): HDMI on R88HdmiVp (VP2 without it, VP0 with
+     * it) through R88ExtWin; R88MixPortSel/LayerSel the overlay that puts
+     * R88ExtWin on VP0 (MwR88DualMix), R88MixOn once it is written,
+     * R88DualWhy MW_R88_DUAL_* (0xFF: not a DSI boot). */
+    ULONG R88HdmiVp, R88ExtWin, R88DualWhy, R88MixPortSel, R88MixLayerSel;
+    BOOLEAN R88MixOn;
     PUCHAR R88Ctl[2], R88Phy[2], R88PhyGrf[2], R88VopGrf;
     struct {
         ULONG DspCtrl, MipiCtrl, ColorBar, ClkCtrl, PreScan, PostHAct, PostVAct, PostScl, PostSclCtrl;
@@ -1120,6 +1126,10 @@ BOOLEAN MwR88Settings(MW_ADAPTER *A, ULONG Level);
 ULONG MwR88PortWanted(MW_ADAPTER *A);
 void MwR88UsePort(MW_ADAPTER *A, ULONG Port);
 BOOLEAN MwR88PanelTiming(MW_ADAPTER *A, MW_TIMING *T);
+/* HdmiExtend on the RK3588 (hdmi.c): the panel's window on VP2 on or
+ * off, and a target's window (MwR88DualWin). */
+void MwR88PanelWindow(MW_ADAPTER *A, BOOLEAN On);
+int MwR88Win(MW_ADAPTER *A, ULONG Target, MW_DUAL_WIN *W);
 NTSTATUS MwR68Map(MW_ADAPTER *A);
 void MwR68Unmap(MW_ADAPTER *A);
 BOOLEAN MwR68Powered(MW_ADAPTER *A);

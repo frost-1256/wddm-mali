@@ -143,7 +143,9 @@ void MwHpdSettings(MW_ADAPTER *A)
     /* HdmiExtend (docs/DUAL-DISPLAY.md), off by default: on a DSI boot two
      * VidPN sources, the panel and HDMI at once. It replaces HdmiExclusive,
      * which exists only because there was one source. */
-    H->ExtendSetting = !H->R88 && MwSetting(A, L"HdmiExtend", H->R68 ? 1 : 0) != 0;   /* RK3588: exclusive only */
+    /* RK3588: off by default (HDMI on VP0 next to the panel on VP2, not
+     * yet run on the board); exclusive as before without it. */
+    H->ExtendSetting = MwSetting(A, L"HdmiExtend", H->R68 ? 1 : 0) != 0;
     if (H->ExtendSetting)
         H->Exclusive = FALSE;
     H->LastSup = H->LastEnum = 0xFFFFFFFFu;
@@ -755,6 +757,17 @@ void MwHpdStart(MW_ADAPTER *A)
      * them, the panel's timing to put on VP2, and the driver's own mode
      * sets. The panel starts where the firmware left it, on VP0. */
     H->Extend = H->ExtendSetting && H->Dsi && H->Switch && H->HavePanel && H->Children == 2;
+    if (H->R88) {
+        /* RK3588: only with VP0 to give HDMI (hdmi.c R88_DualOff 0);
+         * HDMI then on VP0 for good. Without it, HdmiExclusive as it was
+         * set, as without HdmiExtend. */
+        if (H->Extend && H->R88DualWhy != MW_R88_DUAL_OK)
+            H->Extend = FALSE;
+        if (!H->Extend && H->ExtendSetting)
+            H->Exclusive = MwSetting(A, L"HdmiExclusive", 1) != 0;
+        H->R88HdmiVp = H->Extend ? R88H_EXT_VP : R88H_FW_VP;
+        MwLog(A, L"R88_HdmiVp", H->R88HdmiVp);
+    }
     /* UsbcDp: on an HDMI boot (not next to HdmiExtend, which has Esmart1
      * on VP2 for the panel), DP as child 1 and VP1 as source 1, when the
      * firmware entered the alt mode and the sink's DPCD answers. Two
@@ -1852,14 +1865,17 @@ static NTSTATUS DualStep(MW_ADAPTER *A, ULONG Step, const MW_TIMING *Hdmi, ULONG
     switch (Step) {
     case MW_DSTEP_BL_OFF:
         MwBacklightPower(A, FALSE);
-        /* RK3566: no backlight of ours; the panel's window off instead. */
+        /* RK3566: no backlight of ours; the panel's window off instead.
+         * RK3588: both. */
         Lock(&H->HwLock);
         MwR68PanelWindow(A, FALSE);
+        MwR88PanelWindow(A, FALSE);
         Unlock(&H->HwLock);
         break;
     case MW_DSTEP_BL_ON:
         Lock(&H->HwLock);
         MwR68PanelWindow(A, TRUE);
+        MwR88PanelWindow(A, TRUE);
         Unlock(&H->HwLock);
         MwBacklightPower(A, TRUE);
         break;
@@ -1984,6 +2000,7 @@ static void DualBind(MW_ADAPTER *A, ULONG Src, ULONG Target, UINT W, UINT H2, co
     }
     have = (H->Dp.On ? MwDpDualWin(Target, &win)
             : H->R68 ? MwR68Win(A, Target, &win)
+            : H->R88 ? MwR88Win(A, Target, &win)
                      : MwDualWin(Target, H->PanelVp, &win)) != 0;
     RtlZeroMemory(&sig, sizeof(sig));
     Signal(A, T, &sig);
@@ -2021,7 +2038,7 @@ static void DualBind(MW_ADAPTER *A, ULONG Src, ULONG Target, UINT W, UINT H2, co
         if (have) {
             A->Win0Mst = win.Mst;
             A->Win0Cfg = win.CfgDone;
-        } else if (!H->R68) {
+        } else if (!H->R68 && !H->R88) {
             A->Win0Mst = MW_ESMART_BASE(0) + MW_ESMART_YRGB_MST;
             A->Win0Cfg = MwCfgDone(0);
         }

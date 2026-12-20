@@ -117,6 +117,97 @@ int main(void)
     CHECK(MwCfgDone(2) == 0x00048004u, "cfg done VP2");
     CHECK(R88H_CRU_CLKSEL(112) == 0x4C0 && R88H_CRU_GATE(53) == 0x8D4 && R88H_PMU1CRU_SOFTRST(3) == 0xA0C, "CRU");
 
+    /* ---- HdmiExtend: HDMI on VP0 next to the panel on VP2 ---- */
+    {
+        /* edk2-rk3588 Vop2Dxe GlobalInit with VpsConfigModeID 1 (what
+         * LcdGraphicsOutputDxe asks for): VP0 none (8), VP1 Cluster0,
+         * Cluster1, Esmart0, Esmart1 (mux 3), VP2 Cluster2, Cluster3,
+         * Esmart2, Esmart3 (mux 7), VP3 7; window ports C1/E0/E1 1, C2/C3/
+         * E2/E3 2, Cluster0 skipped (0). Layers by FFS of the plane mask. */
+        const mwh_u32 fwPs = 0xA5A47738u, fwLs = 0x76543210u;
+        unsigned win = 9, why;
+        mwh_u32 ps = 0, ls = 0;
+        MW_REGW w[MW_R88_WIN_WRITES];
+        MW_DUAL_WIN dw;
+
+        CHECK(MwR88EsmartLayerId(0) == 2 && MwR88EsmartLayerId(2) == 6 && MwR88EsmartLayerId(3) == 7,
+              "layer_sel_id (rk3588_vop_win_data)");
+        CHECK(((fwPs >> R88H_PORT_SEL_ESMART_SHIFT(2)) & 3) == 2, "firmware: Esmart2 on VP2 (R88Win)");
+        why = MwR88DualMix(fwPs, fwLs, 2, &win, &ps, &ls);
+        CHECK(why == MW_R88_DUAL_OK && win == 0, "Esmart0 for HDMI: why %u win %u", why, win);
+        CHECK(ls == 0x76543012u, "layer 0 Esmart0, Cluster0 to layer 2: 0x%08x", ls);
+        CHECK(ps == 0xA4A47730u, "PORT0_MUX 0, Esmart0 on VP0, VP1/VP2 muxes kept: 0x%08x", ps);
+        CHECK((ps & 0xFF0u) == (fwPs & 0xFF0u) && (ls >> 16) == (fwLs >> 16) && ((ps >> 20) & 0xF) == ((fwPs >> 20) & 0xF) &&
+                  (ps >> 28) == (fwPs >> 28),
+              "VP2's layers 4..7, its windows and its mux untouched");
+        /* Again after an adapter restart: recognised as already so. */
+        win = 9;
+        why = MwR88DualMix(0xA4A47730u, 0x76543012u, 2, &win, &ps, &ls);
+        CHECK(why == MW_R88_DUAL_OK && win == 0 && ps == 0xA4A47730u && ls == 0x76543012u, "already so");
+        /* The firmware's window is never taken; Esmart1 when Esmart0 is it. */
+        why = MwR88DualMix(fwPs, fwLs, 0, &win, &ps, &ls);
+        CHECK(why == MW_R88_DUAL_OK && win == 1 && ls == 0x76540213u, "Esmart1 when Esmart0 is the firmware's: 0x%08x", ls);
+        /* Refusals. */
+        CHECK(MwR88DualMix(0xA5A47731u, fwLs, 2, &win, &ps, &ls) == MW_R88_DUAL_VP0_USED, "VP0 with layers");
+        CHECK(MwR88DualMix(0xA5A47788u, fwLs, 2, &win, &ps, &ls) == MW_R88_DUAL_VP1_EMPTY, "VP1 with none");
+        CHECK(MwR88DualMix(0xA5A47708u, fwLs, 2, &win, &ps, &ls) == MW_R88_DUAL_VP1_EMPTY, "VP1 with one");
+        CHECK(MwR88DualMix(0xA5A47738u, 0x76325410u, 2, &win, &ps, &ls) == MW_R88_DUAL_NO_WIN,
+              "no Esmart in VP1's layers");
+
+        /* DSP_IF_EN: HDMI0/1 on VP0, the panel's MIPI1 (mux 0 = VP2) kept. */
+        CHECK(MwR88IfEnHdmiOn(1u << 7, 0, 0) == ((1u << 7) | (1u << 3)), "MIPI1 kept, HDMI0 on VP0: 0x%x",
+              MwR88IfEnHdmiOn(1u << 7, 0, 0));
+        CHECK(MwR88IfEnHdmiOn((1u << 7) | (1u << 3), 1, 0) == ((1u << 7) | (1u << 5)), "HDMI0 off VP0, HDMI1 on");
+        CHECK(MwR88IfEnHdmiOn((1u << 6) | (2u << 18), 1, 0) == ((1u << 6) | (1u << 5)), "HDMI1's old mux replaced");
+        CHECK(MwR88IfEnHdmiOn((1u << 3) | (2u << 16), 1, 0) == ((1u << 3) | (2u << 16) | (1u << 5)),
+              "an HDMI on another port stays");
+        CHECK(MwR88IfEnHdmiOff((1u << 7) | (1u << 5), 0) == (1u << 7), "park: HDMI1 off VP0, MIPI1 kept");
+        CHECK(MwR88IfEnHdmiOff((1u << 7) | (1u << 3) | (2u << 16), 0) == ((1u << 7) | (1u << 3) | (2u << 16)),
+              "park: HDMI on VP2 not ours");
+
+        /* VP0 timing: as VP2's but bg_dly 54 (pre_scan_max_dly[3]). */
+        MwR88VpRegsOn(&m1080, 0x0001000Fu, 0, &r);
+        CHECK(r.PreScan == ((1013u << 16) | 44) && r.ClkCtrl == 2 && r.HTotalHsEnd == ((2200u << 16) | 44),
+              "VP0 prescan 0x%x", r.PreScan);
+        MwR88VpRegsOn(&m1080, 0x0001000Fu, 2, &r);
+        CHECK(r.PreScan == ((1011u << 16) | 44), "VP2 via MwR88VpRegsOn is MwR88VpRegs");
+        CHECK(R88H_BG_MIX_CTRL(0) == 0x6E0 && R88H_BG_DLY_VP(0) == 54 && R88H_BG_DLY_VP(2) == 52, "bg mix");
+
+        /* Clocks (clk-rk3588.c): VP2's are what the board-tested path writes. */
+        CHECK(R88H_DCLK_VOP_SHIFT(2) == R88H_DCLK_VOP2_SHIFT && R88H_DCLK_VOP_GATE(2) == R88H_DCLK_VOP2_GATE &&
+                  R88H_DCLK_VOP_GATE_BIT(2) == R88H_DCLK_VOP2_GATE_BIT,
+              "VP2 dclk unchanged");
+        CHECK(R88H_DCLK_VOP_SHIFT(0) == 7 && R88H_DCLK_VOP_GATE(0) == 52 && R88H_DCLK_VOP_GATE_BIT(0) == (1u << 13),
+              "VP0 dclk: CLKSEL_CON112 8:7, CLKGATE_CON52 bit 13");
+        CHECK(R88H_DCLK_VOP_SHIFT(1) == 9 && R88H_DCLK_VOP_GATE(1) == 53 && R88H_DCLK_VOP_GATE_BIT(1) == 1u,
+              "VP1 dclk");
+        CHECK(R88H_CRU_CLKSEL(R88H_DCLK_VOP0_SRC_SEL) == 0x4BC && R88H_DCLK_VOP0_SRC_SAFE == 0x01FF0007u,
+              "dclk_vop0_src GPLL / 8");
+
+        /* HDMI's window: Esmart0, bus 0, read ids 0x0a/0x0b, other bits kept. */
+        n = MwR88EsmartWrites(0, 2560, 1440, 2560 * 4, 0x12340000u, 0x80000000u | (0x1Fu << 4) | (1u << 20),
+                              0x00010002u, w);
+        CHECK(n == MW_R88_WIN_WRITES, "writes %u", n);
+        CHECK(w[0].Off == 0x1800 && w[0].Val == 0, "ctrl0");
+        CHECK(w[1].Off == 0x1804 && w[1].Val == ((1u << 20) | (0x0Au << 4) | (0x0Bu << 12)), "ctrl1 0x%x", w[1].Val);
+        CHECK(w[2].Off == 0x1808 && w[2].Val == 0x00010000u, "axi bus 0, bit 16 kept: 0x%x", w[2].Val);
+        CHECK(w[6].Off == 0x181C && w[6].Val == 2560, "vir");
+        CHECK(w[7].Off == 0x1814 && w[7].Val == 0x12340000u, "mst");
+        CHECK(w[8].Off == 0x1820 && w[8].Val == ((1439u << 16) | 2559), "act");
+        CHECK(w[9].Val == w[8].Val && w[10].Off == 0x1828 && w[10].Val == 0, "dsp, st");
+        n = MwR88EsmartWrites(3, 64, 64, 256, 0, 0, 0, w);
+        CHECK(w[1].Val == ((0x0Cu << 4) | (0x0Du << 12)) && w[2].Val == 2u, "Esmart3 bus 1, 0x0c/0x0d");
+
+        /* The window per target. */
+        CHECK(MwR88DualWin(MW_DUAL_PANEL, MW_PANEL_VP0, 2, 0, &dw) && dw.Mst == 0x1C14 && dw.CfgDone == MwCfgDone(2),
+              "panel: Esmart2 on VP2");
+        CHECK(MwR88DualWin(MW_DUAL_PANEL, MW_PANEL_VP2, 2, 0, &dw) && dw.Vp == 2, "panel next to HDMI: still VP2");
+        CHECK(!MwR88DualWin(MW_DUAL_PANEL, MW_PANEL_OFF, 2, 0, &dw), "panel off: none");
+        CHECK(MwR88DualWin(MW_DUAL_HDMI, MW_PANEL_VP2, 2, 0, &dw) && dw.Mst == 0x1814 && dw.CfgDone == 0x00018001u,
+              "HDMI: Esmart0 on VP0");
+        CHECK(!MwR88DualWin(MW_DUAL_HDMI, MW_PANEL_VP2, 2, 4, &dw), "HDMI without a window: none");
+    }
+
     printf("%d checks, %d failed -> %s\n", checks, fails, fails ? "FAIL" : "PASS");
     return fails != 0;
 }
