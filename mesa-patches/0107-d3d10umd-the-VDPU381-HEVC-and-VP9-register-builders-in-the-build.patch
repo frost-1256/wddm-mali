@@ -1,0 +1,21 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] d3d10umd: the VDPU381 HEVC and VP9 register builders in the build
+
+video/vdec.c builds HEVC Main and VP9 profile 0 for the RK3588's decoder
+with video/vdpu383/lib/vdpu381_hevc.c and vdpu381_vp9.c, copied from
+woa-rockchip.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/d3d10umd/meson.build b/src/gallium/frontends/d3d10umd/meson.build
+--- a/src/gallium/frontends/d3d10umd/meson.build
++++ b/src/gallium/frontends/d3d10umd/meson.build
+@@ -41,6 +41,8 @@ libd3d10umd = static_library(
+     'video/vdpu383/lib/vdpu383_av1.c',
+     'video/vdpu383/lib/vdpu383_av1_cdf.c',
+     'video/vdpu383/lib/vdpu381_h264.c',
++    'video/vdpu383/lib/vdpu381_hevc.c',
++    'video/vdpu383/lib/vdpu381_vp9.c',
+   ),
+   c_args : _c_args_d3d10umd,
+   cpp_args : _c_args_d3d10umd,

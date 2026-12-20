@@ -66,8 +66,10 @@ vdpu383.sys (`ACPI\RKCP0383\0\Device Parameters`): `UserAccess` 0, 1 or
 ### RK3588 (TaishanPi 4M, VDPU381)
 
 Firmware: enable "Video decoder (experimental)" (`ACPI\RKCP0381`, driven
-by vdpu383.sys, which reports `VDPU383_INFO.ip` 381). H.264 only: the
-KMD always passes `UmdVideoCodecs` 1 there. Defaults on the RK3588:
+by vdpu383.sys, which reports `VDPU383_INFO.ip` 381). H.264, HEVC Main
+and VP9 profile 0 (no AV1, another block on the RK3588; VP9 from 32x32,
+smaller decoders are refused so the player decodes in software): the KMD
+limits `UmdVideoCodecs` to those three there. Defaults on the RK3588:
 `UmdVideo` 2, `UmdReportFL11` 1, `UmdVideoZeroCopy` 1. With
 `UmdReportFL11` 1, `UmdVideo` 2 reaches the Chromium GPU process (Mesa
 patch 0105; before it Edge needed 3 on the RK3588). `UmdVideo` 3

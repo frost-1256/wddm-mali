@@ -143,6 +143,11 @@ int v383_hevc_rebuild_rps(const V383_DXVA_PicParams_HEVC *pp, const unsigned cha
 int v383_hevc_check_rps(const V383_DXVA_PicParams_HEVC *pp, const unsigned char *stream,
                         unsigned int len, const V383_HevcRpsTable *t, char *why, unsigned int why_len);
 
+/* The decoder's RPS table (V383_HEVC_RPS_BYTES, zeroed by the caller):
+ * 32 x 32 bits of long-term pictures, then 64 sets of 384 bits. The
+ * VDPU381 reads the same format (mainline rkvdec-hevc-common.c). */
+void v383_hevc_write_rps_table(const V383_HevcRpsTable *t, unsigned char *out);
+
 /* Build the register file and fill the auxiliary buffer. */
 int v383_hevc_build(const V383_HevcInput *in, V383_RegFile *out);
 

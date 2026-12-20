@@ -608,10 +608,18 @@ int main(int argc, char **argv)
     /* the decoder the backend found, and on the VDPU381 no codec but H.264 */
     CHECK(st.ip == ip);
     if (ip == 381) {
-        char e[160];
-        vdec *x = vdec_create(VDEC_CODEC_HEVC, 176, 144, NULL, e, sizeof(e));
+        /* no AV1 on the VDPU381, and no VP9 below 32x32 (V381_VP9_MIN_SIZE) */
+        char e[160] = "";
+        vdec *x = vdec_create(VDEC_CODEC_AV1, 176, 144, NULL, e, sizeof(e));
         CHECK(x == NULL);
-        printf("VDPU381: HEVC decoder refused (%s)\n", e);
+        printf("VDPU381: AV1 decoder refused (%s)\n", e);
+        vdec_destroy(x);
+        x = vdec_create(VDEC_CODEC_VP9, 16, 16, NULL, e, sizeof(e));
+        CHECK(x == NULL);
+        printf("VDPU381: 16x16 VP9 decoder refused (%s)\n", e);
+        vdec_destroy(x);
+        x = vdec_create(VDEC_CODEC_VP9, 32, 32, NULL, e, sizeof(e));
+        CHECK(x != NULL);
         vdec_destroy(x);
     }
     if (kmd) {

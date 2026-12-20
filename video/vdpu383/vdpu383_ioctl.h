@@ -216,7 +216,9 @@ typedef struct VDPU383_RUN_OUT {
     unsigned int bad_reg;                   /* MMU_FAULT: the IO address */
     unsigned int mmu_status[2];
     unsigned int mmu_int_rawstat[2];
-    unsigned int reset_status;              /* link 0x4C after an IP reset, if one was done */
+    unsigned int reset_status;              /* link 0x4C after an IP reset, if one was done;
+                                             * VDPU381: the firmware core reset's result
+                                             * (0 done, 2 bus not idle, 0xFFFFFFFF no method) */
     unsigned int regs[V383_NUM_REGS];       /* with VDPU383_RUN_READBACK */
 } VDPU383_RUN_OUT;
 

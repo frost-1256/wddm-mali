@@ -1653,13 +1653,19 @@ ULONG MwUmdVideo(MW_ADAPTER *A)
 }
 
 /* UmdVideoCodecs as the UMD gets it (MW_UMD_VIDEO_CODECS, 0 = all four):
- * on the VDPU381 only H.264 has a register builder, whatever is set. */
+ * on the VDPU381 at most H.264, HEVC Main and VP9, whatever is set. */
 static ULONG UmdVideoCodecs(MW_ADAPTER *A)
 {
     ULONG c = MwSetting(A, L"UmdVideoCodecs", 0) & 0xFF;
 
-    if (MwSocHas(A, MK_SOC_CAP_VDPU381))
-        c = 1;                          /* bit 0, H.264 */
+    /* The VDPU381 decodes H.264, HEVC Main and VP9 profile 0 (bits 0-2);
+     * AV1 is another block of the RK3588. A setting naming only AV1
+     * leaves H.264, as 0 would mean all four to the UMD. */
+    if (MwSocHas(A, MK_SOC_CAP_VDPU381)) {
+        c = (c ? c : 0xF) & 0x7;
+        if (!c)
+            c = 1;
+    }
     return c;
 }
 

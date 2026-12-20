@@ -50,6 +50,8 @@
 #include "vdpu383/lib/vdpu383_vp9.h"
 #include "vdpu383/lib/vdpu383_av1.h"
 #include "vdpu383/lib/vdpu381_h264.h"
+#include "vdpu383/lib/vdpu381_hevc.h"
+#include "vdpu383/lib/vdpu381_vp9.h"
 
 #define VDEC_MAX_SURFACES   128         /* DXVA Index7Bits */
 #define VDEC_MIN_STREAM     (4u << 20)
@@ -108,6 +110,7 @@ struct vdec {
     /* codec state, kept per decoder */
     V383_HevcRpsTable *rps;
     V383_Vp9State vp9;
+    V381_Vp9State *vp9_381;             /* VP9 on the VDPU381 (g_ip 381) */
     V383_Av1State av1;
     /*
      * Asynchronous decode (D3D10UMD_VDEC_ASYNC, async_* below): H.264
@@ -1112,7 +1115,8 @@ static void reglog(const vdec *d, const V383_RegFile *rf)
     }
     fprintf(g_reglog, "timeout 0x%08x\n", rf->core_timeout);
     fprintf(g_reglog, "aux %u %016llx\n", d->aux_len,
-            (unsigned long long)(g_ip == 381 ? fnv1a_aux381(d->aux.cpu, d->aux_len, d->aux.dma) :
+            (unsigned long long)(g_ip == 381 && d->codec == VDEC_CODEC_H264 ?
+                                 fnv1a_aux381(d->aux.cpu, d->aux_len, d->aux.dma) :
                                                fnv1a(d->aux.cpu, d->aux_len)));
     sa = rf->regs[128];
     sl = rf->regs[g_ip == 381 ? V381_REG_STRM_LEN : 66];
@@ -1429,8 +1433,16 @@ vdec *vdec_create(vdec_codec codec, unsigned width, unsigned height, const vdec_
         set_err(err, errlen, "no VDPU383 device (\\\\.\\VDPU383 did not open)", 0, 0);
         return NULL;
     }
-    if (g_ip == 381 && codec != VDEC_CODEC_H264) {
-        set_err(err, errlen, "the VDPU381 (RK3588) decodes H.264 only so far (codec %u)", (unsigned)codec, 0);
+    /* The RK3588's VDPU381: H.264, HEVC Main, VP9 profile 0; AV1 is
+     * another block there. VP9 below V381_VP9_MIN_SIZE decodes wrong, so
+     * such a decoder is refused and the player decodes in software. */
+    if (g_ip == 381 && codec == VDEC_CODEC_AV1) {
+        set_err(err, errlen, "the VDPU381 (RK3588) does not decode AV1", 0, 0);
+        return NULL;
+    }
+    if (g_ip == 381 && codec == VDEC_CODEC_VP9 && width && height &&
+        (width < V381_VP9_MIN_SIZE || height < V381_VP9_MIN_SIZE)) {
+        set_err(err, errlen, "VP9 %ux%u: the VDPU381 decodes VP9 from 32x32", width, height);
         return NULL;
     }
     d = (vdec *)calloc(1, sizeof(*d));
@@ -1467,18 +1479,27 @@ vdec *vdec_create(vdec_codec codec, unsigned width, unsigned height, const vdec_
     case VDEC_CODEC_VP9: {
         /* One geometry for the stream, as the texture array has (and as
          * vdpu383test sets up for the largest frame): 64-aligned both ways. */
-        unsigned colmv = v383_vp9_colmv_size(d->max_w, d->max_h);
-        aux = V383_VP9_AUX_SIZE;
-        d->aux_len = V383_VP9_AUX_SIZE;
+        unsigned colmv = g_ip == 381 ? v381_vp9_colmv_size(d->max_w, d->max_h) :
+                                       v383_vp9_colmv_size(d->max_w, d->max_h);
+        aux = g_ip == 381 ? V381_VP9_AUX_SIZE : V383_VP9_AUX_SIZE;
+        d->aux_len = aux;
         d->width = d->max_w;
         d->height = d->max_h;
         d->hor = align_up(d->max_w, 64);
         d->ver = align_up(d->max_h, 64);
         d->surf_size = align_up(d->hor * d->ver * 3 / 2, 4096);
-        if (buf_alloc_zero(v383_vp9_rcb_size(d->max_w, d->max_h) + 4096, &d->rcb) ||
+        if (buf_alloc_zero((g_ip == 381 ? v381_rcb_size(d->max_w, d->max_h) :
+                                          v383_vp9_rcb_size(d->max_w, d->max_h)) + 4096, &d->rcb) ||
             buf_alloc_zero(colmv, &d->colmv[0]) || buf_alloc_zero(colmv, &d->colmv[1]))
             goto nomem;
-        v383_vp9_reset(&d->vp9);
+        if (g_ip == 381) {
+            d->vp9_381 = (V381_Vp9State *)calloc(1, sizeof(*d->vp9_381));
+            if (!d->vp9_381)
+                goto nomem;
+            v381_vp9_reset(d->vp9_381);
+        } else {
+            v383_vp9_reset(&d->vp9);
+        }
         break;
     }
     default: {                          /* AV1 */
@@ -1566,6 +1587,7 @@ void vdec_destroy(vdec *d)
     buf_free(&d->colmv[0]);
     buf_free(&d->colmv[1]);
     free(d->rps);
+    free(d->vp9_381);
     free(d->run_in);
     free(d->run_out);
     free(d);
@@ -1859,7 +1881,9 @@ int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXV
     h = v383_hevc_height(pp);
     /* As vdpu383test: the co-located MV size from the minimum coding block. */
     cb = 1u << (pp->log2_min_luma_coding_block_size_minus3 + 3);
-    if (setup_geometry(d, w, h, cb, v383_hevc_colmv_size(w, h, cb), v383_hevc_rcb_size(w, h), err, errlen))
+    if (g_ip == 381 ? setup_geometry(d, w, h, cb, v381_hevc_colmv_size(w, h), v381_rcb_size(w, h), err, errlen) :
+                      setup_geometry(d, w, h, cb, v383_hevc_colmv_size(w, h, cb), v383_hevc_rcb_size(w, h),
+                                     err, errlen))
         goto fail;
 
     idx = V383_PIC_INDEX(pp->CurrPic);
@@ -1891,7 +1915,7 @@ int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXV
     bi.ver_stride = d->ver;
     bi.rebuild_scratch = d->rps;
 
-    rc = v383_hevc_build(&bi, &rf);
+    rc = g_ip == 381 ? v381_hevc_build(&bi, &rf) : v383_hevc_build(&bi, &rf);
     if (rc) {
         set_err(err, errlen, rc == V383_E_UNSUPPORTED ? "no reference set table fits the picture's slices (%d)"
                                                       : "register builder refused the picture (%d)",
@@ -1948,7 +1972,10 @@ int vdec_vp9_decode(vdec *d, const V383_DXVA_PicParams_VP9 *pp, const uint8_t *f
             ensure_surface(d, V383_PIC_INDEX(pp->ref_frame_map[i]), err, errlen))
             goto fail;
 
-    need = (pp->uncompressed_header_size_byte_aligned & ~15u) + v383_vp9_stream_read_len(frame_len) + 16;
+    /* the VDPU381 reads the frame from its first byte; the builder reads
+     * its compressed header from the CPU view */
+    need = g_ip == 381 ? v381_vp9_stream_read_len(frame_len) :
+           (pp->uncompressed_header_size_byte_aligned & ~15u) + v383_vp9_stream_read_len(frame_len) + 16;
     if (stream_room(d, need, frame_len, err, errlen))
         goto fail;
     memcpy(d->strm.cpu, frame, frame_len);
@@ -1969,7 +1996,29 @@ int vdec_vp9_decode(vdec *d, const V383_DXVA_PicParams_VP9 *pp, const uint8_t *f
     bi.hor_stride = d->hor;
     bi.ver_stride = d->ver;
 
-    rc = v383_vp9_build(&bi, &rf);
+    if (g_ip == 381) {
+        V381_Vp9Input b1;
+
+        memset(&b1, 0, sizeof(b1));
+        b1.pp = pp;
+        b1.state = d->vp9_381;
+        b1.options = d->opt.vp9_options;        /* the low bits mean the same as V383_VP9_OPT_* */
+        b1.stream_cpu = d->strm.cpu;
+        b1.stream_dma = d->strm.dma;
+        b1.stream_len = frame_len;
+        b1.aux_cpu = d->aux.cpu;
+        b1.aux_dma = d->aux.dma;
+        b1.rcb_dma = d->rcb.dma;
+        b1.colmv_dma[0] = d->colmv[0].dma;
+        b1.colmv_dma[1] = d->colmv[1].dma;
+        b1.surfaces = d->vs;
+        b1.num_surfaces = VDEC_MAX_SURFACES;
+        b1.hor_stride = d->hor;
+        b1.ver_stride = d->ver;
+        rc = v381_vp9_build(&b1, &rf);
+    } else {
+        rc = v383_vp9_build(&bi, &rf);
+    }
     if (rc) {
         set_err(err, errlen, "register builder refused the frame (%d)", (unsigned)rc, 0);
         goto fail;

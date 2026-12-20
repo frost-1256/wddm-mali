@@ -947,7 +947,7 @@ int v383_hevc_check_rps(const V383_DXVA_PicParams_HEVC *pp, const unsigned char 
 
 /* --------------------------------------------------- auxiliary buffer */
 
-static void build_rps_table(const V383_HevcRpsTable *t, unsigned char *out)
+void v383_hevc_write_rps_table(const V383_HevcRpsTable *t, unsigned char *out)
 {
     BitPut bp;
     unsigned int i, j;
@@ -1262,7 +1262,7 @@ int v383_hevc_build(const V383_HevcInput *in, V383_RegFile *rf)
     /* ---- auxiliary buffer */
     v_zero(in->aux_cpu, V383_HEVC_AUX_CABAC_OFF);
     build_global(pp, vps_id, sps_id, pps_id, in->aux_cpu + V383_HEVC_AUX_GBL_OFF);
-    build_rps_table(table, in->aux_cpu + V383_HEVC_AUX_RPS_OFF);
+    v383_hevc_write_rps_table(table, in->aux_cpu + V383_HEVC_AUX_RPS_OFF);
     if (scaling)
         build_scaling(in->qm, in->aux_cpu + V383_HEVC_AUX_SCALING_OFF);
     v_copy(in->aux_cpu + V383_HEVC_AUX_CABAC_OFF, v383_hevc_cabac_table, V383_HEVC_CABAC_BYTES);

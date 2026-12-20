@@ -523,8 +523,11 @@ jobs:
             $env:D3D10UMD_VDEC_REGLOG = $log
             # UmdVideo 2, with UmdAv1Synth in bit 16 when the line asks for it.
             $env:D3D10UMD_UMDVIDEO = if ($line -match '--av1-synth 1') { '65538' } else { '2' }
+            # --ip 381: the RK3588's VDPU381 builders (the fake says so)
+            if ($line -match '--ip 381') { $env:D3D10UMD_VDEC_FAKE_IP = '381' }
             $c = Run-Exe $tag 'vdectest.exe' "`"$dll`" `"$((Resolve-Path tests\data\$($f[0])).Path)`" --fake"
             Remove-Item Env:D3D10UMD_VDEC_REGLOG
+            Remove-Item Env:D3D10UMD_VDEC_FAKE_IP -ErrorAction SilentlyContinue
             $md5 = if (Test-Path $log) { (Get-FileHash -Algorithm MD5 $log).Hash.ToLower() } else { 'none' }
             Write-Host "===== ${tag}: $($f[0]) $($f[3..9] -join ' '): register log md5 $md5, vdpu383test's $($f[2])"
             $codecRuns += [pscustomobject]@{ Tag = $tag; Stream = $f[0]; Frames = $f[1]; Want = $f[2]; Got = $md5; Exit = $c }

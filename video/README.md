@@ -28,9 +28,10 @@ board test are in [docs/VIDEO-DECODE.md](../docs/VIDEO-DECODE.md).
   VDPU381 files (`lib/vdpu381_h264.*`, the shared RPS packer in
   `lib/vdpu383_h264.*`, interface 5 with `VDPU383_INFO.ip`, the VDPU381
   address check) are from woa-rockchip 07798c3; vdec.c picks the VDPU381
-  builder when the driver reports ip 381, and offers it H.264 only.
-  `vdpu383_ioctl.h` is at interface 6 (timing words, woa-rockchip
-  07ce912 on r88-vdec-perf). Keep the files
+  builder when the driver reports ip 381. HEVC Main and VP9 profile 0
+  for the VDPU381 (`lib/vdpu381_hevc.*`, `lib/vdpu381_vp9.*`), the shared
+  HEVC RPS table writer and `vdpu383_ioctl.h` (interface 6) are from
+  woa-rockchip d873c83. Keep the files
   identical to that tree; sha256 at the copy:
 
 ```
@@ -42,9 +43,13 @@ ff8de91ad7402abd08b56c62e2af945d73e45a7791b933a781d02df880a8fa7d  lib/v383_dxva_
 baf596eba17a517edbef76f750922ddaa4fb26218be46999a407d0bb25412f8a  lib/vdpu383_h264.h
 1d21ea87602d54e3e4f231ab90b5f068b751bb2353dd0a0f73116f70d8961549  lib/vdpu381_h264.c
 9dda3a6ad6780822d95e53ebcdbefd1623a945ddfb5a231ee94a3864489c1512  lib/vdpu381_h264.h
+a4067afb7d273547bb293054f066b4fdead3fb170b9581830094e0c552d914b8  lib/vdpu381_vp9.h
+35a69e0ba84dbdf5978522e75d788f5e34173396a57826eb4b5490ab9518c4b4  lib/vdpu381_vp9.c
+358e0102188e5cd7e2075aae6b8fdd92e195af557606b9897d8f9a401f8baba8  lib/vdpu381_hevc.h
+58cba76b760187f193c17f2d10d77e955cfa358a4fc94b0c311d144cc6a74c87  lib/vdpu381_hevc.c
 2b008ae34c932bdd3c92eb66da7931ea4c69a9962f3e8c8cbedc57fc6a2861ed  lib/vdpu383_cabac.c
-5b1b7d7c56c6785222b9c5e170d800fe020aaf681587ae921ae3f7d799c88feb  lib/vdpu383_hevc.c
-c35a4b745bc7c5f18884eaf64517c5f2994ac8c7f7fa025514018ffb87d41677  lib/vdpu383_hevc.h
+467549c6070ab54b075e8bae97280db958c542de2ff0eb7a23c46eb1300e803a  lib/vdpu383_hevc.c
+8655afacb2ebaa4b103f5deb93ff2e458ebb3afa066478ba43b00f9c81c1d6ba  lib/vdpu383_hevc.h
 e55453b5b7769294f5180fc1893a7442c92fc8685fc0853166daf6aa50f4a89c  lib/vdpu383_hevc_cabac.c
 c383fb96f8e9f1a0b6fcd026e344789a017e21e3872323d2683c95952a2d1613  lib/vdpu383_vp9.c
 58469fc5a6037c6dd0300256ef4731db841078798ac93f5913205812b59e0dc4  lib/vdpu383_vp9.h
@@ -52,7 +57,7 @@ e0e62f53651b80e9009b41df1e83958067f84cd3b0ded9ef6afaf00d3d698568  lib/vdpu383_vp
 10eca42edffed73a2869bbbf57f1732d353742ba9a341829d8313d0f1eebc007  lib/vdpu383_av1.c
 81d91d1a583f3a8f336f9d81051fc49c27141b4e8e26f3f590a7e99e5d633681  lib/vdpu383_av1.h
 a4294a22a13b5fa5eadbd1ab5ec8452a7a89e6937bf318a72d7f1abb0a9976d2  lib/vdpu383_av1_cdf.c
-d8bfad60b33e24e167e906bd9551b1c7095cc433f1e953388c33ed245487960d  vdpu383_ioctl.h
+a93543bca20cfd1baab0fa685897490e229a8dc4c97a98b5eab19d95144bd2cb  vdpu383_ioctl.h
 3e68e74493499429fa0624e4f0530cecc303219a1b96feb147be044703ce5ccf  vdpu383_check.h
 fa934aab5719c7271eab227328871a62f1f8f735fb50560fc46d5cdb4c362760  vdpu383_import.h
 ```
@@ -71,6 +76,7 @@ states it):
 | `lib/vdpu383_vp9_probs.c` (probability tables) | mainline Linux v4l2-vp9.c, Collabora (values from libvpx) | GPL-2.0 |
 | `lib/vdpu383_av1.c` (registers, global record, buffer handling) | ported from MPP hal_av1d_vdpu383.c, hal_av1d_com.c, codec/dec/av1 | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only |
 | `lib/vdpu383_av1_cdf.c` (default CDFs) | MPP hal_av1d_com.c | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only |
+| `lib/vdpu381_vp9.c` (compressed header reader, registers) | ported from MPP vp9d_codec.c and hal_vp9d_vdpu381.c | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only. The delta record follows MPP's hal_vp9d_com.c (Apache-2.0 only), written fresh |
 | the rest of `lib/`, `vdpu383_ioctl.h`, `vdpu383_check.h` | written for woa-rockchip | GPL-2.0-only |
 
 ## The parsers and test streams
