@@ -679,6 +679,14 @@ jobs:
           Remove-Item Env:D3D10UMD_FL11_EXP
           $env:D3D10UMD_UMDVIDEO = '2'
           $r['ask101'] = Run-Fl 'ask101' 'chrome.exe' "`"$dll`" --probe --type=gpu-process"
+          # 0105: UmdVideo 2 with UmdVideoCodecs 1 above it (0x102, what the
+          # RK3588's KMD sends) still reaches the GPU process, H.264 only.
+          # (with the fake decoder: without one no profile is offered)
+          $env:D3D10UMD_UMDVIDEO = '258'
+          $env:D3D10UMD_VDEC_FAKE = '1'
+          $r['codecs1'] = Run-Fl 'codecs1' 'chrome.exe' "`"$dll`" --probe --type=gpu-process"
+          Remove-Item Env:D3D10UMD_VDEC_FAKE
+          $env:D3D10UMD_UMDVIDEO = '2'
           Remove-Item Env:D3D10UMD_UMDFL11
           $env:D3D10UMD_UMDVIDEO = '3'
           $r['video3'] = Run-Fl 'video3' 'chrome.exe' "`"$dll`" --probe"
@@ -716,6 +724,7 @@ jobs:
           }
           if ($r['gpu'] -ne 0 -or $t['gpu'] -notmatch 'feature level 11_0' -or $t['gpu'] -notmatch '(?m)^PASS') { throw "the GPU process at 11_0 failed ($($r['gpu']))" }
           if ($t['chromium'] -notmatch 'feature level 11_0 \(D3D11VideoDecoder needs 11_0\)') { throw 'the Chromium probe did not get 11_0' }
+          if ($t['codecs1'] -notmatch 'ID3D11VideoDevice: yes' -or $t['codecs1'] -notmatch 'decoder profiles: 1') { throw 'UmdVideo 0x102 did not give the GPU process a video device with H.264 (0105)' }
           # 0081 lists H.264, HEVC, VP9 and AV1; at 11_0 the probe must keep all four.
           if ($t['chromium'] -notmatch 'decoder profiles: 4') { throw 'the Chromium probe at 11_0 lost decoder profiles (want H.264, HEVC, VP9, AV1)' }
           if ($t['chromium'] -match 'blocked by: feature level') { throw 'the Chromium probe is still blocked by the feature level' }

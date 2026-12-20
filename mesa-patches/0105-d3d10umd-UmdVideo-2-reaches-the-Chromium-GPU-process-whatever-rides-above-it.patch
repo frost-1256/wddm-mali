@@ -1,0 +1,46 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] d3d10umd: UmdVideo 2 reaches the Chromium GPU process whatever rides above it
+
+With UmdReportFL11 on, Chromium's GPU process (msedge.exe, chrome.exe,
+msedgewebview2.exe with --type=gpu-process) is one of UmdVideo's
+players (0080). The check compared the whole MW_UMD_ADAPTER_INFO.Video
+with 1 or 2, but since 0081 and 0082 the KMD packs UmdVideoCodecs and
+the zero copy switch above the level. It was still 2 on the RK3576 with
+all codecs and zero copy on; on the RK3588, where the KMD always sends
+codecs 1 (H.264), it was 0x102 and Edge decoded in software at
+UmdVideo 2. The level is the low byte; the codec mask and the switches
+are taken from the whole value as before (VideoEffective).
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
+index 5ee60c6..a50ac6a 100644
+--- a/src/gallium/frontends/d3d10umd/Adapter.cpp
++++ b/src/gallium/frontends/d3d10umd/Adapter.cpp
+@@ -132,8 +132,13 @@ QueryUmdDdi(const D3D10DDIARG_OPENADAPTER *pOpenData, unsigned *pMsaa = NULL,
+       if (pFl11 && SUCCEEDED(hr) && info.Magic == MALI_UMD_INFO_MAGIC &&
+           info.Size >= offsetof(MaliUmdInfo, ReportFl11) + sizeof(UINT))
+          *pFl11 = EffectiveFl11(info.ReportFl11);
+-      if (pVideo && pFl11 && *pFl11 && *pVideo == 0 && (info.Video == 1 || info.Video == 2))
+-         *pVideo = info.Video;
++      /* UmdVideo's level is the low byte: since UmdVideoCodecs and
++       * UmdVideoZeroCopy ride above it (0081, 0082) the whole value is 2
++       * only with every codec and zero copy, as on the RK3576; on the
++       * RK3588 (codecs 1) the GPU process got nothing at UmdVideo 2. */
++      if (pVideo && pFl11 && *pFl11 && *pVideo == 0 &&
++          ((info.Video & 0xFF) == 1 || (info.Video & 0xFF) == 2))
++         *pVideo = info.Video & 0xFF;
+       if (pVideo)
+          DebugPrintf("OpenAdapter: UmdVideo %u, here %u\n", info.Video, *pVideo);
+       if (pFl11)
+@@ -162,8 +167,8 @@ QueryUmdDdi(const D3D10DDIARG_OPENADAPTER *pOpenData, unsigned *pMsaa = NULL,
+          *pFl11 = EffectiveFl11((unsigned)debug_get_num_option("D3D10UMD_UMDFL11", 0));
+       if (pVideo && pFl11 && *pFl11 && *pVideo == 0) {
+          unsigned v = (unsigned)debug_get_num_option("D3D10UMD_UMDVIDEO", 0);
+-         if (v == 1 || v == 2)
+-            *pVideo = v;
++         if ((v & 0xFF) == 1 || (v & 0xFF) == 2)
++            *pVideo = v & 0xFF;
+       }
+    }
+    if (pKmd)
