@@ -364,6 +364,11 @@ typedef struct _MW_HDMI {
     ULONG R88HdmiVp, R88ExtWin, R88DualWhy, R88MixPortSel, R88MixLayerSel;
     BOOLEAN R88MixOn;
     BOOLEAN R88PanelD3;         /* Windows has the panel's child powered down (MwHpdChildPower) */
+    /* RK3588 with the panel: the VidPN source the panel is on, swapped
+     * with source 0 inside the driver (MwSrcIn), so that the panel always
+     * has source 0's rotation, copies and presents. 0: no swap. */
+    ULONG SrcSwap, SrcSwapNext;
+    ULONG LastRotOffer;         /* Dual_RotOffer, logged when it changes */
     PUCHAR R88Ctl[2], R88Phy[2], R88PhyGrf[2], R88VopGrf;
     struct {
         ULONG DspCtrl, MipiCtrl, ColorBar, ClkCtrl, PreScan, PostHAct, PostVAct, PostScl, PostSclCtrl;
@@ -1205,3 +1210,10 @@ static __inline BOOLEAN MwDualSrcOk(const MW_ADAPTER *A, ULONG Src)
 /* display.c's, for hpd.c */
 UINT MwPathDegrees(D3DKMDT_VIDPN_PRESENT_PATH_ROTATION R);
 void MwSetRotation(MW_ADAPTER *A, UINT Deg, PCWSTR Why);
+
+/* The driver's source for a VidPN source (and back: it is a swap). Only
+ * the RK3588 with the panel ever swaps (Hdmi.SrcSwap, hpd.c DualCommit). */
+static __inline ULONG MwSrcIn(const MW_ADAPTER *A, ULONG Src)
+{
+    return MwDualSwapSrc(A->Hdmi.SrcSwap, Src);
+}

@@ -19,7 +19,7 @@ reg query "$k\maliwddm" | findstr /i "R88_ R88Rb_ Dual_ Hpd_ Mset_ Dsi_ Per2_"
    - 触摸点屏幕，光标落在屏上，不落在 HDMI 上。
    - 屏和 HDMI 各拖一个窗口过去，都流畅；`Per2_Scanned` 在涨。
 4. **改分辨率**：HDMI 换 2560x1440@60、1920x1080@60、3840x2160@30（若显示器支持），每次屏不闪、
-   不黑。屏方向（横/竖）改一次，HDMI 不受影响。
+   不黑。屏方向四个方向都改一次（设置里不应是灰的；`Dual_RotOffer` 0x10000 或 0x10100），HDMI 不受影响。
 5. **拔 HDMI**：屏不闪不黑，窗口回到屏上；`R88_ParkHold 1`、`Dsi_Status 0`。插拔各三次。
 6. **只用第二屏（Win+P）**：屏背光和画面都灭（`R88_PanelWin 0`），HDMI 正常；再切回“扩展”，屏回来（`R88_PanelLit 1`；没回来就导出 `R88_ChildPower`、`R88Rb_*`）。
 7. **HDMI0 / HDMI1**：两个口各测一次第 3、5 步（`R88_MsetPort` 0 / 1）。

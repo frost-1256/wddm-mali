@@ -300,6 +300,73 @@ static void test_windows(void)
     CHECK(MwEsmartLayerId(0, 0) != 0xF && MwEsmartLayerId(1, 2) != 0xF, "windows allowed on their ports");
 }
 
+static void test_swap_src(void)
+{
+    CHECK(MwDualSwapSrc(0, 0) == 0 && MwDualSwapSrc(0, 1) == 1 && MwDualSwapSrc(0, 2) == 2, "no swap");
+    CHECK(MwDualSwapSrc(1, 1) == 0 && MwDualSwapSrc(1, 0) == 1, "panel on source 1: swapped with 0");
+    CHECK(MwDualSwapSrc(1, 2) == 2, "a third source untouched");
+    CHECK(MwDualSwapSrc(2, 2) == 0 && MwDualSwapSrc(2, 0) == 2 && MwDualSwapSrc(2, 1) == 1, "panel on source 2");
+    for (unsigned k = 0; k < 3; k++)
+        for (unsigned s = 0; s < 3; s++)
+            CHECK(MwDualSwapSrc(k, MwDualSwapSrc(k, s)) == s, "its own inverse k %u s %u", k, s);
+}
+
+/* The topologies Windows tries with the panel (target 0) and a second
+ * display (target 1) on the RK3588: each source assignment, the panel
+ * rotated or not. IsSupportedVidPn's check (MwDualRotAccepted, MwDualCheck
+ * on VidPN sources) must accept every extend and single-display one; the
+ * commit's check (MwDualCheck on the driver's sources after MwDualSwapSrc)
+ * too, with the panel on the driver's 0 and the other on 1. Clone (one
+ * source, both targets) is refused: the panel has one mode and there is no
+ * scaling to show it on the other display. */
+static void test_rk3588_topologies(void)
+{
+    static const unsigned rots[2] = { 1, 0 };   /* identity, rotated */
+    unsigned tried = 0;
+
+    for (unsigned ps = 0; ps < 2; ps++)
+        for (unsigned r = 0; r < 2; r++) {
+            /* Extend: panel on ps, the other display on the other source. */
+            MW_DUAL_PATH v[2] = { { (mwh_u8)ps, MW_DUAL_PANEL, 0 }, { (mwh_u8)(ps ^ 1), MW_DUAL_HDMI, 1 } };
+            MW_DUAL_PATH in[2];
+            unsigned k = ps;    /* PanelSource */
+            v[0].RotIdentity = (mwh_u8)MwDualRotAccepted(MW_DUAL_PANEL, (int)rots[r], 1);
+            CHECK(MwDualCheck(v, 2, 2) == MW_DUAL_OK, "extend, panel on %u, rot %u: IsSupported", ps, r);
+            for (unsigned i = 0; i < 2; i++) {
+                in[i] = v[i];
+                in[i].Src = (mwh_u8)MwDualSwapSrc(k, v[i].Src);
+            }
+            in[0].RotIdentity = (mwh_u8)rots[r];  /* the commit checks the real rotation */
+            CHECK(MwDualCheck(in, 2, 2) == MW_DUAL_OK && in[0].Src == 0 && in[1].Src == 1,
+                  "extend, panel on %u, rot %u: commit binds the panel to the driver's 0", ps, r);
+            /* The other order of paths. */
+            {
+                MW_DUAL_PATH w[2] = { v[1], v[0] };
+                CHECK(MwDualCheck(w, 2, 2) == MW_DUAL_OK, "extend, paths swapped, panel on %u", ps);
+            }
+            /* The panel alone on ps ("PC screen only"). */
+            CHECK(MwDualCheck(v, 1, 2) == MW_DUAL_OK && MwDualSwapSrc(k, ps) == 0, "panel alone on %u, rot %u", ps, r);
+            /* The other display alone on either source ("Second screen only"): no panel, no swap. */
+            {
+                MW_DUAL_PATH o = { (mwh_u8)ps, MW_DUAL_HDMI, 1 };
+                CHECK(MwDualCheck(&o, 1, 2) == MW_DUAL_OK && MwDualSwapSrc(0, ps) == ps, "second screen alone on %u", ps);
+            }
+            /* Clone: both targets on ps. */
+            {
+                MW_DUAL_PATH c[2] = { { (mwh_u8)ps, MW_DUAL_PANEL, 1 }, { (mwh_u8)ps, MW_DUAL_HDMI, 1 } };
+                CHECK(MwDualCheck(c, 2, 2) == MW_DUAL_CLONE, "clone on %u refused", ps);
+            }
+            tried++;
+        }
+    /* The second display rotated stays refused on the driver's 1. */
+    {
+        MW_DUAL_PATH v[2] = { { 0, MW_DUAL_PANEL, 1 }, { 1, MW_DUAL_HDMI, 0 } };
+        v[1].RotIdentity = (mwh_u8)MwDualRotAccepted(MW_DUAL_HDMI, 0, 1);
+        CHECK(MwDualCheck(v, 2, 2) == MW_DUAL_ROTATED, "second display rotated on source 1 refused");
+    }
+    CHECK(tried == 4, "tried %u", tried);
+}
+
 static void test_source_of(void)
 {
     MW_DUAL_SRCSIZE s[2] = { { 1, 800, 1280 }, { 1, 2560, 1440 } };
@@ -323,6 +390,8 @@ int main(void)
     test_topology();
     test_steps();
     test_windows();
+    test_swap_src();
+    test_rk3588_topologies();
     test_source_of();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;

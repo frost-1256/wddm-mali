@@ -1413,11 +1413,19 @@ NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFU
                 upd.ContentTransformation.RotationSupport.Identity = 1;
                 /* HdmiExtend: rotation is the adapter's (A->RotDeg), so
                  * source 0's alone; source 1 is offered identity. */
-                if (!(A->Hdmi.Extend && path->VidPnSourceId != 0)) {
+                if (A->Hdmi.R88 && A->Hdmi.Dsi && A->Hdmi.Extend
+                        ? path->VidPnTargetId == MW_DUAL_PANEL  /* RK3588: the panel, on any source */
+                        : !(A->Hdmi.Extend && path->VidPnSourceId != 0)) {
                     upd.ContentTransformation.RotationSupport.Rotate90 = 1;
                     upd.ContentTransformation.RotationSupport.Rotate180 = 1;
                     upd.ContentTransformation.RotationSupport.Rotate270 = 1;
                 }
+                /* RK3588 Dual_RotOffer: target | source << 8 | rotation
+                 * offered << 16, when it changes. */
+                if (A->Hdmi.R88 && A->Hdmi.Extend)
+                    LogOnChange(A, L"Dual_RotOffer", &A->Hdmi.LastRotOffer,
+                                (path->VidPnTargetId & 0xFF) | (path->VidPnSourceId & 0xFF) << 8 |
+                                    (upd.ContentTransformation.RotationSupport.Rotate90 ? 1u : 0) << 16);
                 Mw2xRotationSupport(&upd.ContentTransformation.RotationSupport);
             }
             r = ti->pfnUpdatePathSupportInfo(topo, &upd);
@@ -1870,6 +1878,31 @@ NTSTATUS MwHpdRecommendMonitorModes(MW_ADAPTER *A, const DXGKARG_RECOMMENDMONITO
  * (MwDualWin): source 0 through A->Fb and A->Win0Mst, source 1 through
  * Hdmi.S2. */
 
+/* The VidPN source the panel is on in Vp, with a source mode pinned (in
+ * use); 0 when it is on none, or not the RK3588 with the panel. */
+static ULONG PanelSource(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, D3DKMDT_HVIDPN Vp)
+{
+    D3DKMDT_HVIDPNTOPOLOGY topo;
+    const DXGK_VIDPNTOPOLOGY_INTERFACE *ti;
+    const D3DKMDT_VIDPN_PRESENT_PATH *path = NULL, *next;
+    ULONG k = 0;
+    UINT w, h;
+    NTSTATUS st;
+
+    if (!A->Hdmi.R88 || !A->Hdmi.Dsi || !NT_SUCCESS(V->pfnGetTopology(Vp, &topo, &ti)))
+        return 0;
+    st = ti->pfnAcquireFirstPathInfo(topo, &path);
+    while (st == STATUS_SUCCESS && path != NULL) {
+        if (path->VidPnTargetId == MW_DUAL_PANEL && path->VidPnSourceId < 0xFF &&
+            PinnedSource(V, Vp, path->VidPnSourceId, &w, &h))
+            k = path->VidPnSourceId;
+        st = ti->pfnAcquireNextPathInfo(topo, path, &next);
+        ti->pfnReleasePathInfo(topo, path);
+        path = next;
+    }
+    return k;
+}
+
 /* A path's rotation is identity, or nothing is pinned yet. */
 static BOOLEAN RotIdentity(D3DKMDT_VIDPN_PRESENT_PATH_ROTATION R)
 {
@@ -1932,7 +1965,8 @@ static NTSTATUS DualIsSupported(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, DX
         if (paths < ARRAYSIZE(p)) {
             p[paths].Src = (mwh_u8)min(path->VidPnSourceId, 0xFFu);
             p[paths].Tgt = (mwh_u8)min(path->VidPnTargetId, 0xFFu);
-            p[paths].RotIdentity = RotIdentity(path->ContentTransformation.Rotation) ? 1 : 0;
+            p[paths].RotIdentity = MwDualRotAccepted(path->VidPnTargetId, RotIdentity(path->ContentTransformation.Rotation),
+                                                     A->Hdmi.R88 && A->Hdmi.Dsi) ? 1 : 0;
         }
         paths++;
         if (reason == 0 && path->VidPnSourceId < nsrc && path->VidPnTargetId < H->Children)
@@ -2387,6 +2421,9 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     st = V->pfnGetTopology(Arg->hFunctionalVidPn, &topo, &ti);
     if (!NT_SUCCESS(st))
         return st;
+    /* RK3588 with the panel: its VidPN source becomes the driver's 0 (and
+     * 0 that one), from here on in this commit and for good once it binds. */
+    H->SrcSwapNext = PanelSource(A, V, Arg->hFunctionalVidPn);
     st = ti->pfnAcquireFirstPathInfo(topo, &path);
     while (st == STATUS_SUCCESS && path != NULL) {
         UINT w = 0, h = 0;
@@ -2405,7 +2442,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
                 if (t < 0 || m[t].HDisplay != w || m[t].VDisplay != h) {
                     bad = TRUE;
                 } else {
-                    use[n].Src = path->VidPnSourceId;
+                    use[n].Src = MwDualSwapSrc(H->SrcSwapNext, path->VidPnSourceId);
                     use[n].Tgt = path->VidPnTargetId;
                     use[n].W = w;
                     use[n].H = h;
@@ -2499,6 +2536,11 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
             MwBacklightPower(A, TRUE);
         MwLog(A, L"R88_PanelLit", H->R88PanelD3 ? 0u : 1u);
     }
+    if (H->SrcSwap != H->SrcSwapNext) {
+        H->SrcSwap = H->SrcSwapNext;        /* Dual_SrcSwap: the panel's VidPN source, the driver's 0 */
+        MwLog(A, L"Dual_SrcSwap", H->SrcSwap);
+    }
+
     /* The sources onto their targets: a source without a path is off. */
     for (ULONG s = 0; s < nsrc; s++) {
         ULONG i = 0;

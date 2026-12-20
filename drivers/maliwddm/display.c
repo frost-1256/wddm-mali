@@ -863,6 +863,14 @@ NTSTATUS APIENTRY MwSetVidPnSourceVisibility(IN_CONST_HANDLE hAdapter,
                                              const DXGKARG_SETVIDPNSOURCEVISIBILITY *Arg)
 {
     MW_ADAPTER *dev = (MW_ADAPTER *)hAdapter;
+    DXGKARG_SETVIDPNSOURCEVISIBILITY sw;
+    ULONG src = MwSrcIn(dev, Arg->VidPnSourceId);   /* the panel's VidPN source is the driver's 0 */
+
+    if (src != Arg->VidPnSourceId) {
+        sw = *Arg;
+        sw.VidPnSourceId = src;
+        Arg = &sw;
+    }
     /* HdmiExtend's second source has its own (hpd.c). Without it the
      * source is always 0. */
     if (Arg->VidPnSourceId != 0 && MwDualSrcOk(dev, Arg->VidPnSourceId))
@@ -985,8 +993,8 @@ NTSTATUS APIENTRY MwUpdateActiveVidPnPresentPath(IN_CONST_HANDLE hAdapter,
     D3DKMDT_VIDPN_PRESENT_PATH_ROTATION r = Arg->VidPnPresentPathInfo.ContentTransformation.Rotation;
     UINT deg = PathDegrees(r);
 
-    if (Arg->VidPnPresentPathInfo.VidPnSourceId != 0)
-        return STATUS_SUCCESS;
+    if (MwSrcIn(dev, Arg->VidPnPresentPathInfo.VidPnSourceId) != 0)
+        return STATUS_SUCCESS;          /* the panel's source is the driver's 0 wherever Windows put it */
     if (deg == ~0u && r != D3DKMDT_VPPR_UNINITIALIZED && r != D3DKMDT_VPPR_NOTSPECIFIED &&
         r != D3DKMDT_VPPR_UNPINNED) {
         MwLog(dev, L"Fail_UpdatePathRotation", (ULONG)r);
@@ -1117,7 +1125,13 @@ NTSTATUS APIENTRY MwSetVidPnSourceAddress(IN_CONST_HANDLE hAdapter, const DXGKAR
     MW_ADAPTER *dev = (MW_ADAPTER *)hAdapter;
     MW_ALLOCATION *p = (MW_ALLOCATION *)Arg->hAllocation;
     ULONG64 t0 = MwTick();
+    DXGKARG_SETVIDPNSOURCEADDRESS sw;
 
+    if (MwSrcIn(dev, Arg->VidPnSourceId) != Arg->VidPnSourceId) {
+        sw = *Arg;                  /* the panel's VidPN source is the driver's 0 */
+        sw.VidPnSourceId = MwSrcIn(dev, Arg->VidPnSourceId);
+        Arg = &sw;
+    }
     if (Arg->VidPnSourceId != 0) {
         if (MwDualSrcOk(dev, Arg->VidPnSourceId))
             return MwDualSetAddress(dev, Arg);

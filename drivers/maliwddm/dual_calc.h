@@ -124,6 +124,23 @@ MW_HC_INLINE unsigned MwDualPanelVpFor(int PanelOn, int HdmiOn, unsigned Cur)
     return Cur;
 }
 
+/* The RK3588 with the panel: rotation is the driver's source 0's alone
+ * (A->RotDeg, its copies and presents), so the VidPN source Windows puts
+ * the panel on, K, is the driver's 0 and 0 is K: a swap, its own inverse.
+ * K 0: no swap. */
+MW_HC_INLINE unsigned MwDualSwapSrc(unsigned K, unsigned Src)
+{
+    return K == 0 ? Src : Src == K ? 0u : Src == 0 ? K : Src;
+}
+
+/* IsSupportedVidPn's RotIdentity for a path: the panel's path may be
+ * rotated on any source when PanelRotates (the RK3588 with the panel: its
+ * source becomes the driver's 0 at the commit, MwDualSwapSrc). */
+MW_HC_INLINE int MwDualRotAccepted(unsigned Tgt, int RotIdentity, int PanelRotates)
+{
+    return RotIdentity || (PanelRotates && Tgt == MW_DUAL_PANEL);
+}
+
 /* ---- the steps from one arrangement to the next ----
  *
  * hpd.c carries them out in this order, each under HwLock:
