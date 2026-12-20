@@ -187,6 +187,31 @@ Phase 2 (hot-plug, a UcmTcpciCx client over `rk3xi2c` and `rk3xgpio`):
 estimated 1500 to 2500 lines plus ACPI, and the TaishanPi's I2C2 shared with
 the RTC's runtime service has to be settled first.
 
+## RK3588 (JLCLab (LCKFB) TaishanPi 4M)
+
+Branch `r88-dp`, not run on a board. Firmware: edk2-rk3588 fork `master`
+(v1.1-tspi4m.1 and later) enters the alt mode at boot and keeps it at
+ExitBootServices (`UsbDpPhyDxe/USBC-DP.md`). Code: `rk3588_dp_calc.h`
+(checked by `tests/dp-host`), the RK3588 part at the end of `dp.c`.
+
+| | RK3588 |
+|---|---|
+| Firmware leaves | PHY0 DP powered (PMA 0xFED88288 lane mux/enables, 0xFED8838C DP_INIT_RSTN), VO0_GRF_CON0 (0xFD5A6000) lane select, AUX polarity, HPD forced high (bits 11:10 = 11) |
+| Driver adds | DP0 gates (CLKGATE_CON55/56), SRST_DP0 released, clk_aux16m_0 = GPLL / 75; needs PD_VO0 on (`Dp_Off` 1 if not) |
+| Controller | DP0 0xFDE50000, quad pixel mode |
+| Lanes | what the firmware muxed (2 pin D, 4 pin C/E) and the sink takes; RBR/HBR/HBR2 |
+| VOP2 | VP1, Esmart1 as VP1's bottom layer, DSP_IF_EN DP0 mux 1, DSP_IF_POL |
+| dclk | dclk_vop1_src = GPLL or CPLL / 1..32 (V0PLL is the panel's); modes within 2 % of their clock, offered at the clock they get (1440p60 RB: 237.6 MHz, 59.0 Hz) |
+| Sources | HDMI boot: HDMI (child 0, VP2) + DP (child 1). DSI boot with HdmiExtend: panel (0, VP2) + HDMI (1, VP0) + DP (2, VP1), three VidPN sources |
+
+Presence is polled over AUX as on the RK3576; no PD under Windows (plug
+in before power-on). Extra trace values: `Dp_Child`, `Dp_Sources3`,
+`Dp_Pmu`, `Dp_Gates`, `Dp_Aux16`, `Dp_Gpll`, `Dp_Cpll`, `Dp_Lanes`,
+`Dp_Mix`, `Dp_MixPort`, `Dp_MixOff`, `Dp_Dclk`, `Dp_DclkSel`, `Dp_IfEn`,
+`Dp_IfPol`, `Dp_TrainDrive23`, `Dual_Commit3`, `Dual_IsSup3`,
+`Dual_Bind2`, `Per3_*`; `Dp_Off` 5 PHY0's PMA in reset, 6 no layer for
+Esmart1 on VP1. Board test plan: [USBC-DP-RK3588-TEST.zh.md](USBC-DP-RK3588-TEST.zh.md).
+
 ## Board test plan
 
 Needs: a TaishanPi 3M or CM5-IO with HDMI on a monitor; a second monitor on

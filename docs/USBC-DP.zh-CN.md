@@ -130,6 +130,13 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 
 第二阶段（热插拔，基于 `rk3xi2c` 和 `rk3xgpio` 的 UcmTcpciCx 客户端）：估计 1500 到 2500 行外加 ACPI，而且要先解决 TaishanPi 上 I2C2 和 RTC 运行时服务共用的问题。
 
+## RK3588（JLCLab (LCKFB) TaishanPi 4M）
+
+分支 `r88-dp`，未上板。固件：edk2-rk3588 fork 的 `master`（v1.1-tspi4m.1 起）开机进入 alt mode 并在 ExitBootServices 保留。
+驱动：DP0（0xFDE50000，quad pixel）在 VP1 上经 Esmart1 输出，dclk 取 GPLL/CPLL 整数分频，lane 数取固件和显示器都支持的（pin C 为 4）。
+HDMI 启动时是第二个源；DSI 启动且 HdmiExtend 时是第三个源（屏 VP2、HDMI VP0、DP VP1）。
+细节和 trace 名见英文版 RK3588 一节，上板测试见 [USBC-DP-RK3588-TEST.zh.md](USBC-DP-RK3588-TEST.zh.md)。
+
 ## 板上测试计划
 
 需要：一块 TaishanPi 3M 或 CM5-IO，HDMI 接一台显示器；USB-C 上依次接第二台显示器：(1) USB-C 转 HDMI 或 DP 的转接线，(2) 一台带 USB-C 输入、不给对方充电的显示器，(3) 一个带 DP 或 HDMI 输出的扩展坞；串口。固件和驱动用 `main` 的 CI 产物；打开固件选项，`UsbcDp` 设为 1，重启。
