@@ -83,6 +83,14 @@ zero copy (software 278 to 428 fps). Edge with `UmdVideo` 3 (before 0105),
 D3D11VideoDecoder, 1080p30 real time, 0 to 2 dropped frames per 20 s,
 colours right, on both paths.
 
+Per picture (1080p H.264, zero copy, `D3D10UMD_VDEC_PROFILE`, 2026-12-20):
+decoder 2.13 to 2.25 ms, driver and escape about 0.1 ms, application and
+UMD 0.7 to 0.9 ms. One picture at a time that gives 250 to 285 fps; with
+`UmdVideoAsync` 1 the next picture is prepared while the decoder runs:
+295 to 357 fps (process start-up included), about 445 fps once running,
+the decoder's own limit on one core. Clocks from the CRU: aclk 750, core
+and cabac 594 MHz.
+
 UMD environment variables, for tests:
 
 | Variable | Effect |
