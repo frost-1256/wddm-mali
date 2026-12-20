@@ -70,7 +70,7 @@ by vdpu383.sys, which reports `VDPU383_INFO.ip` 381). H.264, HEVC Main
 and VP9 profile 0 (no AV1, another block on the RK3588; VP9 from 32x32,
 smaller decoders are refused so the player decodes in software): the KMD
 limits `UmdVideoCodecs` to those three there. Defaults on the RK3588:
-`UmdVideo` 2, `UmdReportFL11` 1, `UmdVideoZeroCopy` 1. With
+`UmdVideo` 2, `UmdReportFL11` 1, `UmdVideoZeroCopy` 1, `UmdVideoAsync` 1. With
 `UmdReportFL11` 1, `UmdVideo` 2 reaches the Chromium GPU process (Mesa
 patch 0105; before it Edge needed 3 on the RK3588). `UmdVideo` 3
 crashed explorer, ShellHost and TabTip before patch 0104 (minimum
@@ -92,6 +92,14 @@ UMD 0.7 to 0.9 ms. One picture at a time that gives 250 to 285 fps; with
 295 to 357 fps (process start-up included), about 445 fps once running,
 the decoder's own limit on one core. Clocks from the CRU: aclk 750, core
 and cabac 594 MHz.
+
+HEVC 1080p (t-hevc): 209 to 216 fps one at a time, 282 to 296 queued,
+MD5 equal to software; the decoder takes 1.36 ms per picture, the
+backend 2.2 ms (the builder's byte writes into the uncached auxiliary
+buffer, now built in cached memory and copied once). VP9 is not queued.
+Soak with `UmdVideoAsync` 1, 33 minutes: Edge H.264 and VP9 1080p loops
+and FFmpeg, about 60000 decodes, no decoder timeout, TDR, CSF reset or
+application error; Edge drops the same with and without queueing.
 
 UMD environment variables, for tests:
 
