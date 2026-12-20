@@ -726,13 +726,15 @@ static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl,
     /* The picture's size in the framebuffer: the firmware's, or a smaller
      * source mode's that the window scales (MwScrW, scanout.c). */
     UINT sw = MwScrW(A), sh = MwScrH(A);
+    ULONG dsrc = (MwDualOn(A) && Op->Dst != NULL && (Op->Dst->Flags & MW_ALLOC_PRIMARY))
+                     ? MwDualSourceOfAlloc(A, Op->Dst)
+                     : 0;
 
-    if (MwDualOn(A) && Op->Dst != NULL && (Op->Dst->Flags & MW_ALLOC_PRIMARY) &&
-        MwDualSourceOfAlloc(A, Op->Dst) != 0) {
+    if (dsrc != 0) {
         /* HdmiExtend: a primary of source 1's (or 2's, RK3588 UsbcDp)
          * goes to that source's framebuffer, unrotated (rotation is
          * source 0's). */
-        MW_SRC2 *s2 = MwDualSrc(A, MwDualSourceOfAlloc(A, Op->Dst));
+        MW_SRC2 *s2 = MwDualSrc(A, dsrc);
         if (s2->FbVa == NULL) {
             A->PresentSkips++;
             return;

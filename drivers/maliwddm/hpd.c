@@ -2603,8 +2603,9 @@ NTSTATUS MwDualVisibility(MW_ADAPTER *A, ULONG Src, BOOLEAN Visible)
     return STATUS_SUCCESS;
 }
 
-/* Which source a primary is for, by its size (dual_calc.h MwDualSourceOf,
- * MwDualSourceOfN with three sources). 0 without HdmiExtend. Any IRQL. */
+/* Which source a primary is for: the one the runtime created it for
+ * (MW_ALLOC_SRC_*, memory.c), else by its size (dual_calc.h
+ * MwDualSourceOfId). 0 without HdmiExtend. Any IRQL. */
 ULONG MwDualSourceOfAlloc(MW_ADAPTER *A, const MW_ALLOCATION *P)
 {
     MW_DUAL_SRCSIZE s[MW_DUAL_SOURCES_MAX];
@@ -2617,12 +2618,12 @@ ULONG MwDualSourceOfAlloc(MW_ADAPTER *A, const MW_ALLOCATION *P)
     s[1].Active = A->Hdmi.S2.Active;
     s[1].W = A->Hdmi.S2.Width;
     s[1].H = A->Hdmi.S2.Height;
-    if (!A->Hdmi.Sources3)
-        return MwDualSourceOf(P->Width, P->Height, s);
-    s[2].Active = A->Hdmi.S3.Active;
+    s[2].Active = A->Hdmi.Sources3 && A->Hdmi.S3.Active;
     s[2].W = A->Hdmi.S3.Width;
     s[2].H = A->Hdmi.S3.Height;
-    return MwDualSourceOfN(P->Width, P->Height, s, 3);
+    /* The source memory.c noted at creation, else by size. */
+    return MwDualSourceOfId((P->Flags & MW_ALLOC_SRC_MASK) >> MW_ALLOC_SRC_SHIFT, P->Width, P->Height, s,
+                            A->Hdmi.Sources3 ? 3u : MW_DUAL_SOURCES);
 }
 
 /* One extra source's copy, CopyLock held: the current primary scanned out

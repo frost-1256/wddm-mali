@@ -461,3 +461,17 @@ MW_HC_INLINE unsigned MwDualSourceOfN(unsigned W, unsigned H, const MW_DUAL_SRCS
         }
     return hits == 1 ? hit : 0u;
 }
+
+/* By the source the runtime created it for, when that is known (IdPlus1:
+ * VidPnSourceId + 1, 0 not known): that source while it has a path, else
+ * 0 as for a size no active source has. Not known (a primary the UMD
+ * created): by size, MwDualSourceOfN. */
+MW_HC_INLINE unsigned MwDualSourceOfId(unsigned IdPlus1, unsigned W, unsigned H, const MW_DUAL_SRCSIZE *S,
+                                       unsigned N)
+{
+    if (IdPlus1 != 0) {
+        unsigned src = IdPlus1 - 1;
+        return (src != 0 && src < N && src < MW_DUAL_SOURCES_MAX && S[src].Active) ? src : 0u;
+    }
+    return MwDualSourceOfN(W, H, S, N);
+}
