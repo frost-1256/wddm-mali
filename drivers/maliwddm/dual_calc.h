@@ -512,3 +512,40 @@ MW_HC_INLINE unsigned MwDualSourceOfId(unsigned IdPlus1, unsigned W, unsigned H,
     }
     return MwDualSourceOfN(W, H, S, N);
 }
+
+/* ---- the refresh rate a primary describes ----
+ *
+ * dxgkrnl lets a source flip only to a primary whose DescribeAllocation
+ * matches the mode it has, refresh rate included: a primary that does not
+ * is created, described, turned off and destroyed again, and DWM never
+ * flips (board 2026-11-22 at 59.998 Hz against 60/1; board 2026-12-21 in
+ * Duplicate, panel and HDMI on one source). A source with one target has
+ * that target's rate. The clone's source (HdmiDuplicate) has two targets
+ * at two rates, the panel's and the second display's, and dxgkrnl's rate
+ * for the source is one of them; the driver is not told which.
+ *
+ * So memory.c MwDescribeAllocation reports, for a primary of the clone's
+ * source: the rate dxgkrnl created it with, when it is dxgkrnl's shared
+ * primary (Own); else the rate dxgkrnl last created that source's shared
+ * primary with (SrcShared); else the committed target's, the panel's.
+ * Every other source keeps the committed target's rate, as board-tested.
+ * Each argument: that rate is known (numerator and denominator not 0). */
+#define MW_DESC_REF_OWN         0u
+#define MW_DESC_REF_SRC         1u
+#define MW_DESC_REF_COMMITTED   2u
+
+MW_HC_INLINE unsigned MwDescRefPick(int Clone, int Own, int SrcShared)
+{
+    if (Clone && Own)
+        return MW_DESC_REF_OWN;
+    if (Clone && SrcShared)
+        return MW_DESC_REF_SRC;
+    return MW_DESC_REF_COMMITTED;
+}
+
+/* Two refresh rates the same (N1 / D1 == N2 / D2, denominators not 0). */
+MW_HC_INLINE int MwRefSame(unsigned long long N1, unsigned long long D1, unsigned long long N2,
+                           unsigned long long D2)
+{
+    return D1 != 0 && D2 != 0 && N1 * D2 == N2 * D1;
+}

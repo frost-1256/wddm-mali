@@ -91,6 +91,9 @@ typedef struct _MW_ALLOCATION {
     LIST_ENTRY Live;
     ULONG64 Serial;
     volatile LONG Pins;
+    /* dxgkrnl's shared primary: the refresh rate it was created with
+     * (memory.c, DescribeAllocation reports it); 0/0 for any other. */
+    ULONG RefNum, RefDen;
 } MW_ALLOCATION;
 
 /* One process's GPU memory (memory.c). Pid 0 is a free entry. */
@@ -302,6 +305,13 @@ typedef struct _MW_HDMI {
     volatile LONG PrimCreates, LastPrimWH, LastPrimPitch, Describes, LastDescWH, LastDescRef;
     volatile LONG PresentBltsH, PresentFillsH, LastPresentFlags, LastPresentDstWH, LastPresentSrcWH;
     ULONG SharedPrimRefNum, SharedPrimRefDen;
+    /* The same for each VidPN source (by its VidPnSourceId, not through
+     * the swap): the rate dxgkrnl last created that source's shared
+     * primary with, 0/0 none yet. DescRefFixes: primaries described at a
+     * rate other than the committed target's (dual_calc.h MwDescRefPick),
+     * Per_DescRefFix. */
+    ULONG PrimRefNum[MW_DUAL_SOURCES_MAX], PrimRefDen[MW_DUAL_SOURCES_MAX];
+    volatile LONG DescRefFixes;
     /* A->Fb/FbVa/FbSize change under the CPU writers that do not take
      * CopyLock (a blt present at submission, which can be above
      * PASSIVE_LEVEL, and the clear at visibility off): they count

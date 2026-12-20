@@ -451,6 +451,50 @@ static void test_source_of_id(void)
     }
 }
 
+/* Board 2026-12-21, Duplicate (HdmiDuplicate 1): the panel (60 Hz) and HDMI
+ * 2560x1440 (CVT-RB 241.5 MHz, 2720 x 1481: 59.95 Hz) on one source.
+ * dxgkrnl created the source's shared primary, described it, turned the
+ * source off and destroyed it, six times a second, and never flipped: the
+ * driver described it at the panel's rate. memory.c MwDescribeAllocation's
+ * choice, modelled: what a primary of the clone's source is described at
+ * must be what dxgkrnl created it with, whichever target that rate is. */
+static void describe(int Clone, unsigned long long OwnN, unsigned long long OwnD, unsigned long long SrcN,
+                     unsigned long long SrcD, unsigned long long ComN, unsigned long long ComD,
+                     unsigned long long *N, unsigned long long *D)
+{
+    unsigned k = MwDescRefPick(Clone, OwnN != 0 && OwnD != 0, SrcN != 0 && SrcD != 0);
+
+    *N = k == MW_DESC_REF_OWN ? OwnN : k == MW_DESC_REF_SRC ? SrcN : ComN;
+    *D = k == MW_DESC_REF_OWN ? OwnD : k == MW_DESC_REF_SRC ? SrcD : ComD;
+}
+
+static void test_desc_ref(void)
+{
+    const unsigned long long hn = 241500000ull, hd = 2720ull * 1481, pn = 60, pd = 1;
+    unsigned long long n, d;
+
+    CHECK(!MwRefSame(hn, hd, pn, pd), "the board's two rates differ (59.95 against 60)");
+    CHECK(MwRefSame(120, 2, 60, 1) && !MwRefSame(60, 0, 60, 0), "MwRefSame");
+    /* The board's sequence: commit (committed rate the panel's), then
+     * dxgkrnl's shared primary at HDMI's rate, then its description. */
+    describe(1, hn, hd, hn, hd, pn, pd, &n, &d);
+    CHECK(MwRefSame(n, d, hn, hd), "clone: the shared primary described at the rate dxgkrnl created it with");
+    describe(1, pn, pd, pn, pd, pn, pd, &n, &d);
+    CHECK(MwRefSame(n, d, pn, pd), "clone at the panel's rate: the panel's, as before");
+    /* DWM's own primaries (the UMD's, no creation rate): the source's. */
+    describe(1, 0, 0, hn, hd, pn, pd, &n, &d);
+    CHECK(MwRefSame(n, d, hn, hd), "clone, a UMD primary: the rate dxgkrnl gave the source's shared primary");
+    describe(1, 0, 0, 0, 0, pn, pd, &n, &d);
+    CHECK(MwRefSame(n, d, pn, pd), "clone, nothing known: the committed target's");
+    /* Not a clone: the committed target's, as board-tested (Extend, one
+     * display), whatever dxgkrnl passed. */
+    describe(0, hn, hd, hn, hd, pn, pd, &n, &d);
+    CHECK(MwRefSame(n, d, pn, pd), "no clone: the committed target's rate");
+    CHECK(MwDescRefPick(1, 1, 1) == MW_DESC_REF_OWN && MwDescRefPick(1, 0, 1) == MW_DESC_REF_SRC &&
+              MwDescRefPick(1, 0, 0) == MW_DESC_REF_COMMITTED && MwDescRefPick(0, 1, 1) == MW_DESC_REF_COMMITTED,
+          "MwDescRefPick's order");
+}
+
 int main(void)
 {
     test_vp2_against_vendor();
@@ -465,6 +509,7 @@ int main(void)
     test_vsync_target();
     test_bind_order();
     test_source_of_id();
+    test_desc_ref();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

@@ -268,6 +268,17 @@ static NTSTATUS NewAllocation(MW_ADAPTER *A, const MW_ALLOCATION_INFO *In, DXGK_
     alloc->Height = In->Height;
     alloc->Pitch = In->Pitch;
     alloc->Format = (D3DDDIFORMAT)In->Format;
+    /* dxgkrnl's shared primary (MwGetStandardAllocationDriverData just
+     * noted its source and rate): the rate it is for. A UMD's private data
+     * never carries MW_ALLOC_SRC_* (the UMD does not set those bits; a
+     * stray one only picks a rate dxgkrnl gave that source). */
+    if ((In->Flags & MW_ALLOC_PRIMARY) && (In->Flags & MW_ALLOC_SRC_MASK) != 0) {
+        ULONG id = ((In->Flags & MW_ALLOC_SRC_MASK) >> MW_ALLOC_SRC_SHIFT) - 1;
+        if (id < MW_DUAL_SOURCES_MAX) {
+            alloc->RefNum = A->Hdmi.PrimRefNum[id];
+            alloc->RefDen = A->Hdmi.PrimRefDen[id];
+        }
+    }
 
     /* The GPU address, for the allocation's whole life. A CSF Mali's
      * shader pointers are 64-bit: no 16 MB window for code there. */
@@ -375,6 +386,7 @@ NTSTATUS APIENTRY MwDescribeAllocation(IN_CONST_HANDLE hAdapter, DXGKARG_DESCRIB
     MW_ALLOCATION *alloc = (MW_ALLOCATION *)Arg->hAllocation;
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
     ULONG dsrc;
+    unsigned pick = MW_DESC_REF_COMMITTED;
 
     Arg->Width = alloc->Width;
     Arg->Height = alloc->Height;
@@ -389,8 +401,23 @@ NTSTATUS APIENTRY MwDescribeAllocation(IN_CONST_HANDLE hAdapter, DXGKARG_DESCRIB
      * exactly 60 (display.c TimingMadeUp), which is why 60/1 never
      * mattered there. */
     dsrc = (a != NULL && MwDualOn(a) && (alloc->Flags & MW_ALLOC_PRIMARY)) ? MwDualSourceOfAlloc(a, alloc) : 0;
+    /* HdmiDuplicate, the clone's source (two targets at two rates):
+     * dxgkrnl's own rate (dual_calc.h MwDescRefPick), the one it created
+     * this shared primary with, else the one it last created that
+     * source's shared primary with. */
+    if (a != NULL && (alloc->Flags & MW_ALLOC_PRIMARY)) {
+        ULONG vs = MwSrcIn(a, dsrc);        /* the driver's source as Windows numbers it */
+        BOOLEAN srcKnown = vs < MW_DUAL_SOURCES_MAX && a->Hdmi.PrimRefDen[vs] != 0 && a->Hdmi.PrimRefNum[vs] != 0;
+        pick = MwDescRefPick(a->Hdmi.Clone && dsrc == 0, alloc->RefDen != 0 && alloc->RefNum != 0, srcKnown);
+    }
 
-    if (dsrc != 0 && MwDualSrc(a, dsrc)->RefDen != 0) {
+    if (pick == MW_DESC_REF_OWN) {
+        Arg->RefreshRate.Numerator = alloc->RefNum;
+        Arg->RefreshRate.Denominator = alloc->RefDen;
+    } else if (pick == MW_DESC_REF_SRC) {
+        Arg->RefreshRate.Numerator = a->Hdmi.PrimRefNum[MwSrcIn(a, dsrc)];
+        Arg->RefreshRate.Denominator = a->Hdmi.PrimRefDen[MwSrcIn(a, dsrc)];
+    } else if (dsrc != 0 && MwDualSrc(a, dsrc)->RefDen != 0) {
         /* HdmiExtend: a primary of source 1's has source 1's rate
          * (source 2's: RK3588 UsbcDp). */
         Arg->RefreshRate.Numerator = MwDualSrc(a, dsrc)->RefNum;
@@ -410,6 +437,15 @@ NTSTATUS APIENTRY MwDescribeAllocation(IN_CONST_HANDLE hAdapter, DXGKARG_DESCRIB
          * (board, 2026-11-22, the level 3 run that fixed it). */
         Arg->RefreshRate.Numerator = a->TimingPixelRate;
         Arg->RefreshRate.Denominator = a->TimingTotalW * a->TimingTotalH;
+    }
+    if (a != NULL && pick != MW_DESC_REF_COMMITTED) {
+        /* Per_DescRefFix: described at dxgkrnl's rate where the committed
+         * target's differs (before 2026-12-21 the committed one was
+         * reported, and Duplicate never flipped). */
+        ULONG cn = dsrc != 0 ? MwDualSrc(a, dsrc)->RefNum : a->Hdmi.RefNum;
+        ULONG cd = dsrc != 0 ? MwDualSrc(a, dsrc)->RefDen : a->Hdmi.RefDen;
+        if (cd != 0 && !MwRefSame(Arg->RefreshRate.Numerator, Arg->RefreshRate.Denominator, cn, cd))
+            InterlockedIncrement(&a->Hdmi.DescRefFixes);
     }
     if (a != NULL && a->Hdmi.Switch) {
         InterlockedIncrement(&a->Hdmi.Describes);
@@ -437,6 +473,17 @@ NTSTATUS APIENTRY MwGetStandardAllocationDriverData(IN_CONST_HANDLE hAdapter,
         if (((MW_ADAPTER *)hAdapter)->Hdmi.Switch) {
             ((MW_ADAPTER *)hAdapter)->Hdmi.SharedPrimRefNum = Arg->pCreateSharedPrimarySurfaceData->RefreshRate.Numerator;
             ((MW_ADAPTER *)hAdapter)->Hdmi.SharedPrimRefDen = Arg->pCreateSharedPrimarySurfaceData->RefreshRate.Denominator;
+        }
+        /* Its source's rate, for the primary about to be created
+         * (NewAllocation) and for DescribeAllocation. */
+        if (Arg->pCreateSharedPrimarySurfaceData->VidPnSourceId < MW_DUAL_SOURCES_MAX) {
+            MW_HDMI *H = &((MW_ADAPTER *)hAdapter)->Hdmi;
+            ULONG vs = Arg->pCreateSharedPrimarySurfaceData->VidPnSourceId;
+            H->PrimRefDen[vs] = 0;
+            KeMemoryBarrier();
+            H->PrimRefNum[vs] = Arg->pCreateSharedPrimarySurfaceData->RefreshRate.Numerator;
+            KeMemoryBarrier();
+            H->PrimRefDen[vs] = Arg->pCreateSharedPrimarySurfaceData->RefreshRate.Denominator;
         }
         w = Arg->pCreateSharedPrimarySurfaceData->Width;
         h = Arg->pCreateSharedPrimarySurfaceData->Height;

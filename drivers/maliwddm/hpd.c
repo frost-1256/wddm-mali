@@ -470,7 +470,7 @@ static void Snapshot(MW_ADAPTER *A, PCWSTR Prefix)
         L"Blts", L"Fills", L"LastPresent", L"LastPresentSrc", L"LastPresentDst", L"Ref", L"SharedRef",
         L"ToFbFrom", L"FbSkips", L"VisOff1Ms", L"VisOff2Ms", L"VisOff3Ms", L"VisOff4Ms", L"VisOffN",
         L"Mmu0", L"Mmu1", L"Fault", L"Faults", L"PagingOffs",
-        L"Fixes", L"Fault0", L"Fault0St", L"Fault0Pte", L"FaultPte", L"Ms" };
+        L"Fixes", L"Fault0", L"Fault0St", L"Fault0Pte", L"FaultPte", L"DescRefFix", L"Ms" };
     ULONG v[ARRAYSIZE(names)], fault = 0, k = 0;
     WCHAR buf[48];
     UNICODE_STRING us;
@@ -535,6 +535,7 @@ static void Snapshot(MW_ADAPTER *A, PCWSTR Prefix)
     v[k++] = A->ScanFault0Status;
     v[k++] = A->ScanFault0Pte;
     v[k++] = A->ScanFaultPte;
+    v[k++] = (ULONG)H->DescRefFixes;
     v[k++] = (ULONG)(KeQueryInterruptTime() / 10000);
     for (ULONG i = 0; i < k; i++) {
         RtlInitEmptyUnicodeString(&us, buf, sizeof(buf));
@@ -2514,6 +2515,18 @@ static NTSTATUS DpDualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const
     return STATUS_SUCCESS;
 }
 
+/* A timing's refresh rate in Hz * 100, as the snapshots' Per_Ref. */
+static ULONG RefHz100(MW_ADAPTER *A, const MW_TIMING *T)
+{
+    D3DKMDT_VIDEO_SIGNAL_INFO sig;
+
+    if (T == NULL)
+        return 0;
+    RtlZeroMemory(&sig, sizeof(sig));
+    Signal(A, T, &sig);
+    return sig.VSyncFreq.Denominator ? (ULONG)(sig.VSyncFreq.Numerator * 100ull / sig.VSyncFreq.Denominator) : 0;
+}
+
 /* CommitVidPn with HdmiExtend. Trace: Dual_Commits, Dual_Commit (source 0's
  * target << 24 | source 1's << 16 | panel's port before << 8 | after),
  * Dual_Steps (dual_calc.h's steps, a nibble each), Dual_Step, Dual_Bind0/1,
@@ -2529,6 +2542,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         UINT W, H, Deg;
         MW_TIMING T;
         BOOLEAN Clone;          /* HdmiDuplicate: the second display of a clone, no source of its own */
+        ULONG Imp;              /* the path's ImportanceOrdinal (Dup_Primary) */
     } use[MW_DUAL_SOURCES_MAX];
     MW_DUAL_PATH p[MW_DUAL_SOURCES_MAX];
     mwh_u8 order[MW_DUAL_SOURCES_MAX];
@@ -2536,7 +2550,8 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     ULONG n = 0, before = H->PanelVp, after, hdmiSrc = 0, nsrc = H->Sources3 ? 3u : MW_DUAL_SOURCES, dual;
     ULONG cs, cloneTgt = MW_DUAL_NONE, prevClone = H->Clone ? H->CloneTgt : MW_DUAL_NONE;
     BOOLEAN panelOn = FALSE, hdmiOn = FALSE, bad = FALSE, clone = FALSE;
-    const MW_TIMING *hdmiT = NULL, *dpT = NULL, *cloneT = NULL;
+    const MW_TIMING *hdmiT = NULL, *dpT = NULL, *cloneT = NULL, *clonePanelT = NULL;
+    ULONG cloneImp = 0;
     UINT panelW = 0, panelH = 0, panelDeg = 0;
     MW_R88_SCL scl = { 0 };
     NTSTATUS st;
@@ -2581,6 +2596,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
                     use[n].Src = MwDualSwapSrc(H->SrcSwapNext, path->VidPnSourceId);
                     use[n].Tgt = path->VidPnTargetId;
                     use[n].Clone = scaled;
+                    use[n].Imp = (ULONG)path->ImportanceOrdinal;
                     use[n].W = scaled ? m[t].HDisplay : w;
                     use[n].H = scaled ? m[t].VDisplay : h;
                     use[n].Deg = MwPathDegrees(path->ContentTransformation.Rotation);
@@ -2605,7 +2621,10 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         if (use[i].Clone) {
             cloneTgt = use[i].Tgt;
             cloneT = &use[i].T;
+            cloneImp |= (use[i].Imp & 0xFF) << 8;
         } else {
+            clonePanelT = &use[i].T;
+            cloneImp |= use[i].Imp & 0xFF;
             panelW = use[i].W;
             panelH = use[i].H;
             panelDeg = use[i].Deg;
@@ -2720,8 +2739,16 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         else
             DualBind(A, s, use[i].Tgt, use[i].W, use[i].H, &use[i].T, use[i].Deg);
     }
-    if (clone)
+    if (clone) {
         CloneStart(A, cloneTgt, cloneT, panelW, panelH, &scl);
+        /* The clone's two refresh rates (Hz * 100: the second display's
+         * << 16 | the panel's) and its paths' importance (the second
+         * display's << 8 | the panel's, 1 D3DKMDT_VPPI_PRIMARY): dxgkrnl's
+         * rate for the source is one of the two (memory.c
+         * MwDescribeAllocation, Per_SharedRef). */
+        MwLog(A, L"Dup_Ref", RefHz100(A, cloneT) << 16 | (RefHz100(A, clonePanelT) & 0xFFFF));
+        MwLog(A, L"Dup_Primary", cloneImp);
+    }
     Baseline(A);
     MwLog(A, L"Dual_CommitStatus", 0);
     MwLog(A, L"CommitStatus", 0);

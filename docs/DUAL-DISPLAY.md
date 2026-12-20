@@ -107,9 +107,16 @@ panel), so every flip of the panel's source is copied (scan-out is off for
 it) and also written upright into the second display's framebuffer
 (`MwHpdCloneCopy`). Only timings the window can scale the panel's desktop
 to in every orientation are offered for the second display. Blt presents
-without a flip reach it at the next flip. Trace: `Dup_Setting`,
+without a flip reach it at the next flip. The source has two targets at
+two refresh rates; a primary of it describes the rate dxgkrnl created its
+shared primary with, not the panel's (otherwise dxgkrnl never lets the
+source flip: both screens black, `Per_PrimCreates` and `Per_VisOff`
+climbing). Trace: `Dup_Setting`,
 `Dup_Commit` (the second display's target, 0xFF none), `Dup_Size`,
-`Dup_Win`, `Dup_Copies`, `Dup_Skips`, `R88_CloneWin`. Board test:
+`Dup_Win`, `Dup_Copies`, `Dup_Skips`, `R88_CloneWin`, `Dup_Ref` (Hz x 100:
+second display << 16 | panel), `Dup_Primary` (path importance, second
+display << 8 | panel; 1 primary), `Per_SharedRef`, `Per_LastDescRef`,
+`Per_DescRefFix`. Board test:
 [DUPLICATE-RK3588-TEST.zh.md](DUPLICATE-RK3588-TEST.zh.md).
 
 ## Trace values
