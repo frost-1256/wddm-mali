@@ -208,6 +208,50 @@ int main(void)
         CHECK(!MwR88DualWin(MW_DUAL_HDMI, MW_PANEL_VP2, 2, 4, &dw), "HDMI without a window: none");
     }
 
+    /* ---- HdmiDuplicate: letterbox scaling (vop2_setup_scale) ---- */
+    {
+        MW_R88_SCL c;
+        unsigned w = 0, h = 0;
+
+        /* vop2_scale_factor, by hand: DIV_ROUND_UP((src - 1) << shift, dst - 1) - 1. */
+        CHECK(MwR88SclFactor(800, 1440) == 0x8E24 && MwR88SclFactor(1280, 2304) == 0x8E2C, "up factors");
+        CHECK(MwR88SclFactor(1280, 1080) == 0x12F7 && MwR88SclFactor(800, 674) == 0x12FE, "down factors");
+        CHECK(MwR88SclFactor(1280, 1280) == 0 && MwR88SclFactor(5, 1) == 0xFFFF, "none, degenerate");
+        /* The panel turned to landscape, 1280x800 (16:10), on 2560x1440 (16:9): full height. */
+        MwR88CloneSize(800, 1280, 90, &w, &h);
+        CHECK(w == 1280 && h == 800, "rotated desktop");
+        CHECK(MwR88CloneScale(1280, 800, 2560, 1440, &c) && c.W == 2304 && c.H == 1440 && c.X == 128 && c.Y == 0,
+              "1280x800 on 1440p: %ux%u at %u,%u", c.W, c.H, c.X, c.Y);
+        CHECK(c.ActInfo == ((799u << 16) | 1279) && c.DspInfo == ((1439u << 16) | 2303) && c.DspSt == 128,
+              "1280x800 on 1440p registers");
+        CHECK(c.SclFactor == (0x8E24u << 16 | 0x8E2C) && c.SclCtrl == (1u | 2u << 2 | 1u << 4 | 1u << 6),
+              "up both ways, bicubic across, bilinear down: 0x%x", c.SclCtrl);
+        /* Portrait 800x1280 on 1920x1080: down both ways, bars at the sides. */
+        CHECK(MwR88CloneScale(800, 1280, 1920, 1080, &c) && c.W == 674 && c.H == 1080 && c.X == 623 && c.Y == 0,
+              "800x1280 on 1080p: %ux%u at %u,%u", c.W, c.H, c.X, c.Y);
+        CHECK(c.SclFactor == (0x12F7u << 16 | 0x12FE) && c.SclCtrl == (2u | 1u << 2 | 2u << 4 | 1u << 6),
+              "down both ways, bilinear: 0x%x", c.SclCtrl);
+        /* Same shape: the whole screen. */
+        CHECK(MwR88CloneScale(1280, 800, 1920, 1200, &c) && c.W == 1920 && c.H == 1200 && c.X == 0 && c.Y == 0,
+              "16:10 on 16:10");
+        /* Limits: 2x down or more, more than 8x up. */
+        CHECK(!MwR88CloneScale(800, 1280, 800, 600, &c), "1280 to 600 lines is 2x down: refused");
+        CHECK(!MwR88CloneScale(160, 100, 1920, 1200, &c), "12x up refused");
+        CHECK(MwR88CloneScale(1280, 800, 3840, 2160, &c) && c.W == 3456 && c.H == 2160, "4K: 3456x2160");
+        /* Every orientation of the panel on the usual monitors fits. */
+        {
+            static const unsigned mon[][2] = { { 1280, 720 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 },
+                                               { 1920, 1200 }, { 1024, 768 } };
+            for (unsigned i = 0; i < sizeof(mon) / sizeof(mon[0]); i++)
+                for (unsigned d = 0; d < 360; d += 90) {
+                    MwR88CloneSize(800, 1280, d, &w, &h);
+                    CHECK(MwR88CloneScale(w, h, mon[i][0], mon[i][1], &c) && c.X + c.W <= mon[i][0] &&
+                              c.Y + c.H <= mon[i][1] && (c.W == mon[i][0] || c.H == mon[i][1]),
+                          "panel at %u on %ux%u", d, mon[i][0], mon[i][1]);
+                }
+        }
+    }
+
     printf("%d checks, %d failed -> %s\n", checks, fails, fails ? "FAIL" : "PASS");
     return fails != 0;
 }

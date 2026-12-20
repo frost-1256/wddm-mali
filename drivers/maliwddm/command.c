@@ -1368,6 +1368,7 @@ static void ShowPrimary(MW_ADAPTER *A, MW_ALLOCATION *P)
                 return;
             }
             MwRotCopy(deg, A->FbVa, (long)A->Fb.Pitch, sw, sh, src, (long)rp, 0, 0, &l);
+            MwHpdCloneCopy(A, P, src);      /* HdmiDuplicate's second display */
             A->RotFlipCopies++;
             A->FlipCopies++;
             A->LastPath = 3;
@@ -1403,6 +1404,7 @@ static void ShowPrimary(MW_ADAPTER *A, MW_ALLOCATION *P)
             RtlCopyMemory(A->FbVa + (SIZE_T)y * A->Fb.Pitch, src + (SIZE_T)y * pitch, (SIZE_T)w * 4);
         PtAfter(A, A->FbVa, (LONG)A->Fb.Pitch, &r);
     }
+    MwHpdCloneCopy(A, P, src);              /* HdmiDuplicate's second display */
     A->FlipCopies++;
     A->LastPath = 2;
     MwTickAdd(&A->FlipCopyTicks, &A->FlipCopyMaxTicks, t0);

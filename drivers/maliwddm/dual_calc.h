@@ -447,3 +447,23 @@ MW_HC_INLINE unsigned MwDualSourceOfN(unsigned W, unsigned H, const MW_DUAL_SRCS
         }
     return hits == 1 ? hit : 0u;
 }
+
+/* ---- HdmiDuplicate (RK3588): one source on the panel and one more ----
+ *
+ * The clone MwDualCheck refuses, allowed when it is exactly the panel and
+ * one other target on one source, that other path not rotated (it shows
+ * the desktop upright, scaled: rk3588_hdmi_calc.h MwR88CloneScale). */
+MW_HC_INLINE int MwDualCloneOk(const MW_DUAL_PATH *P, unsigned N)
+{
+    unsigned panel;
+
+    if (N != 2 || P[0].Src != P[1].Src || P[0].Tgt == P[1].Tgt)
+        return 0;
+    if (P[0].Tgt == MW_DUAL_PANEL)
+        panel = 0;
+    else if (P[1].Tgt == MW_DUAL_PANEL)
+        panel = 1;
+    else
+        return 0;
+    return P[panel ^ 1].RotIdentity != 0;
+}

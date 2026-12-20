@@ -995,6 +995,8 @@ NTSTATUS APIENTRY MwUpdateActiveVidPnPresentPath(IN_CONST_HANDLE hAdapter,
 
     if (MwSrcIn(dev, Arg->VidPnPresentPathInfo.VidPnSourceId) != 0)
         return STATUS_SUCCESS;          /* the panel's source is the driver's 0 wherever Windows put it */
+    if (dev->Hdmi.Clone && Arg->VidPnPresentPathInfo.VidPnTargetId != MW_DUAL_PANEL)
+        return STATUS_SUCCESS;          /* HdmiDuplicate: the second display's path is never rotated */
     if (deg == ~0u && r != D3DKMDT_VPPR_UNINITIALIZED && r != D3DKMDT_VPPR_NOTSPECIFIED &&
         r != D3DKMDT_VPPR_UNPINNED) {
         MwLog(dev, L"Fail_UpdatePathRotation", (ULONG)r);
@@ -1011,6 +1013,7 @@ NTSTATUS APIENTRY MwUpdateActiveVidPnPresentPath(IN_CONST_HANDLE hAdapter,
             return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
     SetRotation(dev, deg, L"UpdatePathRotation");
+    MwHpdCloneRotated(dev);             /* HdmiDuplicate: the second display's picture turns too */
     return STATUS_SUCCESS;
 }
 

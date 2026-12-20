@@ -437,6 +437,10 @@ void MwScanToFb(MW_ADAPTER *A)
  * turn it (MwFlipDegrees): the window cannot rotate, and the copy does. */
 ULONG MwScanWhy(MW_ADAPTER *A, MW_ALLOCATION *P)
 {
+    /* HdmiDuplicate: every flip of the panel's source is copied, so that
+     * the second display gets its copy too (hpd.c MwHpdCloneCopy). */
+    if (A->Hdmi.Clone)
+        return MW_SCAN_WHY_OFF;
     if (!A->ScanOn || !A->ScanPaging)
         return MW_SCAN_WHY_OFF;
     if (P == NULL || P->ScanIova == 0 || !P->Mapped)

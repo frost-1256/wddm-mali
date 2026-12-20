@@ -367,6 +367,26 @@ static void test_rk3588_topologies(void)
     CHECK(tried == 4, "tried %u", tried);
 }
 
+static void test_clone(void)
+{
+    MW_DUAL_PATH c[2] = { { 0, MW_DUAL_PANEL, 0 }, { 0, MW_DUAL_HDMI, 1 } };
+
+    CHECK(MwDualCheck(c, 2, 3) == MW_DUAL_CLONE && MwDualCloneOk(c, 2), "panel rotated + HDMI on source 0");
+    c[0].Src = c[1].Src = 1;
+    CHECK(MwDualCloneOk(c, 2), "on source 1 too");
+    c[1].Tgt = 2;
+    CHECK(MwDualCloneOk(c, 2), "panel + DP");
+    c[1].RotIdentity = 0;
+    CHECK(!MwDualCloneOk(c, 2), "the second display rotated: refused");
+    c[1].RotIdentity = 1;
+    c[1].Src = 0;
+    CHECK(!MwDualCloneOk(c, 2), "two sources: not a clone");
+    c[1].Src = 1;
+    c[0].Tgt = MW_DUAL_HDMI;
+    CHECK(!MwDualCloneOk(c, 2), "HDMI + DP without the panel: refused");
+    CHECK(!MwDualCloneOk(c, 1), "one path");
+}
+
 static void test_source_of(void)
 {
     MW_DUAL_SRCSIZE s[2] = { { 1, 800, 1280 }, { 1, 2560, 1440 } };
@@ -392,6 +412,7 @@ int main(void)
     test_windows();
     test_swap_src();
     test_rk3588_topologies();
+    test_clone();
     test_source_of();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;

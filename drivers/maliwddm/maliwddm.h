@@ -368,6 +368,21 @@ typedef struct _MW_HDMI {
      * with source 0 inside the driver (MwSrcIn), so that the panel always
      * has source 0's rotation, copies and presents. 0: no swap. */
     ULONG SrcSwap, SrcSwapNext;
+    /* HdmiDuplicate (RK3588 with the panel, default 0): Duplicate, the
+     * panel and HDMI or DP on one source. Clone while it runs: CloneTgt
+     * shows the panel's desktop upright (CloneW x CloneH, copied by
+     * MwHpdCloneCopy into CloneVa, CloneFbPitch bytes a line) scaled by
+     * its window (CloneScl) to CloneT. */
+    BOOLEAN DupSetting;
+    volatile BOOLEAN Clone;
+    ULONG CloneTgt;
+    UINT CloneW, CloneH, ClonePanelW, ClonePanelH;
+    PUCHAR CloneVa;
+    ULONG ClonePa, CloneFbPitch;
+    SIZE_T CloneBytes;
+    MW_TIMING CloneT;
+    MW_R88_SCL CloneScl;
+    volatile LONG CloneCopies, CloneSkips;
     ULONG LastRotOffer;         /* Dual_RotOffer, logged when it changes */
     PUCHAR R88Ctl[2], R88Phy[2], R88PhyGrf[2], R88VopGrf;
     struct {
@@ -1088,6 +1103,11 @@ BOOLEAN MwScanUsable(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
 #define MW_SCAN_WHY_SIZE        4   /* HdmiHpd 3: entered, but not the size VP0 shows now */
 void MwHpdBlackEvent(MW_ADAPTER *A, LONG Why);
 void MwHpdChildPower(MW_ADAPTER *A, ULONG Uid, BOOLEAN On);
+/* HdmiDuplicate (hpd.c): the second display's copy of a source-0 flip
+ * (command.c, CopyLock held), and a rotation changed without a commit
+ * (display.c). */
+void MwHpdCloneCopy(MW_ADAPTER *A, struct _MW_ALLOCATION *P, const UCHAR *Src);
+void MwHpdCloneRotated(MW_ADAPTER *A);
 BOOLEAN MwHpdFbEnter(MW_ADAPTER *A);
 void MwHpdFbLeave(MW_ADAPTER *A);
 ULONG MwScanWhy(MW_ADAPTER *A, struct _MW_ALLOCATION *P);
@@ -1164,6 +1184,7 @@ BOOLEAN MwR88PanelTiming(MW_ADAPTER *A, MW_TIMING *T);
  * off, and a target's window (MwR88DualWin). */
 void MwR88PanelWindow(MW_ADAPTER *A, BOOLEAN On);
 int MwR88Win(MW_ADAPTER *A, ULONG Target, MW_DUAL_WIN *W);
+void MwR88CloneWin(MW_ADAPTER *A, ULONG Tgt, const MW_R88_SCL *S, UINT W, UINT H, ULONG Fb, ULONG Pitch);
 void MwR88Readback(MW_ADAPTER *A, PCWSTR Prefix);
 NTSTATUS MwR68Map(MW_ADAPTER *A);
 void MwR68Unmap(MW_ADAPTER *A);

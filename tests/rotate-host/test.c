@@ -143,6 +143,29 @@ static void points(unsigned Deg, unsigned W, unsigned H)
     free(seen);
 }
 
+/* HdmiDuplicate (hpd.c MwHpdCloneCopy): a panel framebuffer turned Deg
+ * from the desktop is turned back by MwRotCopy at (360 - Deg) % 360 with
+ * the desktop as the "framebuffer": every pixel comes back where it was. */
+static void inverse(unsigned Deg, unsigned W, unsigned H)
+{
+    unsigned lw, lh, inv = (360 - Deg) % 360, iw, ih;
+    MwRotLogicalSize(Deg, W, H, &lw, &lh);
+    unsigned *desk = malloc((size_t)lw * lh * 4), *fb = malloc((size_t)W * H * 4), *back = malloc((size_t)lw * lh * 4);
+    MW_ROT_RECT l = { 0, 0, (long)lw, (long)lh }, f = { 0, 0, (long)W, (long)H };
+
+    for (unsigned i = 0; i < lw * lh; i++)
+        desk[i] = 0x01000000u + i;
+    MwRotCopy(Deg, (unsigned char *)fb, (long)W * 4, W, H, (const unsigned char *)desk, (long)lw * 4, 0, 0, &l);
+    MwRotLogicalSize(inv, lw, lh, &iw, &ih);
+    CHECK(iw == W && ih == H, "inverse sizes deg %u", Deg);
+    memset(back, 0, (size_t)lw * lh * 4);
+    MwRotCopy(inv, (unsigned char *)back, (long)lw * 4, lw, lh, (const unsigned char *)fb, (long)W * 4, 0, 0, &f);
+    CHECK(memcmp(back, desk, (size_t)lw * lh * 4) == 0, "deg %u fb %ux%u: turned back differs", Deg, W, H);
+    free(desk);
+    free(fb);
+    free(back);
+}
+
 int main(void)
 {
     static const unsigned degs[] = { 0, 90, 180, 270 };
@@ -170,6 +193,10 @@ int main(void)
                 one(deg, fbs[f].W, fbs[f].H, fbs[f].Pitch, &rc, rand() % 4, rand() % 4);
             }
         }
+    }
+    for (unsigned d = 0; d < 360; d += 90) {
+        inverse(d, 800, 1280);
+        inverse(d, 40, 24);
     }
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;

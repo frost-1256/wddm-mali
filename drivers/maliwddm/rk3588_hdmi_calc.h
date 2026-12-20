@@ -531,3 +531,92 @@ MW_HC_INLINE int MwR88DualWin(unsigned Target, unsigned PanelVp, unsigned FwWin,
     W->CfgDone = MwCfgDone(vp);
     return 1;
 }
+
+/* ---- HdmiDuplicate: the panel's desktop on the second display ----
+ *
+ * Duplicate (one VidPN source, the panel and HDMI or DP) on the RK3588:
+ * the second display shows the desktop the panel shows, upright (an
+ * unrotated copy, hpd.c MwHpdCloneCopy), as large as it fits with its
+ * shape kept, in the middle, black around (letterbox). Its window scales
+ * it (mainline vop2_setup_scale for an Esmart window): SCL_FACTOR_YRGB
+ * from vop2_scale_factor, the modes and filters in SCL_CTRL (hor mode 1:0,
+ * hor filter 3:2, ver mode 5:4, ver filter 7:6: up 1, down 2; filters up
+ * bicubic 2 across, bilinear 1 down the screen, down bilinear 1). Only up
+ * to 8 times up (max_upscale_factor 8) and less than 2 times down (no
+ * VSD_GT2/GT4 pre-scale), so REGION0_CTRL never changes. */
+typedef struct _MW_R88_SCL {
+    unsigned X, Y, W, H;                /* where the picture is on the screen */
+    mwh_u32 ActInfo, DspInfo, DspSt, SclFactor, SclCtrl;
+} MW_R88_SCL;
+
+/* vop2_scale_factor: 0 for no scaling, else
+ * DIV_ROUND_UP((src - 1) << shift, dst - 1) - 1, shift 12 down, 16 up. */
+MW_HC_INLINE mwh_u32 MwR88SclFactor(unsigned Src, unsigned Dst)
+{
+    unsigned long long f;
+    unsigned shift;
+
+    if (Src == Dst)
+        return 0;
+    if (Dst < 2)
+        return 0xFFFF;
+    if (Src < 2)
+        return 0;
+    shift = Src > Dst ? 12 : 16;
+    f = (((unsigned long long)(Src - 1) << shift) + (Dst - 2)) / (Dst - 1) - 1;
+    return f > 0xFFFF ? 0xFFFF : (mwh_u32)f;
+}
+
+/* scl_get_scl_mode */
+MW_HC_INLINE unsigned MwR88SclMode(unsigned Src, unsigned Dst)
+{
+    return Src < Dst ? 1u : Src > Dst ? 2u : 0u;
+}
+
+/* A W x H picture letterboxed on an Sw x Sh screen. 0 when the window
+ * cannot (more than 8 times up, 2 times down or more). */
+MW_HC_INLINE int MwR88CloneScale(unsigned W, unsigned H, unsigned Sw, unsigned Sh, MW_R88_SCL *O)
+{
+    unsigned dw, dh, hm, vm;
+
+    if (W < 2 || H < 2 || Sw < 2 || Sh < 2 || W > 0xFFFF || H > 0xFFFF)
+        return 0;
+    if ((unsigned long long)W * Sh >= (unsigned long long)H * Sw) {
+        dw = Sw;                                        /* full width, bars above and below */
+        dh = (unsigned)(((unsigned long long)H * Sw + W / 2) / W);
+    } else {
+        dh = Sh;                                        /* full height, bars at the sides */
+        dw = (unsigned)(((unsigned long long)W * Sh + H / 2) / H);
+    }
+    if (dw > Sw) dw = Sw;
+    if (dh > Sh) dh = Sh;
+    if (dw < Sw) dw &= ~1u;                             /* even, as scale-down wants (vop2_setup_scale) */
+    if (dh < Sh) dh &= ~1u;
+    if (dw < 2 || dh < 2 || dw > W * 8 || dh > H * 8 || W >= dw * 2 || H >= dh * 2)
+        return 0;
+    hm = MwR88SclMode(W, dw);
+    vm = MwR88SclMode(H, dh);
+    O->W = dw;
+    O->H = dh;
+    O->X = (Sw - dw) / 2;
+    O->Y = (Sh - dh) / 2;
+    O->ActInfo = (mwh_u32)(H - 1) << 16 | (W - 1);
+    O->DspInfo = (mwh_u32)(dh - 1) << 16 | (dw - 1);
+    O->DspSt = (mwh_u32)O->Y << 16 | O->X;
+    O->SclFactor = MwR88SclFactor(H, dh) << 16 | MwR88SclFactor(W, dw);
+    O->SclCtrl = hm | (hm == 1 ? 2u : 1u) << 2 | vm << 4 | 1u << 6;
+    return 1;
+}
+
+/* The desktop the panel shows, as the second display shows it: the
+ * panel's source mode turned by the panel path's rotation. */
+MW_HC_INLINE void MwR88CloneSize(unsigned PanelW, unsigned PanelH, unsigned Deg, unsigned *W, unsigned *H)
+{
+    if (Deg == 90 || Deg == 270) {
+        *W = PanelH;
+        *H = PanelW;
+    } else {
+        *W = PanelW;
+        *H = PanelH;
+    }
+}
