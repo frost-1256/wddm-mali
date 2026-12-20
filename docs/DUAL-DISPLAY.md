@@ -94,6 +94,24 @@ Trace: `R88_HdmiVp` (0 with HdmiExtend), `R88_LayerSel`, `R88_DualWin`,
 free Esmart), `R88_Mix`, `R88_MixWait`, `R88_ParkHold`, `R88_PanelWin`,
 with the `Dual_*` values below.
 
+## Duplicate with the panel (RK3588, HdmiDuplicate)
+
+`HdmiDuplicate` 1 (default 0, not yet run on a board) lets Win+P
+"Duplicate" put the panel and HDMI or DP on one source. The source is the
+panel's (its mode and rotation); the second display keeps its own timing
+and shows the desktop upright and letterboxed, black around. Its window
+(Esmart0 on VP0, or Esmart1 on VP1 for DP) scales with mainline's
+`vop2_setup_scale` values (`MwR88CloneScale`: up to 8x up, under 2x down).
+The window cannot read the panel's buffer (the desktop turned for the
+panel), so every flip of the panel's source is copied (scan-out is off for
+it) and also written upright into the second display's framebuffer
+(`MwHpdCloneCopy`). Only timings the window can scale the panel's desktop
+to in every orientation are offered for the second display. Blt presents
+without a flip reach it at the next flip. Trace: `Dup_Setting`,
+`Dup_Commit` (the second display's target, 0xFF none), `Dup_Size`,
+`Dup_Win`, `Dup_Copies`, `Dup_Skips`, `R88_CloneWin`. Board test:
+[DUPLICATE-RK3588-TEST.zh.md](DUPLICATE-RK3588-TEST.zh.md).
+
 ## Trace values
 
 Under `Device Parameters\maliwddm`, with those in [HDMI-HPD.md](HDMI-HPD.md):
