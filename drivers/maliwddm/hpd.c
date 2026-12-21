@@ -2575,7 +2575,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     mwh_u8 order[MW_DUAL_SOURCES_MAX];
     MW_TIMING m[MW_HDMI_MODES];
     ULONG n = 0, before = H->PanelVp, after, hdmiSrc = 0, nsrc = H->Sources3 ? 3u : MW_DUAL_SOURCES, dual;
-    ULONG cs, cloneTgt = MW_DUAL_NONE, prevClone = H->Clone ? H->CloneTgt : MW_DUAL_NONE;
+    ULONG cs, cloneTgt = MW_DUAL_NONE, prevClone = H->CloneWinOn ? H->CloneTgt : MW_DUAL_NONE;
     BOOLEAN panelOn = FALSE, hdmiOn = FALSE, bad = FALSE, clone = FALSE;
     const MW_TIMING *hdmiT = NULL, *dpT = NULL, *cloneT = NULL, *clonePanelT = NULL;
     ULONG cloneImp = 0;
@@ -2759,6 +2759,10 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
             CloneBlack(A, prevClone, &H->CloneT);
             MwLog(A, L"Dup_Parked", prevClone);
         }
+        /* Windows commits with no path in between (the copies stopped,
+         * H->Clone FALSE): CloneWinOn, not Clone, says the window is
+         * still the clone's. */
+        H->CloneWinOn = FALSE;
     }
 
     /* The sources onto their targets: a source without a path is off (the
@@ -3136,6 +3140,7 @@ static void CloneStart(MW_ADAPTER *A, ULONG Tgt, const MW_TIMING *T, UINT PW, UI
     MwR88CloneWin(A, Tgt, S, 0, 0, pa, w * 4);
     InterlockedExchange(&H->Busy, 0);
     Unlock(&H->HwLock);
+    H->CloneWinOn = TRUE;
     CloneSet(A, TRUE);
     InterlockedExchange(&A->ShownSeq, A->FlipSeq - 1);
     MwLog(A, L"Dup_Size", (ULONG)w << 16 | h);

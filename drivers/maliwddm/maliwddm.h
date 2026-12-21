@@ -409,6 +409,7 @@ typedef struct _MW_HDMI {
     BOOLEAN DupSetting;
     volatile BOOLEAN Clone;
     ULONG CloneTgt;
+    BOOLEAN CloneWinOn;         /* CloneTgt's window still scales the clone (CloneStart until unscaled) */
     UINT CloneW, CloneH, ClonePanelW, ClonePanelH;
     PUCHAR CloneVa;
     ULONG ClonePa, CloneFbPitch;
