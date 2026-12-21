@@ -77,6 +77,15 @@ needed: the user-mode driver has the C runtime linked in.
 
 Everything is built in GitHub CI; there is no local Windows toolchain.
 
+## Other RK3588 boards
+
+The TaishanPi 4M is the only RK3588 board this is tested on, but the driver
+is not tied to it. The firmware has to power the GPU and describe it in ACPI
+as `RKCP7410`, as [our edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588)
+does for the 4M. If something breaks on your board, open an issue with the
+board, the Windows build and the driver version. Pull requests are welcome
+and are merged with you as the author.
+
 ## Hardware
 
 | | |
