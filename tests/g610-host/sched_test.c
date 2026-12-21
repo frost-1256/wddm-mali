@@ -754,6 +754,24 @@ static void test_isolate_lanes(void)
     CHECK_EQ(csf_wddm_gen(&t.w, &dev_d), 2);
     CHECK_EQ(csf_wddm_gen(&t.w, &dev_b), 1);
     CHECK_EQ(t.w.reset_gen, 0);
+    /* b's job hangs, dwm's is running: b's packet is named, both start again. */
+    gated.gen = 1 + 1;
+    CHECK_EQ(csf_wddm_submit_full(&t.w, 13, 0, &dev_b, NULL, &gated, 1), 0);
+    gated.gen = 2 + 1;
+    CHECK_EQ(csf_wddm_submit_full(&t.w, 14, 1, &dev_d, NULL, &gated, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);
+    CHECK_EQ(csf_wddm_reset_engine(&t.w, &aborted), 0);
+    CHECK_EQ(aborted, 13);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_b), 2);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_d), 3);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_a), 1);
+    CHECK_EQ(t.w.reset_gen, 0);
+    /* dwm's packet as dxgkrnl submits it again: stale, it runs nothing. */
+    word[1] = 0;
+    word[8] = 2;
+    CHECK_EQ(csf_wddm_submit_full(&t.w, 15, 1, &dev_d, NULL, &gated, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 1000), 15);
+    CHECK_EQ(word[1], 0);
     alloc_free(&t, &cs);
     alloc_free(&t, &data);
     stop(&t);
