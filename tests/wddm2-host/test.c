@@ -487,6 +487,12 @@ int main(void)
     check_segment_pass();
     check_per_node();
     check_fallback();
+    /* The RK3588's own default (Mw2DefaultFor): elsewhere the common one;
+     * on the RK3588 a version this driver knows, 2.0 until the 2.4 probe
+     * confirmed on a 4M. */
+    CHECK(Mw2DefaultFor(0) == MW2_WDDM_DEFAULT, "not an RK3588: the common default");
+    CHECK(Mw2DefaultFor(1) == MW2_WDDM_2_0 || Mw2DefaultFor(1) == MW2_WDDM_2_4, "the RK3588: 2.0 or 2.4");
+    CHECK(Mw2DefaultFor(1) == MW2_WDDM_2_0, "the RK3588 stays at 2.0 until a board run of WddmProbe 0x2400");
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

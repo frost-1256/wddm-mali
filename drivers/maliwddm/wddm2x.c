@@ -400,13 +400,16 @@ NTSTATUS APIENTRY MwCalibrateGpuClock(IN_CONST_HANDLE hAdapter, IN UINT32 NodeOr
     return STATUS_SUCCESS;
 }
 
-/* "Stable power" for profiling: the clock is fixed already (GpuClk, set
- * once at StartDevice; no DVFS here), so there is nothing to pin. */
+/* "Stable power" for profiling. The RK3576's and the RK3566's clocks are
+ * fixed already (GpuClk, set once at StartDevice), so there is nothing to
+ * pin; the RK3588 with GpuDvfs pins its highest step at or below 600 MHz
+ * (r88dvfs.c), under the temperature and cooling caps. */
 VOID APIENTRY MwSetStablePowerState(IN_CONST_HANDLE hAdapter, const DXGKARG_SETSTABLEPOWERSTATE *Arg)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    if (Arg != NULL)
+    if (Arg != NULL) {
         InterlockedExchange(&StablePowerOn, Arg->Enabled ? 1 : 0);
+        MwR88DvfsStable((MW_ADAPTER *)hAdapter, Arg->Enabled ? TRUE : FALSE);
+    }
 }
 
 /* ---- a path's rotation, past path-independent rotation ----

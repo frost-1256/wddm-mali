@@ -172,6 +172,8 @@ jobs:
         run: make -C tests/gpuclk-host run
       - name: maliwddm's temperature and clock for Task Manager (perfdata_calc.h)
         run: make -C tests/perfdata-host run
+      - name: maliwddm's RK3588 GPU clock at run time, GpuDvfs (r88dvfs_calc.h)
+        run: make -C tests/r88dvfs-host run
       - name: maliwddm's source modes and VOP2 window scaling (scale.h)
         run: make -C tests/modes-host run
       - name: maliwddm's two displays at once, HdmiExtend (dual_calc.h)
@@ -182,6 +184,8 @@ jobs:
         run: make -C tests/rk3568-host run
       - name: maliwddm's RK3588 HDMI hot-plug (rk3588_hdmi_calc.h)
         run: make -C tests/rk3588-host run
+      - name: maliwddm's VOP2 hardware cursor and gamma LUT (vop2x_calc.h)
+        run: make -C tests/vop2x-host run
       - name: the UMD's video backend and the VDPU383 register builders, fake decoder, against vdpu383test's registers (video/vdec.c)
         run: make -C tests/vdec-host run
       - name: g610probe's core and malicsf (the M3 kernel driver) against the real arch10.8 mali_csffw.bin and a simulated Mali-G610

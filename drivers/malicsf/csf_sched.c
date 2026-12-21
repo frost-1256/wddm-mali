@@ -598,8 +598,11 @@ static int csg_request(struct csf_dev *d, u32 slot, u32 state, int endpoint)
     u32 mask = CSG_STATE_MASK, val = state;
 
     if (endpoint) {
+        /* Only the ENDPOINT_CONFIG bit of the ack, toggled: the whole word
+         * would OR the acknowledged state into the new one (SUSPEND's 2
+         * and START's 1 make RESUME). */
         mask |= CSG_ENDPOINT_CONFIG;
-        val |= s->csg_out[CSG_OUT_ACK] ^ CSG_ENDPOINT_CONFIG;
+        val |= (s->csg_out[CSG_OUT_ACK] ^ CSG_ENDPOINT_CONFIG) & CSG_ENDPOINT_CONFIG;
     }
     update(s->csg_in, CSG_IN_REQ, val, mask);
     ring_csg_doorbell(d, slot);
@@ -617,8 +620,10 @@ static u32 popcount64(u64 x)
     return n;
 }
 
-/* cs_slot_prog_locked() and csg_slot_prog_locked(), then START. */
-static int group_start(struct csf_dev *d, struct csf_group *g, u32 slot)
+/* cs_slot_prog_locked() and csg_slot_prog_locked(), then START, or RESUME
+ * for a group that was suspended (its streams go on from the suspend
+ * buffer). */
+static int group_start(struct csf_dev *d, struct csf_group *g, u32 slot, u32 state)
 {
     struct csf_slot *s = &d->slots[slot];
     u32 prio = (u32)g->priority * 4 + 3, ep, q, cs_mask = 0;
@@ -630,6 +635,7 @@ static int group_start(struct csf_dev *d, struct csf_group *g, u32 slot)
 
         qu->cs_in = in;
         qu->cs_out = s->cs_out[q];
+        qu->oom_answered = 0;
         qu->rb_in[RB_IN_EXTRACT] = qu->rb_out[RB_OUT_EXTRACT];
         set64(in, CS_IN_RINGBUF_BASE, qu->ring_va);
         in[CS_IN_RINGBUF_SIZE] = qu->ring_size;
@@ -657,7 +663,7 @@ static int group_start(struct csf_dev *d, struct csf_group *g, u32 slot)
     set64(s->csg_in, CSG_IN_PROTM_SUSPEND_BUF, g->protm.size ? g->protm_mcu_va : 0);
     s->csg_in[CSG_IN_ACK_IRQ_MASK] = 0xffffffffu;
     toggle(s->csg_in, CSG_IN_DOORBELL_REQ, s->csg_out, CSG_OUT_DOORBELL_ACK, cs_mask);
-    if (csg_request(d, slot, CSG_STATE_START, 1))
+    if (csg_request(d, slot, state, 1))
         return -1;
 
     /* Each stream's START is acknowledged with the group's doorbell. */
@@ -760,6 +766,11 @@ void csf_group_kill(struct csf_dev *d, struct csf_group *g, u32 state, s32 error
         queue_fail_all(d, g->queues[q], error);
     if (g->slot >= 0)
         (void)group_terminate(d, g);
+    if (g->suspended) {
+        /* Off its slot already: nothing runs, the AS goes back. */
+        g->suspended = 0;
+        csf_vm_as_put(d, g->vm);
+    }
     d->progress++;
     d->os->wake(CTX(d));
 }
@@ -836,7 +847,9 @@ s32 csf_group_create(struct csf_dev *d, struct csf_file *f, u8 *b, usize len)
         a->queues.stride < sizeof(struct csf_queue_create) ||
         !csf_in_buf(len, a->queues.array, a->queues.count, a->queues.stride))
         return -MK_EINVAL;
-    if (a->priority > 1)        /* LOW and MEDIUM, as GROUP_PRIORITIES_INFO says */
+    /* LOW and MEDIUM, as GROUP_PRIORITIES_INFO says; HIGH for the kernel's
+     * own client (CSG_EP_REQ priority 11 against MEDIUM's 7). */
+    if (a->priority > (f->kernel ? CSF_GROUP_PRIORITY_HIGH : 1u))
         return -MK_EINVAL;
     if ((a->compute_core_mask & ~d->info.shader_present) || (a->fragment_core_mask & ~d->info.shader_present) ||
         (a->tiler_core_mask & ~d->info.tiler_present) ||
@@ -919,7 +932,7 @@ s32 csf_group_create(struct csf_dev *d, struct csf_file *f, u8 *b, usize len)
         goto fail;
     d->slots[slot].g = g;
     g->slot = (int)slot;
-    if (group_start(d, g, slot)) {
+    if (group_start(d, g, slot, CSG_STATE_START)) {
         csf_log(d, "CsfGroupStartFailed", slot);
         (void)group_terminate(d, g);
         if (g->slot >= 0) {
@@ -968,14 +981,88 @@ s32 csf_group_get_state(struct csf_dev *d, struct csf_file *f, u8 *b)
     return 0;
 }
 
-/* ---------------------------------------------------------------- */
-/* Jobs                                                              */
-/* ---------------------------------------------------------------- */
-
 static int group_alive(const struct csf_group *g)
 {
     return g->slot >= 0 && !(g->state & (CSF_GROUP_STATE_FATAL_FAULT | CSF_GROUP_STATE_TIMEDOUT));
 }
+
+/* ---------------------------------------------------------------- */
+/* Suspend and resume (maliwddm's preemption, docs/G610-M4.md)       */
+/* ---------------------------------------------------------------- */
+
+static void queue_kick(struct csf_dev *d, struct csf_queue *q);
+
+int csf_group_busy(const struct csf_group *g)
+{
+    u32 q;
+
+    for (q = 0; q < g->nqueues; q++)
+        if (g->queues[q]->running || g->queues[q]->pending)
+            return 1;
+    return 0;
+}
+
+/* panthor's tick: CSG_STATE_SUSPEND, then csg_slot_sync_state_locked()
+ * leaving ACTIVE stops the stream slots (cs_slot_reset_locked(): no ring,
+ * the slot is only looked at again at the next START or RESUME). The group
+ * keeps its VM's address space, so a RESUME needs no AS. */
+int csf_group_suspend(struct csf_dev *d, struct csf_group *g)
+{
+    struct csf_slot *s;
+    u32 q;
+
+    if (g->suspended || g->slot < 0 || !group_alive(g))
+        return 0;
+    /* The tiler OOM rule (csf_group_suspend_ok): not while an answer is
+     * unread. */
+    if (!csf_group_suspend_ok(d, g))
+        return -MK_EBUSY;
+    s = &d->slots[g->slot];
+    if (csg_request(d, (u32)g->slot, CSG_STATE_SUSPEND, 0)) {
+        csf_log(d, "CsgSuspendTimeouts", (u32)g->slot);
+        return -MK_ETIMEDOUT;
+    }
+    for (q = 0; q < g->nqueues; q++)
+        update(s->cs_in[q], CS_IN_REQ, CS_STATE_STOP, CS_STATE_MASK);
+    s->g = NULL;
+    g->slot = -1;
+    g->suspended = 1;
+    return 0;
+}
+
+/* group_bind_locked() on a free slot, csg_slot_prog_locked() and
+ * CSG_STATE_RESUME; then the jobs that came while it was off go in. */
+int csf_group_resume(struct csf_dev *d, struct csf_group *g)
+{
+    u64 now = csf_now_us(d);
+    u32 slot, q;
+
+    if (!g->suspended)
+        return 0;
+    for (slot = 0; slot < d->csg_count && d->slots[slot].g; slot++)
+        ;
+    if (slot == d->csg_count)
+        return -MK_EBUSY;
+    d->slots[slot].g = g;
+    g->slot = (int)slot;
+    g->suspended = 0;
+    if (group_start(d, g, slot, CSG_STATE_RESUME)) {
+        csf_log(d, "CsgResumeFailed", slot);
+        csf_group_kill(d, g, CSF_GROUP_STATE_FATAL_FAULT, -MK_EIO);
+        return -MK_EIO;
+    }
+    /* The time off the slot is not the job's. */
+    for (q = 0; q < g->nqueues; q++)
+        if (g->queues[q]->running)
+            g->queues[q]->running->start_us = now;
+    for (q = 0; q < g->nqueues; q++)
+        queue_kick(d, g->queues[q]);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Jobs                                                              */
+/* ---------------------------------------------------------------- */
 
 /* A sync op of a submission: does the syncobj exist, is the op sane. */
 static int sync_op_ok(struct csf_file *f, const struct csf_sync_op *s)
@@ -1024,7 +1111,7 @@ s32 csf_group_submit(struct csf_dev *d, struct csf_file *f, u8 *b, usize len)
     if (!a->group_handle || a->group_handle > CSF_FILE_GROUPS || !f->groups[a->group_handle - 1])
         return -MK_EINVAL;
     g = f->groups[a->group_handle - 1];
-    if (!group_alive(g))
+    if (!group_alive(g) && !g->suspended)
         return -MK_EINVAL;      /* panthor_job_create(): group_can_run() */
     if (a->queue_submits.count &&
         (a->queue_submits.stride < sizeof(struct csf_queue_submit) ||
@@ -1449,6 +1536,54 @@ static void cs_tiler_oom(struct csf_dev *d, struct csf_group *g, u32 cs, struct 
     set64(s->cs_in[cs], CS_IN_HEAP_END, chunk);
     update(s->cs_in[cs], CS_IN_REQ, out[CS_OUT_ACK], CS_TILER_OOM);
     toggle(s->csg_in, CSG_IN_DOORBELL_REQ, s->csg_out, CSG_OUT_DOORBELL_ACK, 1u << cs);
+    q->oom_answered = 1;
+}
+
+/*
+ * The tiler OOM answer and a suspend, in order. panthor_sched.c's
+ * group_process_tiler_oom() writes the answer (HEAP_START/END, the CS_REQ
+ * ack, the stream's CSG doorbell request) under sched->lock and only while
+ * the group holds its slot; its scheduler suspends under the same lock,
+ * and group_unbind_locked() takes the slot's pending events before it gives
+ * the slot up (an OOM not answered then is raised again at the resume).
+ * Here csf_service() answers an OOM as soon as it sees it, under the
+ * device lock every CSG request is made under, so the two never overlap;
+ * what is left is the window after the answer: the firmware reads it when
+ * it acknowledges the stream's CSG doorbell request (CSG_DOORBELL_ACK
+ * catching up with CSG_DOORBELL_REQ, panthor_fw.h's req/ack rule). An
+ * answer of 0 at max_chunks (panthor_heap.c's panthor_heap_grow() -ENOMEM)
+ * sends the stream into the UMD's exception handler, incremental
+ * rendering, and a SUSPEND before the firmware has read it is to be
+ * avoided. So: no SUSPEND while an OOM is raised and not answered, or
+ * answered and not read. csf_group_suspend() asks this first (the
+ * preemption of G610Csg 2) and says -MK_EBUSY when the answer is no.
+ */
+int csf_group_suspend_ok(struct csf_dev *d, struct csf_group *g)
+{
+    struct csf_slot *s;
+    u32 q, waits = 0;
+
+    if (g->slot < 0 || d->gone)
+        return 1;
+    s = &d->slots[g->slot];
+    for (q = 0; q < g->nqueues; q++) {
+        struct csf_queue *qu = g->queues[q];
+
+        if ((s->cs_in[q][CS_IN_REQ] ^ s->cs_out[q][CS_OUT_ACK]) & CS_TILER_OOM)
+            waits++;            /* raised, not answered yet */
+        if (qu->oom_answered) {
+            if ((s->csg_in[CSG_IN_DOORBELL_REQ] ^ s->csg_out[CSG_OUT_DOORBELL_ACK]) & (1u << q))
+                waits++;        /* answered, not read yet */
+            else
+                qu->oom_answered = 0;
+        }
+    }
+    if (!waits)
+        return 1;
+    d->suspend_oom_waits++;
+    if (d->suspend_oom_waits <= 16 || !(d->suspend_oom_waits & (d->suspend_oom_waits - 1)))
+        csf_log(d, "CsfSuspendOomWaits", d->suspend_oom_waits);
+    return 0;
 }
 
 /* sched_process_csg_irq_locked() and cs_slot_process_irq_locked(). */
@@ -1560,6 +1695,12 @@ void csf_service(struct csf_dev *d)
         for (i = 0; i < CSF_FILE_GROUPS; i++) {
             struct csf_group *g = f->groups[i];
 
+            if (g && g->suspended) {
+                /* What finished before the SUSPEND; no timeouts off a slot. */
+                for (q = 0; q < g->nqueues; q++)
+                    queue_complete(d, g->queues[q]);
+                continue;
+            }
             if (!g || !group_alive(g))
                 continue;
             for (q = 0; q < g->nqueues; q++)

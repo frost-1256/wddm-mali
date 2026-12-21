@@ -1120,6 +1120,62 @@ static void test_heap(void)
     stop(&hc.t);
 }
 
+/*
+ * The tiler OOM answer and a suspend (csf_group_suspend_ok, after
+ * panthor_sched.c's group_process_tiler_oom and group_unbind_locked): no
+ * SUSPEND while a stream has an OOM raised and not answered, or answered
+ * with its CSG doorbell request not yet read by the firmware. The sim's
+ * hold_cs_doorbells is a firmware busy elsewhere for that long.
+ */
+static void test_oom_suspend_order(void)
+{
+    struct heapcase hc;
+    struct sim_cfg c = good_cfg();
+    struct csf_group *g;
+    struct csf_queue *q;
+    struct csf_dev *d;
+
+    puts("== malicsf: no CSG suspend between a TILER_OOM and the firmware reading its answer");
+    c.tiler_bytes = 640 * 1024;     /* one grown chunk, then a refusal (incremental rendering) */
+    heap_setup(&hc, c, 1, 2);
+    d = &hc.t.h.dev;
+    g = grp(&hc.t, hc.g);
+    q = g->queues[0];
+    heap_init_stream(&hc);
+    CHECK_EQ(heap_submit(&hc, 0, hc.s.n), 0);
+    CHECK_EQ(so_wait(&hc.t, &hc.so, &hc.point, 1, 0, 1000000000, NULL), 0);
+    CHECK_EQ(csf_group_suspend_ok(d, g), 1);            /* no OOM yet */
+
+    hc.t.h.sim.cfg.hold_cs_doorbells = 1;
+    heap_draw_stream(&hc, 64, 1);
+    CHECK_EQ(heap_submit(&hc, 64, hc.s.n), 0);          /* the stream runs into the first OOM */
+    CHECK_EQ(hc.t.h.sim.csg[0].cs[0].blocked, SIM_BLOCK_OOM);
+    CHECK_EQ(q->oom_events, 0);
+    CHECK_EQ(csf_group_suspend_ok(d, g), 0);            /* raised, not answered */
+    csf_service(d);                                     /* answered: a chunk */
+    CHECK_EQ(q->oom_grown, 1);
+    CHECK_EQ(q->oom_answered, 1);
+    CHECK(hc.t.h.sim.held_cs_doorbells != 0);
+    CHECK_EQ(csf_group_suspend_ok(d, g), 0);            /* answered, not read */
+    CHECK_EQ(csf_group_suspend_ok(d, g), 0);
+    CHECK_EQ(d->suspend_oom_waits, 3);
+    CHECK_EQ(hc.t.h.sim.csg[0].cs[0].blocked, SIM_BLOCK_OOM);
+
+    hc.t.h.sim.cfg.hold_cs_doorbells = 0;
+    hc.t.h.os.wait(&hc.t.h, 1);                         /* the firmware reads it, goes on to the next OOM */
+    CHECK_EQ(hc.t.h.sim.held_cs_doorbells, 0);
+    CHECK_EQ(csf_group_suspend_ok(d, g), 0);            /* the second OOM: raised, not answered */
+    csf_service(d);                                     /* refused: 0, the handler renders */
+    CHECK_EQ(q->oom_refused, 1);
+    CHECK_EQ(csf_group_suspend_ok(d, g), 1);            /* read at once this time */
+    CHECK_EQ(q->oom_answered, 0);
+    CHECK_EQ(so_wait(&hc.t, &hc.so, &hc.point, 1, 0, 1000000000, NULL), 0);
+    CHECK_EQ(hc.t.h.sim.csg[0].cs[0].handlers, 1);
+    CHECK_EQ(csf_group_suspend_ok(d, g), 1);
+    CHECK_EQ(hc.t.h.sim.error, NULL);
+    stop(&hc.t);
+}
+
 /* The first board run: Mesa's csf_init_context() creates its group, then
  * its tiler heap with the driconf defaults (2 MiB chunks, 5 initial, 64
  * max, 65535 in flight). The AS UPDATE that GROUP_CREATE issues raises
@@ -1531,6 +1587,7 @@ int main(int argc, char **argv)
     test_vm_bo();
     test_submit();
     test_heap();
+    test_oom_suspend_order();
     test_mesa_context();
     test_faults();
     test_pwroff();

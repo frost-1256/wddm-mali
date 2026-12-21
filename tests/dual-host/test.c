@@ -475,6 +475,33 @@ static void test_clone(void)
     CHECK(!MwDualCloneOk(c, 1), "one path");
 }
 
+/* MwDualSupportUpdate: outside a clone, what the driver did before (both
+ * restated when unpinned, nothing on any transformation pivot); on a
+ * clone's paths the rotation support is restated with the rotation pinned
+ * too, so a Duplicate's orientation can be pinned. */
+static void test_support_update(void)
+{
+    const unsigned S = MW_DUAL_UPD_SCALING, R = MW_DUAL_UPD_ROTATION, U = MW_VPPR_UNPINNED;
+
+    for (unsigned c = 0; c < 2; c++) {
+        CHECK(MwDualSupportUpdate(1, U, 0, 0, (int)c) == (S | R), "clone %u: both unpinned", c);
+        CHECK(MwDualSupportUpdate(0, U, 0, 0, (int)c) == R, "clone %u: rotation unpinned", c);
+        CHECK(MwDualSupportUpdate(1, 1, 0, 0, (int)c) == (c ? S | R : S), "clone %u: rotation pinned", c);
+        CHECK(MwDualSupportUpdate(1, U, 0, 1, (int)c) == 0, "clone %u: rotation pivot", c);
+        CHECK(MwDualSupportUpdate(1, 2, 0, 1, (int)c) == 0, "clone %u: rotation pivot, pinned", c);
+    }
+    CHECK(MwDualSupportUpdate(0, 1, 0, 0, 0) == 0, "both pinned, no clone: nothing (as before)");
+    CHECK(MwDualSupportUpdate(1, U, 1, 0, 0) == 0, "scaling pivot, no clone: nothing (as before)");
+    CHECK(MwDualSupportUpdate(0, 1, 0, 0, 1) == R, "both pinned, clone: rotation (the fix)");
+    for (unsigned r = 1; r <= 4; r++)
+        CHECK(MwDualSupportUpdate(0, r, 1, 0, 1) == R, "clone, scaling pivot, rotation %u pinned", r);
+    CHECK(MwDualSupportUpdate(1, U, 1, 0, 1) == R, "clone, scaling pivot: rotation, not scaling");
+    for (unsigned r = 5; r <= 16; r++)
+        CHECK(MwDualSupportUpdate(0, r, 0, 0, 1) == 0, "clone, pinned with an offset (%u): left alone", r);
+    CHECK(MwDualSupportUpdate(0, 0, 0, 0, 1) == 0, "uninitialized: left alone");
+    CHECK(MwDualSupportUpdate(0, 255, 0, 0, 1) == 0, "not specified: left alone");
+}
+
 static void test_source_of(void)
 {
     MW_DUAL_SRCSIZE s[2] = { { 1, 800, 1280 }, { 1, 2560, 1440 } };
@@ -767,6 +794,7 @@ int main(void)
     test_swap_src();
     test_rk3588_topologies();
     test_clone();
+    test_support_update();
     test_panel_alone_any_source();
     test_sup_word();
     test_source_of();

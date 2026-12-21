@@ -57,6 +57,9 @@ struct sim_cfg {
     int mmu_fault_stalls;       /* a translation fault stalls the stream, as the hardware does, until
                                  * its AS is disabled (UPDATE to UNMAPPED); the CSG does not
                                  * acknowledge TERMINATE meanwhile */
+    int hold_cs_doorbells;      /* a CSG's per-stream doorbell requests (CSG_DOORBELL_REQ) are
+                                 * not read: the firmware is busy; read at the first sim_poll
+                                 * after this goes back to 0 */
 };
 
 /* An MMU address space as the hardware latches it. */
@@ -125,6 +128,7 @@ enum {
 struct sim_csg {
     u32 state;
     int running, suspended;
+    int resume_from;            /* saved[] + 1 while a RESUME restores the streams */
     u32 as;
     u64 suspend_buf;
     u32 ep_req;
@@ -171,6 +175,17 @@ struct sim_heap {
 
 #define SIM_HEAPS 16
 
+/* What a SUSPEND wrote into a group's suspend buffer: its streams, to be
+ * RESUMEd on any slot (panthor binds a resumed group to whichever slot is
+ * free). The firmware keeps this in the buffer; the sim beside it. */
+#define SIM_SAVED 16
+struct sim_saved {
+    int live;
+    u64 buf;                    /* the suspend buffer's MCU VA */
+    u32 mark;                   /* the word written at its start */
+    struct sim_cs cs[SIM_STREAMS];
+};
+
 struct sim {
     struct sim_cfg cfg;
     u64 now_us;
@@ -186,6 +201,7 @@ struct sim {
     struct sim_held_store held[SIM_HELD_STORES];
     u32 nheld;
     u32 user_doorbells, stray_doorbells, dropped_doorbells;
+    u32 held_cs_doorbells;      /* groups whose CSG_DOORBELL_REQ cfg.hold_cs_doorbells left unread */
     u32 sync_irqs;
     int freed_while_as_live;
     u32 mcu_status;
@@ -207,6 +223,9 @@ struct sim {
 
     struct sim_heap heaps[SIM_HEAPS];
     u32 nheaps;
+
+    struct sim_saved saved[SIM_SAVED];
+    u32 suspend_serial;
 };
 
 void sim_init(struct sim *s, const struct sim_cfg *cfg);

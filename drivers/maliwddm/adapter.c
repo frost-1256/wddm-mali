@@ -419,6 +419,9 @@ static VOID ClkLogWork(PVOID IoObject, PVOID Context, PIO_WORKITEM Item)
         MwLog(a, L"GpuTempHotEvents", (ULONG)a->ThermMonHotEvents);
     }
     TdrLogNew(a);
+    if (a->R88SensorLost)
+        MwLog(a, L"GpuClkR88SensorLost", 1);
+    MwR88DvfsTrace(a);
     InterlockedExchange(&a->ClkLogQueued, 0);
 }
 
@@ -489,6 +492,31 @@ static VOID ThermDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
 
 #define R88_HOT_CLKSEL158   0x578u   /* CRU CLKSEL_CON(158), R88_CLKSEL158 below */
 
+/* The sensor stopped reading (MwDvSensorStep): GPLL / 6, the lowest step,
+ * from the clock R88GpuClock set, mainline's write order. Not while
+ * GpuDvfs owns the clock (its cap goes to the lowest step itself). */
+static void R88DropLowest(MW_ADAPTER *A)
+{
+    unsigned long pll[8] = {0}, w[2];
+    ULONG cur;
+    unsigned n;
+
+    if (A->R88Cru == NULL || A->Dvfs.On || !MwDvPllSane(A->R88GpllHz))
+        return;
+    cur = READ_REGISTER_ULONG((volatile ULONG *)(A->R88Cru + R88_HOT_CLKSEL158));
+    if (cur & (1u << 14))
+        return;                         /* the PVTPLL: not this driver's */
+    pll[0] = A->R88GpllHz;
+    pll[1] = A->R88CpllHz;
+    n = MwClkSteps(cur & 0xFFu, MwClkVal(0, 6), pll, w);
+    for (unsigned i = 0; i < n; i++)
+        WRITE_REGISTER_ULONG((volatile ULONG *)(A->R88Cru + R88_HOT_CLKSEL158), w[i]);
+    InterlockedExchange(&A->R88High, 0);
+    A->R88Hz = A->R88HotHz = (ULONG)(A->R88GpllHz / 6);
+    InterlockedIncrement(&A->R88HotDrops);
+    InterlockedExchange(&A->R88SensorLost, 1);
+}
+
 static VOID ThermMonDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)Context;
@@ -502,8 +530,13 @@ static VOID ThermMonDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
         return;
     if (!MwGpuTempMilliC(a, &mc)) {
         InterlockedIncrement(&a->ThermMonInvalid);
+        if (MwDvSensorStep(&a->R88Sensor, 0)) {
+            R88DropLowest(a);
+            ClkLogQueue(a);
+        }
         return;
     }
+    (void)MwDvSensorStep(&a->R88Sensor, 1);
     InterlockedExchange(&a->ThermMonMilliC, (LONG)mc);
     if ((LONG)mc > a->ThermMonMaxMilliC)
         InterlockedExchange(&a->ThermMonMaxMilliC, (LONG)mc);
@@ -1112,8 +1145,27 @@ static void R88GpuClock(MW_ADAPTER *A)
     MwLog(A, L"GpuClkR88ModeCon", mode);
     MwLog(A, L"GpuClkR88GpllHz", (ULONG)pll[0]);
     MwLog(A, L"GpuClkR88CpllHz", (ULONG)pll[1]);
+    A->R88GpllHz = (ULONG)pll[0];
+    A->R88CpllHz = (ULONG)pll[1];
     MwLog(A, L"GpuClkR88FwHz", R88GpuHz(grf, cur, pll));
-    want = MwSetting(A, L"GpuClkR88", 750);
+    /* No temperature, no clock (r88dvfs_calc.h MwR88StartMhz): without a
+     * GPU reading from the TSADC, nothing could ever throttle, so the
+     * firmware's clock stays unless GpuClkR88 is set explicitly. */
+    {
+        long mc = 0;
+        int valid, noTemp;
+
+        RtlZeroMemory(&A->R88Sensor, sizeof(A->R88Sensor));
+        if (A->TsadcVa == NULL) {
+            A->TsadcVa = TsadcMapIfRunning(A);
+            MwLog(A, L"TsadcMapped", A->TsadcVa != NULL ? 1 : 0);
+        }
+        valid = MwGpuTempMilliC(A, &mc);
+        MwLog(A, L"GpuClkR88TempValid", valid ? 1 : 0);
+        want = MwR88StartMhz(MwSetting(A, L"GpuClkR88", MW_DV_SETTING_ABSENT), valid, &noTemp);
+        if (noTemp)
+            MwLog(A, L"GpuClkR88NoTemp", 1);
+    }
     if (want > R88_GPU_TRIAL_MHZ)
         want = R88_GPU_TRIAL_MHZ;
     /* GPLL in normal mode ([3:2] of MODE_CON0 is 1) and at a sane rate. */
@@ -1148,11 +1200,11 @@ static void R88GpuClock(MW_ADAPTER *A)
             }
             KeStallExecutionProcessor(10);
             MwLog(A, L"GpuClkR88Left", 0);
-            if (mux == 1) {
-                /* Kept mapped: the thermal monitor drops the clock. */
-                A->R88Cru = cru;
+            /* Kept mapped: the thermal monitor drops the clock, at 85 C
+             * from CPLL, and to the lowest step if the sensor stops. */
+            A->R88Cru = cru;
+            if (mux == 1)
                 InterlockedExchange(&A->R88High, 1);
-            }
         }
     } else {
         MwLog(A, L"GpuClkR88Left", want == 0 ? 1 : 2);
@@ -1223,6 +1275,7 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
     MwLog(a, L"WddmVersion", MwWddmVersion);
     MwLog(a, L"DdiInterface", MwDdiInterface);
     MwLog(a, L"WddmProbe", MwWddmProbe);
+    MwLog(a, L"WddmRk3588", MwWddmRk3588 ? 1 : 0);
     MwLog(a, L"WddmProbeResult", MwWddmProbeResult);
     MwLog(a, L"WddmFallbackReason", MwWddmFallbackReason);
     MwLog(a, L"Wddm2Shape", MwWddmProbe != 0 ? MwWddm2Shape : 0xFFFFFFFF);
@@ -1261,6 +1314,8 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
 #endif
     PublishIdentity(a);
     GpuRailInit(a);
+    /* GpuDvfs (r88dvfs.c): after the TSADC is mapped, with the MCU up. */
+    MwR88DvfsStart(a);
     {
         /* A stored GpuClk wins; with none and GpuClkHigh on (by default
          * where the firmware set the rail to 775 mV), 702 MHz, under the
@@ -1298,6 +1353,7 @@ static void StopGpu(MW_ADAPTER *A)
 {
     /* Before the registers are unmapped: the worker and the MCU stop. */
     CsfDetach(A);
+    MwR88DvfsStop(A);
     MkGpuStop(&A->Gpu);
     MkMmuFree(&A->Gpu);
     if (A->Gpu.Regs != NULL) {
@@ -1403,6 +1459,7 @@ static NTSTATUS APIENTRY MwRemoveDevice(IN_CONST_PVOID Context)
     if (!a->Stopped) {
         MwVdecStop(a);
         CsfDetach(a);
+        MwR88DvfsStop(a);
         MwCommandStop(a);
         MwHpdStop(a);
         MwBacklightStop(a);
@@ -1439,7 +1496,13 @@ static NTSTATUS APIENTRY MwSetPowerState(IN_CONST_PVOID Context, IN_ULONG Uid,
     else if (Uid != DISPLAY_ADAPTER_HW_ID)
         MwBacklightPower(a, State == PowerDeviceD0);
     else if (a != NULL) {
+        if (State != PowerDeviceD0)
+            MwVxStop(a);                /* cursor windows and LUTs off first */
+        /* No clock switch while the adapter is out of D0 (r88dvfs.c). */
+        MwR88DvfsPower(a, State == PowerDeviceD0);
         MwScanPower(a, State == PowerDeviceD0);
+        if (State == PowerDeviceD0)
+            MwVxCommitted(a);
         MwLog(a, L"AdapterPowerState", (ULONG)State);
     }
     return STATUS_SUCCESS;
@@ -1460,6 +1523,10 @@ static VOID APIENTRY MwUnload(VOID)
 static NTSTATUS APIENTRY MwQueryInterface(IN_CONST_PVOID Context, IN_PQUERY_INTERFACE Qi)
 {
     NTSTATUS st = MwBacklightQueryInterface((MW_ADAPTER *)Context, Qi);
+
+    /* Windows' passive cooling of the RK3588's GPU, GpuDvfs on (r88dvfs.c). */
+    if (!NT_SUCCESS(st))
+        st = MwR88DvfsQueryInterface((MW_ADAPTER *)Context, Qi);
     /* Which interface was asked for and refused (P1: a 2.0 boot logged
      * Fail_QueryInterface 0xc00000bb, of an unknown interface). */
     if (!NT_SUCCESS(st) && Qi != NULL && Qi->InterfaceType != NULL) {
@@ -1576,7 +1643,9 @@ static NTSTATUS DriverCaps(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *Info)
      * continued (command.c): a fragment job between tiles, a vertex or
      * tiler chain only at its end. Without it the cap stays as it was. */
     MwCommandSettings(A);
-    if (A->Slice != 0 && FITS(size, DXGK_DRIVERCAPS, PreemptionCaps)) {
+    /* G610Csg 2 on the Mali-G610: a CSG SUSPEND stops a DMA buffer part
+     * way, and its resubmission goes on from there (csfgpu.h). */
+    if ((A->Slice != 0 || A->CsfCsg >= 2) && FITS(size, DXGK_DRIVERCAPS, PreemptionCaps)) {
         caps->PreemptionCaps.GraphicsPreemptionGranularity = D3DKMDT_GRAPHICS_PREEMPTION_PRIMITIVE_BOUNDARY;
         caps->PreemptionCaps.ComputePreemptionGranularity = D3DKMDT_COMPUTE_PREEMPTION_DISPATCH_BOUNDARY;
     }
@@ -1594,6 +1663,8 @@ static NTSTATUS DriverCaps(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *Info)
         caps->SupportNonVGA = TRUE;
     if (FITS(size, DXGK_DRIVERCAPS, SupportSmoothRotation))
         caps->SupportSmoothRotation = TRUE;
+    /* HwCursor and VopGamma (vop2x.c): pointer and gamma ramp caps. */
+    MwVxDriverCaps(A, caps);
     /* WddmProbe only: the copy node, and GpuMmu in shape 1 (wddm2x.c). */
     Mw2xDriverCaps(A, caps, size);
     return STATUS_SUCCESS;
@@ -1781,11 +1852,14 @@ ULONG MwGpuClkHzNow(MW_ADAPTER *A)
     PUCHAR reg = A->CruClkVa;
     ULONG v;
 
-    /* The RK3588: the rate R88GpuClock set (read back from the CRU then),
-     * or GPLL's after the thermal monitor dropped it; nothing else changes
-     * the GPU clock while Windows runs. */
-    if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588)
+    /* The RK3588: with GpuDvfs, the step r88dvfs.c last read back; else
+     * the rate R88GpuClock set (read back from the CRU then), or GPLL's
+     * after the thermal monitor dropped it. */
+    if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588) {
+        if (A->Dvfs.On || A->Dvfs.CurHz != 0)
+            return A->Dvfs.CurHz;
         return A->R88HotDrops != 0 && A->R88HotHz != 0 ? A->R88HotHz : A->R88Hz;
+    }
     if (!MwSocHas(A, MK_SOC_CAP_RK3576_GPUCLK))
         return 0;
     if (reg == NULL) {
@@ -1834,8 +1908,11 @@ static NTSTATUS MwQueryPerfData(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *I
         d.Voltage = A->RailUv / 1000u;
         if (!MwSocHas(A, MK_SOC_CAP_RK3576_GPUCLK)) {
             /* The firmware's clock, not known here: mainline's highest
-             * operating point as the most it can be. */
+             * operating point as the most it can be. The RK3588 with
+             * GpuDvfs: its top step. */
             d.MaxFrequency = d.MaxFrequencyOC = MkSocMaxHz(A->Gpu.Soc);
+            if (MwR88DvfsTopHz(A) != 0)
+                d.MaxFrequency = d.MaxFrequencyOC = MwR88DvfsTopHz(A);
             d.Voltage = 0;
         }
         return PerfOut(Info, &d, sizeof(d), MW_PD_NODE_SIZE);
@@ -2524,18 +2601,16 @@ static NTSTATUS APIENTRY MwEscape(IN_CONST_HANDLE hAdapter, const DXGKARG_ESCAPE
     }
 }
 
+/* The hardware cursor (vop2x.c), with HwCursor set; without it the
+ * software cursor as always: a shape refused, a position ignored. */
 static NTSTATUS APIENTRY MwSetPointerPosition(IN_CONST_HANDLE hAdapter, const DXGKARG_SETPOINTERPOSITION *Arg)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(Arg);
-    return STATUS_SUCCESS;
+    return MwVxSetPointerPosition((MW_ADAPTER *)hAdapter, Arg);
 }
 
 static NTSTATUS APIENTRY MwSetPointerShape(IN_CONST_HANDLE hAdapter, const DXGKARG_SETPOINTERSHAPE *Arg)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(Arg);
-    return STATUS_NOT_SUPPORTED;
+    return MwVxSetPointerShape((MW_ADAPTER *)hAdapter, Arg);
 }
 
 /* ---- the traced DDI table ---- */

@@ -614,6 +614,150 @@ static void test_recover(void)
     stop(&t);
 }
 
+/*
+ * CsfIsolate (docs/G610-M4.md, TDR): one device's hung or faulting job
+ * ends the group; only that device's contexts start again, the others'
+ * work runs on the new group. The engine reset (DxgkDdiResetEngine) keeps
+ * the firmware and names the aborted packet; dxgkrnl resubmits the rest
+ * with new fences. The worker's own recovery puts them back itself.
+ */
+static void test_isolate(void)
+{
+    static int dev_a, dev_b;        /* two WDDM devices: a guilty, b innocent */
+    struct wctx t;
+    struct alloc cs, cs2, hang, data;
+    struct csf_wddm_cmd c = {0}, h = {0}, b = {0};
+    struct sim_cfg cfg;
+    u32 fence = 0, aborted = 0;
+
+    puts("== csf_wddm isolate: an engine reset ends the group, only the hung job's device starts again");
+    cfg = good_cfg();
+    cfg.stall_runs = 1;
+    CHECK_EQ(start(&t, cfg), 0);
+    t.w.isolate = 1;
+    CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+    CHECK_EQ(alloc_map(&t, &cs2, VA_STREAM + 0x20000, 0x1000), 0);
+    CHECK_EQ(alloc_map(&t, &hang, VA_STREAM + 0x10000, 0x1000), 0);
+    CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+    ((u64 *)hang.mem.kva)[0] = op(4);       /* RUN_COMPUTE, which never ends here */
+    h.stream_addr = hang.va;
+    h.stream_size = 8;
+    h.gen = 0 + 1;
+    c.stream_addr = VA_STREAM;
+    c.stream_size = stream_store(&cs, VA_DATA, 7);
+    c.gen = 0 + 1;
+    b.stream_addr = cs2.va;
+    b.stream_size = stream_store(&cs2, VA_DATA + 4, 0xb0);
+    b.gen = 0 + 1;
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_a), 0);
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 10, &dev_b, &c, 1), 0);
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 11, &dev_a, &h, 1), 0);
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 12, &dev_b, &b, 1), 0);
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 13, NULL, NULL, 0), 0);    /* a present */
+    CHECK_EQ(poll_for(&t, 20, 1000), 10);
+    CHECK_EQ(csf_wddm_busy(&t.w), 3);
+    CHECK_EQ(csf_wddm_reset_engine(&t.w, &aborted), 0);
+    CHECK_EQ(aborted, 11);
+    CHECK_EQ(csf_wddm_busy(&t.w), 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    CHECK_EQ(t.w.reset_gen, 0);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_a), 1);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_b), 0);
+    CHECK_EQ(t.w.resets_engine, 1);
+    CHECK_EQ(t.w.resets_full, 0);
+    CHECK_EQ(t.w.isolated, 1);
+    CHECK_EQ(t.h.sim.csg[0].terminates, 1);
+    CHECK_EQ(((u32 *)data.mem.kva)[1], 0);                         /* 12 never ran */
+    /* dxgkrnl resubmits what came after the aborted packet, new fences: b's runs, a's old one is stale. */
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 20, &dev_b, &b, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 20);
+    CHECK_EQ(((u32 *)data.mem.kva)[1], 0xb0);
+    c.stream_size = stream_store(&cs, VA_DATA, 9);
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 21, &dev_a, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 21);
+    CHECK_EQ(t.w.stale, 1);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 7);
+    c.gen = 1 + 1;                                                  /* a's context, made again */
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 22, &dev_a, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 22);
+    CHECK_EQ(((u32 *)data.mem.kva)[0], 9);
+
+    puts("== csf_wddm isolate: the TDR test job blames the device that asked for it");
+    CHECK_EQ(csf_wddm_hang(&t.w), 0);
+    t.w.hang_owner = &dev_b;
+    b.stream_size = stream_store(&cs2, VA_DATA + 4, 0xb1);
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 23, &dev_a, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);
+    CHECK_EQ(csf_wddm_reset_engine(&t.w, &aborted), 0);
+    CHECK_EQ(aborted, 0);                           /* no packet of dxgkrnl's: 23 waited behind it */
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_b), 1);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_a), 1);
+    CHECK_EQ(t.w.hang.size, 0);
+    /* m5test escapes on the adapter (no device): everyone's generation, as without isolate. */
+    CHECK_EQ(csf_wddm_hang(&t.w), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_reset_engine(&t.w, &aborted), 0);
+    CHECK_EQ(t.w.reset_gen, 1);
+    CHECK_EQ(csf_wddm_gen(&t.w, NULL), 1);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_a), 2);
+
+    puts("== csf_wddm isolate: TERMINATE not acknowledged: the engine reset fails, the adapter reset reboots the MCU");
+    h.gen = 2 + 1;
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 24, &dev_a, &h, 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    t.h.sim.cfg.csg_no_terminate_ack = 1;
+    CHECK_EQ(csf_wddm_reset_engine(&t.w, &aborted), -MK_EIO);
+    CHECK_EQ(aborted, 24);
+    CHECK_EQ(t.w.resets_full, 0);
+    CHECK_EQ(csf_wddm_reset(&t.w), 0);              /* DxgkDdiResetFromTimeout */
+    t.h.sim.cfg.csg_no_terminate_ack = 0;
+    CHECK_EQ(t.w.resets_full, 1);
+    CHECK_EQ(t.w.reset_gen, 2);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_b), 3);        /* everyone's moved */
+    csf_wddm_owner_gone(&t.w, &dev_a);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_a), 2);
+    alloc_free(&t, &cs);
+    alloc_free(&t, &cs2);
+    alloc_free(&t, &hang);
+    alloc_free(&t, &data);
+    stop(&t);
+
+    puts("== csf_wddm isolate: an MMU fault: the worker's recovery runs the other device's work again");
+    CHECK_EQ(start(&t, good_cfg()), 0);
+    t.w.isolate = 1;
+    CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+    CHECK_EQ(alloc_map(&t, &cs2, VA_STREAM + 0x20000, 0x1000), 0);
+    CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+    c.stream_addr = VA_STREAM;
+    c.stream_size = stream_store(&cs, 0x7000000000ull, 1);         /* nothing there */
+    c.gen = 0 + 1;
+    b.stream_size = stream_store(&cs2, VA_DATA + 4, 0x31);
+    b.gen = 0 + 1;
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 30, &dev_a, &c, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP | CSF_WDDM_HUNG);
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 31, &dev_b, &b, 1), 0);   /* refused by the ended group */
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 32, &dev_a, &b, 1), 0);   /* the guilty device's next */
+    CHECK_EQ(csf_wddm_submit_owned(&t.w, 33, NULL, NULL, 0), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_recover(&t.w, &fence), 1);
+    CHECK_EQ(fence, 30);
+    CHECK_EQ(t.w.replayed, 3);
+    CHECK_EQ(t.w.reset_gen, 0);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_a), 1);
+    CHECK_EQ(csf_wddm_gen(&t.w, &dev_b), 0);
+    CHECK_EQ(t.w.state, CSF_WDDM_UP);
+    CHECK_EQ(csf_wddm_vm(&t.w)->unusable, 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 33);
+    CHECK_EQ(((u32 *)data.mem.kva)[1], 0x31);
+    CHECK_EQ(t.w.stale, 1);                         /* 32 ran nothing */
+    CHECK_EQ(t.h.sim.csg[0].cs[0].calls + t.h.sim.csg[1].cs[0].calls >= 1, 1);
+    alloc_free(&t, &cs);
+    alloc_free(&t, &cs2);
+    alloc_free(&t, &data);
+    stop(&t);
+}
+
 static void test_escape(void)
 {
     struct wctx t;
@@ -704,6 +848,7 @@ int main(int argc, char **argv)
     test_probe();
     test_mmu_fault();
     test_recover();
+    test_isolate();
     test_escape();
     free(fw);
     printf("%d checks, %d failures\n", checks, failures);

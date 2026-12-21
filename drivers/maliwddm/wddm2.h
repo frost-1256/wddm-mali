@@ -17,6 +17,7 @@ extern ULONG MwWddmVersion;     /* DXGK_DRIVERCAPS::WDDMVersion */
 extern ULONG MwDdiInterface;    /* DRIVER_INITIALIZATION_DATA::Version */
 extern ULONG MwWddmProbe;       /* the 2.x version in effect (WddmProbe or the default), 0 at 1.3 */
 extern BOOLEAN MwWddmDefault;   /* it is the default: no WddmProbe value */
+extern BOOLEAN MwWddmRk3588;    /* GPU0 is an RK3588's (RKCP7410): its own default */
 extern ULONG MwWddmProbeResult;
 
 #define MW_PROBE_NONE       MW2_RESULT_NONE

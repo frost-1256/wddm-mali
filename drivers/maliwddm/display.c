@@ -391,6 +391,8 @@ NTSTATUS MwDisplayStart(MW_ADAPTER *A)
     MwHpdSettings(A);
     if (A->Hdmi.Level >= 3)
         (void)MwHpdReserve(A);
+    /* HwCursor: the cursor buffers, which MwScanStart enters too. */
+    MwVxStart(A);
     MwScanStart(A);
     /* Only with scan-out set up and not at HdmiHpd 3 (Hdmi.Switch is decided
      * later, in MwHpdStart; the level is known now): see "source modes". */
@@ -480,7 +482,9 @@ void MwVopPeekStart(MW_ADAPTER *A)
 
 void MwDisplayStop(MW_ADAPTER *A)
 {
+    MwVxStop(A);
     MwScanStop(A);
+    MwVxFree(A);
     if (A->VopPeekVa != NULL) {
         MmUnmapIoSpace(A->VopPeekVa, RK3588_VOP_SIZE);
         A->VopPeekVa = NULL;
@@ -924,9 +928,21 @@ NTSTATUS APIENTRY MwSetVidPnSourceVisibility(IN_CONST_HANDLE hAdapter,
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS CommitVidPn(MW_ADAPTER *dev, const DXGKARG_COMMITVIDPN *Arg);
+
+/* Every commit, and then the cursor and gamma put where the sources are
+ * now (vop2x.c; nothing with HwCursor and VopGamma off). */
 NTSTATUS APIENTRY MwCommitVidPn(IN_CONST_HANDLE hAdapter, const DXGKARG_COMMITVIDPN *Arg)
 {
     MW_ADAPTER *dev = (MW_ADAPTER *)hAdapter;
+    NTSTATUS st = CommitVidPn(dev, Arg);
+
+    MwVxCommitted(dev);
+    return st;
+}
+
+static NTSTATUS CommitVidPn(MW_ADAPTER *dev, const DXGKARG_COMMITVIDPN *Arg)
+{
     const DXGK_VIDPN_INTERFACE *vidpn;
     D3DKMDT_HVIDPNSOURCEMODESET set;
     const DXGK_VIDPNSOURCEMODESET_INTERFACE *setIf;
@@ -1008,6 +1024,9 @@ NTSTATUS APIENTRY MwUpdateActiveVidPnPresentPath(IN_CONST_HANDLE hAdapter,
     UINT deg = PathDegrees(r);
     ULONG upd = (Arg->VidPnPresentPathInfo.VidPnTargetId & 0xFF) | (Arg->VidPnPresentPathInfo.VidPnSourceId & 0xFF) << 8 |
                 ((ULONG)r & 0xFF) << 16 | (dev->Hdmi.Clone ? 1u : 0) << 24;
+
+    /* VopGamma: the path's gamma ramp into its port's LUT (vop2x.c). */
+    MwVxGammaPath(dev, &Arg->VidPnPresentPathInfo);
 
     /* Upd_Path: target | source << 8 | rotation (D3DKMDT_VPPR_*) << 16 |
      * clone << 24, when it changes (a gamma ramp comes here too). */

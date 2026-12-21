@@ -20,7 +20,8 @@
  * shortcuts in correctness:
  *  - a group owns one CSG slot from GROUP_CREATE to GROUP_DESTROY and its
  *    VM one address space while it has groups (no slot or AS rotation, no
- *    suspend/resume of idle groups: that is M5). GROUP_CREATE fails with
+ *    suspend/resume of idle groups: that is M5; only maliwddm suspends and
+ *    resumes its own groups, csf_group_suspend). GROUP_CREATE fails with
  *    EBUSY when the slots (the firmware's CSG count) or the seven user
  *    address spaces are taken;
  *  - job dependencies are resolved on the CPU: a job goes into its ring
@@ -215,6 +216,10 @@ struct csf_queue {
     struct csf_job *running, *running_tail;     /* in the ring */
     struct csf_fence *last;     /* fence of the last job (empty streams reuse it) */
     u32 oom_events, oom_grown, oom_refused, faults;
+    /* A TILER_OOM answer is written (HEAP_START/END, the CS_REQ ack, the
+     * stream's CSG doorbell request) and the firmware has not acknowledged
+     * that doorbell request yet: csf_group_suspend_ok() says no. */
+    u8 oom_answered;
 };
 
 #define CSF_MAX_QUEUES          32      /* MAX_CS_PER_CSG */
@@ -236,6 +241,10 @@ struct csf_group {
     u32 state;                  /* DRM_PANTHOR_GROUP_STATE_* */
     u32 fatal_queues;
     u8 destroyed;
+    /* SUSPENDed and off its slot (csf_group_suspend): its jobs stay in the
+     * rings, new ones wait in pending, and its VM keeps the address space
+     * until csf_group_resume binds a slot again. */
+    u8 suspended;
 };
 
 struct csf_umap {
@@ -259,6 +268,11 @@ struct csf_file {
     struct csf_group *groups[CSF_FILE_GROUPS];
     struct csf_umap *umaps;
     u64 user_mmio_offset;
+    /* A client inside the kernel (maliwddm's csf_wddm.c), not a process:
+     * its groups may ask for HIGH priority (panthor allows that to
+     * CAP_SYS_NICE only, and GROUP_PRIORITIES_INFO keeps saying LOW and
+     * MEDIUM to the UMD). */
+    u8 kernel;
 };
 
 struct csf_slot {
@@ -300,6 +314,7 @@ struct csf_dev {
     u32 jobs_submitted, jobs_done, jobs_failed, jobs_timed_out;
     u32 sync_updates, oom_events, oom_grown, oom_refused, cs_faults, cs_fatals, mmu_faults;
     u32 groups_killed;
+    u32 suspend_oom_waits;      /* csf_group_suspend_ok() said no: a TILER_OOM not answered or not read */
     /* The last CS_FAULT and CS_FATAL: the exception (bits 7:0 the type,
      * 31:8 its data) and its info (the instruction's address), for a TDR's
      * dump (maliwddm csfgpu.c MwCsfDescribe); 0 none yet. */
@@ -383,7 +398,26 @@ s32 csf_group_destroy(struct csf_dev *d, struct csf_file *f, u32 handle);
 s32 csf_group_submit(struct csf_dev *d, struct csf_file *f, u8 *b, usize len);
 s32 csf_group_get_state(struct csf_dev *d, struct csf_file *f, u8 *b);
 void csf_group_kill(struct csf_dev *d, struct csf_group *g, u32 state, s32 error);
+/* May g's CSG be suspended (CSG_STATE_SUSPEND) now? 1 yes; 0 not yet: a
+ * stream of it has a TILER_OOM that is not answered, or whose answer the
+ * firmware has not read. Run csf_service() first (it answers what is
+ * raised), and ask again later rather than suspend. Every SUSPEND must go
+ * through this (csf_sched.c, the tiler OOM section). */
+int csf_group_suspend_ok(struct csf_dev *d, struct csf_group *g);
 void csf_sched_kick(struct csf_dev *d);
+/* Off its slot and back (panthor_sched.c: CSG_STATE_SUSPEND, then
+ * csg_slot_prog_locked() and CSG_STATE_RESUME on whichever slot is free).
+ * Suspend: 0, -MK_EBUSY when the group may not be suspended now (it stays
+ * on its slot; try again after csf_service), or -MK_ETIMEDOUT when the
+ * firmware did not acknowledge it in time (the group is then still on its
+ * slot; the caller ends it). Resume:
+ * 0, -MK_EBUSY when no slot is free (it stays suspended), -MK_EIO when the
+ * RESUME was not acknowledged (the group is ended). Both are no-ops for a
+ * group already in that state. */
+int csf_group_suspend(struct csf_dev *d, struct csf_group *g);
+int csf_group_resume(struct csf_dev *d, struct csf_group *g);
+/* Jobs of g not completed yet (in the rings or waiting). */
+int csf_group_busy(const struct csf_group *g);
 
 /* maliwddm's CSF backend (csf_wddm.c, docs/G610-M4.md): pages at a VA the
  * caller chose in the user range, with no BO and no record in vm->maps.
@@ -470,6 +504,7 @@ struct csf_syncobj_transfer { u32 src_handle, dst_handle; u64 src_point, dst_poi
 #define CSF_GROUP_STATE_TIMEDOUT        1u
 #define CSF_GROUP_STATE_FATAL_FAULT     2u
 #define CSF_GROUP_STATE_INNOCENT        4u
+#define CSF_GROUP_PRIORITY_HIGH         2u  /* PANTHOR_GROUP_PRIORITY_HIGH */
 #define CSF_SYNCOBJ_CREATE_SIGNALED     1u
 #define CSF_WAIT_ALL                    1u
 #define CSF_WAIT_FOR_SUBMIT             2u

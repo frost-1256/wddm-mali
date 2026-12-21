@@ -20,6 +20,7 @@
 #include "hdmi_calc.h"
 #include "thermal_calc.h"
 #include "gpuclk_calc.h"
+#include "r88dvfs_calc.h"
 #include "rk_usbc_port.h"
 #include "perfdata_calc.h"
 #include "scale.h"
@@ -28,6 +29,7 @@
 #include "rk3568_calc.h"
 #include "rk3588_hdmi_calc.h"
 #include "rk3588_dp_calc.h"
+#include "vop2x_calc.h"
 
 /* The adapter's own power and ACPI target (video.h; dispmprt.h has it in newer WDKs). */
 #ifndef DISPLAY_ADAPTER_HW_ID
@@ -112,6 +114,32 @@ typedef struct _MW_MEM_SLOT {
 } MW_MEM_SLOT;
 
 typedef struct _MW_ADAPTER MW_ADAPTER;
+
+/* GpuDvfs on the RK3588 (r88dvfs.c, r88dvfs_calc.h). The worker's Tick
+ * owns everything but the fields marked otherwise. */
+typedef struct _MW_R88DVFS {
+    volatile LONG On;           /* the clock is this module's (GpuDvfs 1 or 2) */
+    ULONG Mode;                 /* MW_DV_MODE_* */
+    ULONG OffReason;            /* why not on (r88dvfs.c, GpuDvfsOff) */
+    PUCHAR Cru;                 /* CLKSEL_CON158's page */
+    unsigned long Pll[8];       /* Hz by mux value: GPLL, CPLL */
+    MW_DV_STEP Steps[MW_DV_MAX_STEPS];
+    ULONG N, Cur;
+    volatile ULONG CurHz;       /* read by the performance queries */
+    ULONG64 LastTick, LastBusy, LastTherm, LastTrace;
+    ULONG Governor;             /* the load's step at the last sample */
+    ULONG BusyPct;              /* busy share of the last sample */
+    MW_DV_THERM Therm;
+    BOOLEAN Guarded;            /* the TSADC runs */
+    ULONG Switches, Ups, Downs, Foreign, ReadbackErrors, LastReadback;
+    BOOLEAN TraceDirty;
+    /* Any thread, any time after AddDevice. */
+    volatile LONG CoolPctPlus1; /* Windows' passive cooling, + 1; 0 never asked */
+    volatile LONG CoolCalls, ActiveCalls;
+    volatile LONG CoolingGiven;
+    volatile LONG Stable;       /* DxgkDdiSetStablePowerState */
+    volatile LONG NotD0;        /* the adapter is leaving D0: no switch */
+} MW_R88DVFS;
 
 /* A DDI's CPU time (MW_ESCAPE_PERF): updated with interlocked operations,
  * since several DDIs, and the same one on several contexts, run at once. */
@@ -454,6 +482,9 @@ typedef struct _MW_HDMI {
 
 typedef struct _MW_DEVICE {
     MW_ADAPTER *Adapter;
+    /* Made by dwm.exe: on a CSF Mali with G610Csg 1 or 2 its contexts'
+     * work goes to the high-priority group (csfgpu.h, docs/G610-M4.md). */
+    BOOLEAN HighPriority;
     /* The video decoder's session for this device (vdecproxy.c), opened at
      * its first MW_ESCAPE_VDEC_CALL; under the adapter's VdecSessGate.
      * Vdec981: the RK3588 AV1 decoder's (VDEC_KMD_VERSION_VPU981). */
@@ -561,6 +592,48 @@ typedef struct {
     ULONG64 SubmitTick, DoneTick;
 } MW_SUB_REC;
 
+/* The VOP2 hardware cursor and gamma LUT (vop2x.c, vop2x_calc.h,
+ * docs/CURSOR-GAMMA.md), behind HwCursor and VopGamma (both 0 by
+ * default). Per driver source (MwSrcIn): its cursor and its ramp. Lock
+ * (after Hdmi.HwLock when both are held) guards all of it. */
+#define MW_VX_SOURCES   3u
+typedef struct _MW_VX_CUR {
+    BOOLEAN Shape;              /* a shape is in Buf, the hardware draws it */
+    BOOLEAN Visible;            /* SetPointerPosition's Visible */
+    BOOLEAN On;                 /* the window is on now */
+    BOOLEAN Pending;            /* a change waits for the hardware (a mode set had it) */
+    LONG X, Y, XHot, YHot;
+    ULONG Buf, Shown;           /* the buffer with the newest shape, the one the window reads */
+    ULONG Vp, Esmart, Prim, Layer; /* bound: port (0xFF none), cursor window, the primary's, the layer */
+    ULONG Ctrl;                 /* REGION0_CTRL without EN */
+    UINT ScrW, ScrH;
+    MW_CUR_PLACE Placed;
+} MW_VX_CUR;
+typedef struct _MW_VX_GAM {
+    BOOLEAN Want;               /* a ramp that is not the identity */
+    BOOLEAN Pending;
+    ULONG Vp;                   /* the port the LUT is on, 0xFF none */
+    ULONG Type;
+    ULONG Lut[MW_GAM_LEN];
+} MW_VX_GAM;
+typedef struct _MW_VX {
+    BOOLEAN Soc;                /* the RK3576's or the RK3588's VOP2 */
+    BOOLEAN BufMapped;          /* MwScanStart entered the buffers */
+    ULONG CurSetting, GamSetting;
+    PUCHAR BufVa;
+    PHYSICAL_ADDRESS BufPa;
+    SIZE_T BufBytes;
+    KMUTEX Lock;
+    MW_VX_CUR C[MW_VX_SOURCES];
+    MW_VX_GAM G[MW_VX_SOURCES];
+    ULONG WinOwner[4];          /* Esmart n: source + 1 using it for a cursor, 0 none */
+    ULONG WinUsed;              /* bit n: Esmart n has been a cursor window */
+    ULONG Base[3];              /* VP_DSP_CTRL the driver last wrote whole (MwVxVpOn) */
+    BOOLEAN BaseKnown[3];
+    ULONG LastNoWin, LastWhy, LastGam, DxgiPoints;
+    ULONG Binds, Moves, Shapes, Refused, Deferred, GamLoads, Ramps, VpOns, Commits;
+} MW_VX;
+
 struct _MW_ADAPTER {
     PDEVICE_OBJECT Pdo;
     DXGKRNL_INTERFACE Dxgk;
@@ -643,6 +716,13 @@ struct _MW_ADAPTER {
      * behind csfgpu.h runs the GPU, not Gpu above (whose VA allocator alone
      * is used). NULL on a job-manager Mali, and while the GPU is off. */
     MW_CSF *Csf;
+    /* G610Csg (docs/G610-M4.md, StartDevice): 0 one CSG for everyone, 1 a
+     * second at a higher priority for dwm's contexts, 2 that and
+     * preemption by CSG suspend. */
+    ULONG CsfCsg;
+    /* G610Csg 2: the serial (MwCsfPreempt) of the newest node-0 request
+     * and of the last one the worker finished; interrupt level. */
+    ULONG CsfPreemptAsked, CsfPreemptServed;
 
     /* Submissions, shared with the ISR (DxgkCbSynchronizeExecution). */
     MW_SUBMISSION Queue[MW_QUEUE_DEPTH];
@@ -785,6 +865,10 @@ struct _MW_ADAPTER {
     volatile LONG R88High;      /* 1 while above 600 MHz */
     volatile LONG R88HotDrops;
     ULONG R88Hz, R88HotHz;      /* the rate set at start; after an 85 C drop */
+    ULONG R88GpllHz, R88CpllHz; /* as R88GpuClock read them from the CRU */
+    MW_DV_SENSOR R88Sensor;     /* the GPU's TSADC reading at run time (ThermMonDpc) */
+    volatile LONG R88SensorLost; /* it stopped: the clock went to the lowest step */
+    MW_R88DVFS Dvfs;            /* GpuDvfs, the clock at run time (r88dvfs.c) */
     /* RK3588 thermal monitor (ThermMonDpc): no clock to step, only state. */
     volatile BOOLEAN ThermMonOn;
     volatile LONG ThermMonMilliC, ThermMonMaxMilliC;
@@ -958,6 +1042,9 @@ struct _MW_ADAPTER {
     /* HDMI hot-plug, all of it behind HdmiHpd (hdmi.c, hpd.c). */
     MW_HDMI Hdmi;
 
+    /* HwCursor and VopGamma (vop2x.c). */
+    MW_VX Vx;
+
     /* Zero-copy decode (vdecexport.c): allocations exported to vdpu383.sys.
      * VdecOn while the callback object is registered (UmdVideo and
      * UmdVideoZeroCopy on). VdecLock guards the export list and each
@@ -1124,6 +1211,15 @@ ULONG MwUmdVideoZeroCopy(MW_ADAPTER *A);  /* adapter.c: UmdVideoZeroCopy, per So
 /* adapter.c: the GPU's temperature (hotter TSADC channel, 0 = no reading)
  * and clock (Hz, 0 = not known) now; pcw.c: the "RK3576 GPU" counters. */
 int MwGpuTempMilliC(MW_ADAPTER *A, long *MilliC);
+/* r88dvfs.c: the RK3588's GPU clock at run time (GpuDvfs). */
+void MwR88DvfsStart(MW_ADAPTER *A);
+void MwR88DvfsStop(MW_ADAPTER *A);
+void MwR88DvfsTick(void *Owner, ULONG64 BusyTime);
+void MwR88DvfsPower(MW_ADAPTER *A, BOOLEAN D0);
+void MwR88DvfsStable(MW_ADAPTER *A, BOOLEAN Enabled);
+void MwR88DvfsTrace(MW_ADAPTER *A);
+NTSTATUS MwR88DvfsQueryInterface(MW_ADAPTER *A, PQUERY_INTERFACE Qi);
+ULONG MwR88DvfsTopHz(MW_ADAPTER *A);
 ULONG MwGpuClkHzNow(MW_ADAPTER *A);
 void MwPcwInit(void);
 void MwPcwExit(void);
@@ -1244,6 +1340,16 @@ ULONG MwHdmiVpRawStatus(MW_ADAPTER *A);
 /* rk356x.c: the RK3566/RK3568 display hardware (hdmi.c's functions when
  * A->Hdmi.R68). MwR68Settings decides R68 (from MwHpdSettings). */
 BOOLEAN MwR68Settings(MW_ADAPTER *A);
+/* vop2x.c: the VOP2 cursor and gamma LUT */
+void MwVxStart(MW_ADAPTER *A);
+void MwVxStop(MW_ADAPTER *A);
+void MwVxFree(MW_ADAPTER *A);
+void MwVxDriverCaps(MW_ADAPTER *A, DXGK_DRIVERCAPS *Caps);
+NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg);
+NTSTATUS MwVxSetPointerPosition(MW_ADAPTER *A, const DXGKARG_SETPOINTERPOSITION *Arg);
+void MwVxGammaPath(MW_ADAPTER *A, const D3DKMDT_VIDPN_PRESENT_PATH *P);
+void MwVxVpOn(MW_ADAPTER *A, ULONG Vp, ULONG DspCtrl);
+void MwVxCommitted(MW_ADAPTER *A);
 /* RK3588 (hdmi.c): MwR88Settings decides A->Hdmi.R88 from MwHpdSettings
  * (HdmiHpd 1 or more only); MwR88PortWanted and MwR88UsePort let the
  * poll thread move to the other HDMI port while nothing is connected;

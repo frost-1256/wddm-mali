@@ -141,6 +141,46 @@ MW_HC_INLINE int MwDualRotAccepted(unsigned Tgt, int RotIdentity, int PanelRotat
     return RotIdentity || (PanelRotates && Tgt == MW_DUAL_PANEL);
 }
 
+/* ---- which supports EnumVidPnCofuncModality restates on a path ----
+ *
+ * dxgkrnl checks a rotation Windows pins against the RotationSupport the
+ * path holds at that moment, and refuses it there, before any driver call
+ * (dxgkrnl 10.0.28000.3779: DXGDMM_VIDPNTOPOLOGY_INTERFACE_V1_IMPL::
+ * PinPathContentRotation 0x1403d2d80 -> DMMVIDPNPRESENTPATH::
+ * PinContentRotation 0x14002a83c -> IsRotationTransformationSupported
+ * 0x14002a8e4, 0xC01E0306 when the bit is off). A path dxgkrnl creates holds
+ * Identity | Offset0 (0x11, the path constructor at 0x140046552) until the
+ * driver's pfnUpdatePathSupportInfo says more, and that call is taken with
+ * the rotation pinned too (UpdatePathSupportInfo 0x140389cb0 -> SetRotation-
+ * Support). A Duplicate's paths reach us with the rotation already pinned
+ * (identity): restated only when unpinned, the clone's paths kept 0x11, so
+ * Settings' orientation was refused before IsSupportedVidPn was asked.
+ *
+ * Bit 0 ScalingSupport, bit 1 RotationSupport. Rotation is D3DKMDT_VPPR_*
+ * (1..4 identity to 270, 5..16 with an offset, 254 unpinned). Neither is
+ * restated on the path that is the enumeration's pivot of that kind; on a
+ * clone's paths (Clone) the rotation is restated pinned or not, but not
+ * when pinned with an offset (the driver offers Offset0 only). */
+#define MW_DUAL_UPD_SCALING     1u
+#define MW_DUAL_UPD_ROTATION    2u
+#define MW_VPPR_UNPINNED        254u
+
+MW_HC_INLINE unsigned MwDualSupportUpdate(int ScalingUnpinned, unsigned Rotation, int ScalingPivot,
+                                          int RotationPivot, int Clone)
+{
+    unsigned u = 0;
+
+    if (ScalingUnpinned && !ScalingPivot && !RotationPivot)
+        u |= MW_DUAL_UPD_SCALING;
+    if (!RotationPivot) {
+        if (Rotation == MW_VPPR_UNPINNED && (!ScalingPivot || Clone))
+            u |= MW_DUAL_UPD_ROTATION;
+        else if (Clone && Rotation >= 1 && Rotation <= 4)
+            u |= MW_DUAL_UPD_ROTATION;
+    }
+    return u;
+}
+
 /* ---- the topologies Windows asks about, for the trace ----
  *
  * One word per IsSupportedVidPn or CommitVidPn (hpd.c Dual_SupRing*,

@@ -138,8 +138,18 @@ display << 8 | panel; 1 primary), `Per_SharedRef`, `Per_LastDescRef`,
 [DUPLICATE-RK3588-TEST.zh.md](DUPLICATE-RK3588-TEST.zh.md).
 
 On the board: panel and HDMI duplicate, scaled and letterboxed, no
-flicker; leaving Duplicate parks the second display black. Known issue:
-an orientation change in Duplicate does not apply (Windows reverts it).
+flicker; leaving Duplicate parks the second display black.
+
+Orientation in Duplicate: dxgkrnl checks a rotation Settings pins against
+the rotation support the path holds, before asking the driver anything
+(`PinContentRotation`, 0xC01E0306). A path Windows creates holds identity
+only, and the clone's paths arrive with the rotation already pinned, so
+the driver restates every rotation on both clone paths whether pinned or
+not (`MwDualSupportUpdate`); `Dual_RotOffer` and `Dual_RotOffer1` then
+show bit 16 in Duplicate. Before that, Windows reverted the change without
+asking IsSupportedVidPn. Only Offset0 is offered, so the two paths of the
+clone turn together (path-independent rotation, wddm2plan.h). Not yet
+board-tested.
 
 ## Trace values
 
@@ -159,7 +169,7 @@ Under `Device Parameters\maliwddm`, with those in [HDMI-HPD.md](HDMI-HPD.md):
 | `Dual_Bind0`, `Dual_Bind1`, `Dual_Same0`, `Dual_Same1` | A source given a target: target << 28 \| Esmart << 24 \| port << 20 \| width & 0x3FF << 10 \| height & 0x3FF; or nothing changed. |
 | `Dual_PanelVp`, `Dual_CommitStatus`, `Dual_Fails` | After the commit. |
 | `Panel_Edid` | The panel's EDID: width << 16 \| height in mm; 0 none. |
-| `Dual_RotOffer`, `Dual_RotOffer1` | Rotation offered on the panel's path / another target's path, when it changes: target \| source << 8 \| offered << 16 \| the clone's second display << 17 \| the path's rotation (D3DKMDT_VPPR_*, 0xFE unpinned) << 20 \| rotation was the pivot << 28. |
+| `Dual_RotOffer`, `Dual_RotOffer1` | Rotation offered on the panel's path / another target's path, when it changes: target \| source << 8 \| offered << 16 \| the clone's second display << 17 \| the path's rotation (D3DKMDT_VPPR_*, 0xFE unpinned) << 20 \| a transformation of the path was the pivot << 28 \| which (1 scaling, 2 rotation) << 29. |
 | `Upd_Path` | Last changed UpdateActiveVidPnPresentPath: target \| source << 8 \| rotation << 16 \| clone << 24. |
 | `Per2_*` | Source 1's snapshot: Flips, Scanned, Copied, CopySkips, NotMapped, Invisible, Vsyncs, ToFbs, Blts, Target, State (active \| visible << 1 \| on a primary << 2), Fb, PanelVp, Src0Target. |
 

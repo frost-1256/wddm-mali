@@ -1304,8 +1304,8 @@ static void cs_run(struct sim *s, u32 g, u32 c)
         return;
     switch (cs->blocked) {
     case SIM_BLOCK_OOM:
-        if (cs_event_pending(s, g, c, EV_OOM))
-            return;
+        if (cs_event_pending(s, g, c, EV_OOM) || (s->held_cs_doorbells & (1u << g)))
+            return;     /* not answered, or the answer's doorbell request not read yet */
         oom_answered(s, g, c);
         if (cs->dead)
             return;
@@ -1419,15 +1419,36 @@ static void cs_process(struct sim *s, u32 g, u32 c)
                 sim_err(s, "CS doorbell 0 (the global one) or past the MMIO window");
             cs->extract = mcu_rd64(s, (u32)cs->ring_out);
             mcu_wr64(s, CS_OUT_VA(g, c) + O_CSO_CMD_PTR, cs->ring_base + (cs->extract & (size - 1)));
-            cs->dead = 0;
-            cs->error = 0;
-            cs->blocked = SIM_BLOCK_NONE;
-            cs->depth = 0;
-            cs->idvs_left = 0;
-            cs->exc_len = 0;
-            cs->heap_ctx = 0;
-            memset(cs->ld_slot, 0, sizeof(cs->ld_slot));
-            memset(cs->st_slot, 0, sizeof(cs->st_slot));
+            if (s->csg[g].resume_from) {
+                /* RESUME: the stream goes on where the SUSPEND left it, in
+                 * the ring and in the streams it called. */
+                const struct sim_cs *sv = &s->saved[s->csg[g].resume_from - 1].cs[c];
+                u64 rb = cs->ring_base, ri = cs->ring_in, ro = cs->ring_out;
+                u32 db = cs->doorbell, as = cs->as;
+
+                if (sv->ring_base != rb || sv->ring_size != size)
+                    sim_err(s, "RESUME with another ring than the one suspended");
+                if (sv->extract != cs->extract)
+                    sim_err(s, "RESUME with the ring's EXTRACT moved since the SUSPEND");
+                *cs = *sv;
+                cs->ring_in = ri;
+                cs->ring_out = ro;
+                cs->doorbell = db;
+                cs->as = as;
+                cs->state = 0;
+                if (cs->depth)
+                    mcu_wr64(s, CS_OUT_VA(g, c) + O_CSO_CMD_PTR, cs->fr[cs->depth].pc);
+            } else {
+                cs->dead = 0;
+                cs->error = 0;
+                cs->blocked = SIM_BLOCK_NONE;
+                cs->depth = 0;
+                cs->idvs_left = 0;
+                cs->exc_len = 0;
+                cs->heap_ctx = 0;
+                memset(cs->ld_slot, 0, sizeof(cs->ld_slot));
+                memset(cs->st_slot, 0, sizeof(cs->st_slot));
+            }
         }
         cs->state = req & 7;
         if (!(s->cfg.cs_no_start_ack && (req & 7) == 1))
@@ -1481,17 +1502,23 @@ static void csg_process(struct sim *s, u32 g)
             if (!susp || sim_translate(s, susp, 1, 0, &x))
                 sim_err(s, "suspend buffer not mapped writable in the MCU VM");
             if (st == 3) {
-                u32 mark = 0;
+                u32 mark = 0, k;
 
-                if (!cg->suspended)
-                    sim_err(s, "RESUME of a group that was not suspended");
                 mcu_rd(s, (u32)susp, &mark);
-                if (mark != 0x5a5a0000u + g)
+                for (k = 0; k < SIM_SAVED; k++)
+                    if (s->saved[k].live && s->saved[k].buf == susp)
+                        break;
+                if (k == SIM_SAVED)
+                    sim_err(s, "RESUME of a group that was not suspended");
+                else if (mark != s->saved[k].mark)
                     sim_err(s, "suspend buffer changed between SUSPEND and RESUME");
+                else
+                    cg->resume_from = (int)k + 1;
                 cg->resumes++;
             } else {
-                if (cg->running || cg->suspended)
-                    sim_err(s, "START of a group that is running or suspended");
+                /* A slot whose group was suspended is free for another. */
+                if (cg->running)
+                    sim_err(s, "START of a group that is running");
                 cg->starts++;
             }
             cg->running = 1;
@@ -1502,11 +1529,36 @@ static void csg_process(struct sim *s, u32 g)
                 return;
             if (!cg->running)
                 sim_err(s, "SUSPEND of a group that is not running");
-            if (mcu_wr(s, (u32)cg->suspend_buf, 0x5a5a0000u + g))
-                sim_err(s, "could not write the suspend buffer");
+            {
+                u32 k, mark = 0x5a5a0000u | (++s->suspend_serial & 0xffffu);
+
+                for (k = 0; k < SIM_SAVED; k++)
+                    if (s->saved[k].live && s->saved[k].buf == cg->suspend_buf)
+                        s->saved[k].live = 0;   /* this buffer's last state wins */
+                for (k = 0; k < SIM_SAVED && s->saved[k].live; k++)
+                    ;
+                if (k == SIM_SAVED)
+                    sim_err(s, "more groups suspended than the sim keeps");
+                else {
+                    s->saved[k].live = 1;
+                    s->saved[k].buf = cg->suspend_buf;
+                    s->saved[k].mark = mark;
+                    memcpy(s->saved[k].cs, cg->cs, sizeof(cg->cs));
+                }
+                if (mcu_wr(s, (u32)cg->suspend_buf, mark))
+                    sim_err(s, "could not write the suspend buffer");
+            }
             cg->running = 0;
             cg->suspended = 1;
             cg->suspends++;
+            /* Off the slot: its streams stop, as at a TERMINATE. */
+            for (c = 0; c < SIM_STREAMS; c++) {
+                u32 cack = 0;
+
+                cg->cs[c].state = 0;
+                mcu_rd(s, CS_OUT_VA(g, c) + O_CSO_ACK, &cack);
+                mcu_wr(s, CS_OUT_VA(g, c) + O_CSO_ACK, cack & ~7u);
+            }
             break;
         case 0:                                 /* TERMINATE */
             if (s->cfg.csg_no_terminate_ack)
@@ -1548,10 +1600,18 @@ static void csg_process(struct sim *s, u32 g)
 
     mcu_rd(s, CSG_IN_VA(g) + O_CSG_DB_REQ, &db_req);
     mcu_rd(s, CSG_OUT_VA(g) + O_CSGO_DB_ACK, &db_ack);
-    mcu_wr(s, CSG_OUT_VA(g) + O_CSGO_DB_ACK, db_req);
-    for (c = 0; c < SIM_STREAMS; c++)
-        if ((db_req ^ db_ack) & (1u << c))
-            cs_process(s, g, c);
+    if (s->cfg.hold_cs_doorbells && db_req != db_ack) {
+        s->held_cs_doorbells |= 1u << g;    /* a RESUME's streams are restored when it is read */
+    } else {
+        mcu_wr(s, CSG_OUT_VA(g) + O_CSGO_DB_ACK, db_req);
+        for (c = 0; c < SIM_STREAMS; c++)
+            if ((db_req ^ db_ack) & (1u << c))
+                cs_process(s, g, c);
+        if (cg->resume_from) {
+            s->saved[cg->resume_from - 1].live = 0;
+            cg->resume_from = 0;
+        }
+    }
     /* After a START or RESUME, streams with work pending go on. Otherwise
      * the firmware looks at a stream's ring only for its doorbell (the
      * user page, or its CSG_DOORBELL_REQ bit above), not for any doorbell
@@ -1629,6 +1689,14 @@ void sim_poll(struct sim *s)
 {
     if (!s->mcu_booted)
         return;
+    if (s->held_cs_doorbells && !s->cfg.hold_cs_doorbells) {
+        u32 held = s->held_cs_doorbells;
+
+        s->held_cs_doorbells = 0;
+        for (u32 g = 0; g < SIM_GROUPS; g++)
+            if (held & (1u << g))
+                csg_process(s, g);
+    }
     for (u32 g = 0; g < SIM_GROUPS; g++)
         for (u32 c = 0; c < SIM_STREAMS; c++)
             if (s->csg[g].running && s->csg[g].cs[c].state == 1 &&
