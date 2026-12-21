@@ -410,7 +410,7 @@ void MwScanStart(MW_ADAPTER *A)
     }
     return;
 fail:
-    MmFreeContiguousMemory(A->ScanTables);
+    MmFreeContiguousMemorySpecifyCache(A->ScanTables, (SIZE_T)SCAN_TABLES * PAGE_SIZE, MmNonCached);
     A->ScanTables = NULL;
 }
 
@@ -1007,7 +1007,7 @@ void MwScanStop(MW_ADAPTER *A)
     if (A->VopVa != NULL && !A->ScanPaging) {
         MmUnmapIoSpace(A->VopVa, VOP_SIZE);
         A->VopVa = NULL;
-        MmFreeContiguousMemory(A->ScanTables);
+        MmFreeContiguousMemorySpecifyCache(A->ScanTables, (SIZE_T)SCAN_TABLES * PAGE_SIZE, MmNonCached);
         A->ScanTables = NULL;
     }
     /* If translation would not go off the tables stay: the VOP2 still
