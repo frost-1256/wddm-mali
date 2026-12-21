@@ -909,6 +909,23 @@ void MwHpdStart(MW_ADAPTER *A)
     }
     MwLog(A, L"Dp_On", H->Dp.On);
     MwLog(A, L"Dp_Connected", H->Dp.Connected);
+    /* PanelEdid (RK3588 default 1, else 0): with a second display the
+     * panel child reports an EDID of its own timing, so that dxgkrnl's
+     * anchor target, which "PC screen only" lights alone, is the panel
+     * and not HDMI (dual_calc.h MwPanelEdid). PanelSizeMm (width << 16 |
+     * height) or PanelDiagonal (tenths of an inch, default 101, the 10.1in
+     * kit panel) give its size. Panel_Edid: width << 16 | height in mm, 0
+     * none. */
+    H->PanelEdidSize = 0;
+    if (H->Dsi && H->Expose && H->Children >= 2 && MwSetting(A, L"PanelEdid", H->R88 ? 1 : 0) != 0) {
+        const MW_TIMING *pt = H->HavePanel ? &H->Panel : &H->FwTiming;
+        mwh_u32 wmm, hmm;
+        MwPanelSizeMm(MwSetting(A, L"PanelSizeMm", 0), MwSetting(A, L"PanelDiagonal", 101), pt->HDisplay,
+                      pt->VDisplay, &wmm, &hmm);
+        if (MwPanelEdid(H->PanelEdid, pt, wmm, hmm))
+            H->PanelEdidSize = MW_PANEL_EDID_SIZE;
+        MwLog(A, L"Panel_Edid", H->PanelEdidSize ? wmm << 16 | (hmm & 0xFFFF) : 0);
+    }
     H->PanelVp = H->Dsi ? MW_PANEL_VP0 : MW_PANEL_OFF;
     RtlZeroMemory(&H->S2, sizeof(H->S2));
     H->S2.Visible = TRUE;
@@ -1403,6 +1420,26 @@ NTSTATUS MwHpdIsSupportedVidPn(MW_ADAPTER *A, DXGKARG_ISSUPPORTEDVIDPN *Arg)
     return STATUS_SUCCESS;
 }
 
+
+/* RK3588 Dual_RotOffer (the panel's path, target 0) and Dual_RotOffer1
+ * (any other target's), when they change: target | source << 8 | rotation
+ * offered << 16 | the clone's second display << 17 | the path's rotation
+ * as Windows gave it (D3DKMDT_VPPR_*: 1..4 identity to 270, 0xFE
+ * unpinned) << 20 | rotation was the enumeration pivot << 28.
+ * What Settings can turn a Duplicate by is what was offered on both. */
+static void RotOffer(MW_ADAPTER *A, const D3DKMDT_VIDPN_PRESENT_PATH *Path, BOOLEAN Offered, BOOLEAN Scaled,
+                     BOOLEAN Pivot)
+{
+    ULONG v = (Path->VidPnTargetId & 0xFF) | (Path->VidPnSourceId & 0xFF) << 8 | (Offered ? 1u : 0) << 16 |
+              (Scaled ? 1u : 0) << 17 | ((ULONG)Path->ContentTransformation.Rotation & 0xFF) << 20 |
+              (Pivot ? 1u : 0) << 28;
+
+    if (Path->VidPnTargetId == MW_DUAL_PANEL)
+        LogOnChange(A, L"Dual_RotOffer", &A->Hdmi.LastRotOffer, v);
+    else
+        LogOnChange(A, L"Dual_RotOffer1", &A->Hdmi.LastRotOffer1, v);
+}
+
 NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFUNCMODALITY *Arg)
 {
     const DXGK_VIDPN_INTERFACE *v;
@@ -1487,15 +1524,13 @@ NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFU
                     upd.ContentTransformation.RotationSupport.Rotate180 = 1;
                     upd.ContentTransformation.RotationSupport.Rotate270 = 1;
                 }
-                /* RK3588 Dual_RotOffer: target | source << 8 | rotation
-                 * offered << 16, when it changes. */
                 if (A->Hdmi.R88 && A->Hdmi.Extend)
-                    LogOnChange(A, L"Dual_RotOffer", &A->Hdmi.LastRotOffer,
-                                (path->VidPnTargetId & 0xFF) | (path->VidPnSourceId & 0xFF) << 8 |
-                                    (upd.ContentTransformation.RotationSupport.Rotate90 ? 1u : 0) << 16);
+                    RotOffer(A, path, upd.ContentTransformation.RotationSupport.Rotate90 != 0, scaled, xfPivot);
                 Mw2xRotationSupport(&upd.ContentTransformation.RotationSupport);
             }
             r = ti->pfnUpdatePathSupportInfo(topo, &upd);
+        } else if (NT_SUCCESS(r) && A->Hdmi.R88 && A->Hdmi.Extend) {
+            RotOffer(A, path, FALSE, scaled, xfPivot);    /* nothing offered: pinned, or the pivot */
         }
         if (!NT_SUCCESS(r)) {
             ti->pfnReleasePathInfo(topo, path);

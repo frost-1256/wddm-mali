@@ -580,6 +580,20 @@ NTSTATUS APIENTRY MwQueryDeviceDescriptor(IN_CONST_PVOID MiniportDeviceContext, 
     /* HDMI's EDID from DDC, and UsbcDp's DP child's from AUX (hpd.c). */
     if (dev->Hdmi.Expose && (ChildUid == dev->Hdmi.HdmiChild || (dev->Hdmi.Dp.On && ChildUid == dev->Hdmi.Dp.Child)))
         return MwHpdQueryDeviceDescriptor(dev, ChildUid, DeviceDescriptor);
+    /* The panel's, built at start (PanelEdid, hpd.c). */
+    if (dev->Hdmi.Expose && dev->Hdmi.Dsi && ChildUid == 0 && dev->Hdmi.PanelEdidSize != 0) {
+        off = DeviceDescriptor->DescriptorOffset;
+        len = DeviceDescriptor->DescriptorLength;
+        if (off >= dev->Hdmi.PanelEdidSize)
+            return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
+        if (DeviceDescriptor->DescriptorBuffer == NULL || len == 0)
+            return STATUS_INVALID_PARAMETER;
+        n = min(len, dev->Hdmi.PanelEdidSize - off);
+        RtlCopyMemory(DeviceDescriptor->DescriptorBuffer, dev->Hdmi.PanelEdid + off, n);
+        if (n < len)
+            RtlZeroMemory((PUCHAR)DeviceDescriptor->DescriptorBuffer + n, len - n);
+        return STATUS_SUCCESS;
+    }
     if (ChildUid != 0 || dev->EdidSize == 0)
         return STATUS_MONITOR_NO_DESCRIPTOR;
     off = DeviceDescriptor->DescriptorOffset;
@@ -992,11 +1006,32 @@ NTSTATUS APIENTRY MwUpdateActiveVidPnPresentPath(IN_CONST_HANDLE hAdapter,
     MW_ADAPTER *dev = (MW_ADAPTER *)hAdapter;
     D3DKMDT_VIDPN_PRESENT_PATH_ROTATION r = Arg->VidPnPresentPathInfo.ContentTransformation.Rotation;
     UINT deg = PathDegrees(r);
+    ULONG upd = (Arg->VidPnPresentPathInfo.VidPnTargetId & 0xFF) | (Arg->VidPnPresentPathInfo.VidPnSourceId & 0xFF) << 8 |
+                ((ULONG)r & 0xFF) << 16 | (dev->Hdmi.Clone ? 1u : 0) << 24;
 
+    /* Upd_Path: target | source << 8 | rotation (D3DKMDT_VPPR_*) << 16 |
+     * clone << 24, when it changes (a gamma ramp comes here too). */
+    if (upd != dev->Hdmi.LastUpdPath) {
+        dev->Hdmi.LastUpdPath = upd;
+        MwLog(dev, L"Upd_Path", upd);
+    }
     if (MwSrcIn(dev, Arg->VidPnPresentPathInfo.VidPnSourceId) != 0)
         return STATUS_SUCCESS;          /* the panel's source is the driver's 0 wherever Windows put it */
-    if (dev->Hdmi.Clone && Arg->VidPnPresentPathInfo.VidPnTargetId != MW_DUAL_PANEL)
-        return STATUS_SUCCESS;          /* HdmiDuplicate: the second display's path is never rotated */
+    /* HdmiDuplicate: the source's picture follows the primary clone path,
+     * which is the second display's (the first path of the clone; "the
+     * content in the video present source will always match the
+     * orientation of the primary video present target", Microsoft,
+     * Supporting Rotation in a Display Miniport Driver). Its rotation is
+     * the panel's, as on the panel's own path; the second display shows
+     * the desktop upright either way (MwHpdCloneRotated). Its scaling is
+     * the clone window's and is not changed here. */
+    if (dev->Hdmi.Clone && Arg->VidPnPresentPathInfo.VidPnTargetId != MW_DUAL_PANEL) {
+        if (deg == ~0u)
+            return STATUS_SUCCESS;      /* gamma, or no rotation given */
+        SetRotation(dev, deg, L"UpdatePathRotation");
+        MwHpdCloneRotated(dev);
+        return STATUS_SUCCESS;
+    }
     if (deg == ~0u && r != D3DKMDT_VPPR_UNINITIALIZED && r != D3DKMDT_VPPR_NOTSPECIFIED &&
         r != D3DKMDT_VPPR_UNPINNED) {
         MwLog(dev, L"Fail_UpdatePathRotation", (ULONG)r);

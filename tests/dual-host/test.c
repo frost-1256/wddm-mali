@@ -598,6 +598,53 @@ static void test_desc_ref(void)
           "MwDescRefPick's order");
 }
 
+/* PanelEdid: the panel's EDID parses back to its own timing (as
+ * hdmi_calc.h reads an EDID), sums to 0, and a timing with no sync
+ * positions (the firmware's) still gives a valid one. */
+static void test_panel_edid(void)
+{
+    MW_TIMING p = { 0 }, back;
+    mwh_u8 e[MW_PANEL_EDID_SIZE];
+    mwh_u32 w, h, sum = 0;
+
+    /* The TaishanPi 4M kit panel as VP2 ran it (portrait 800 x 1280). */
+    p.Clock = 70000;
+    p.HDisplay = 800, p.HSyncStart = 840, p.HSyncEnd = 860, p.HTotal = 880;
+    p.VDisplay = 1280, p.VSyncStart = 1290, p.VSyncEnd = 1294, p.VTotal = 1310;
+    MwPanelSizeMm(0, 101, p.HDisplay, p.VDisplay, &w, &h);
+    CHECK(w >= 135 && w <= 137 && h >= 217 && h <= 218, "10.1in at 800 x 1280: about 136 x 217 mm");
+    MwPanelSizeMm(150u << 16 | 240u, 101, 800, 1280, &w, &h);
+    CHECK(w == 150 && h == 240, "PanelSizeMm wins over the diagonal");
+    MwPanelSizeMm(0, 101, 800, 1280, &w, &h);
+    CHECK(MwPanelEdid(e, &p, w, h), "the panel's timing makes an EDID");
+    for (unsigned i = 0; i < sizeof(e); i++)
+        sum += e[i];
+    CHECK((sum & 0xFF) == 0, "the EDID's checksum");
+    CHECK(e[0] == 0 && e[1] == 0xFF && e[7] == 0 && e[18] == 1 && e[19] == 4 && (e[20] & 0x80), "EDID 1.4, digital");
+    CHECK(e[126] == 0, "no extension block");
+    CHECK(MwEdidDtd(e + 54, &back), "its detailed timing parses");
+    CHECK(back.HDisplay == 800 && back.VDisplay == 1280 && back.HTotal == 880 && back.VTotal == 1310 &&
+              back.HSyncStart == 840 && back.HSyncEnd == 860 && back.VSyncStart == 1290 && back.VSyncEnd == 1294 &&
+              back.Clock == 70000, "and is the panel's timing");
+    CHECK(e[72 + 3] == 0xFC, "a name descriptor");
+    CHECK(e[21] == 14 && e[22] == 22, "the size in cm");
+
+    /* The firmware's timing: no sync positions, an odd clock. */
+    p.HSyncStart = p.HSyncEnd = p.VSyncStart = p.VSyncEnd = 0;
+    p.Clock = 69996;
+    CHECK(MwPanelEdid(e, &p, w, h) && MwEdidDtd(e + 54, &back), "the firmware's timing: sync made up, still valid");
+    CHECK(back.HTotal == 880 && back.VTotal == 1310 && back.Clock == 70000, "totals kept, clock to 10 kHz");
+    sum = 0;
+    for (unsigned i = 0; i < sizeof(e); i++)
+        sum += e[i];
+    CHECK((sum & 0xFF) == 0, "its checksum");
+
+    p.HTotal = 800;
+    CHECK(!MwPanelEdid(e, &p, w, h), "no horizontal blanking: no EDID");
+    p.HTotal = 880, p.Clock = 0;
+    CHECK(!MwPanelEdid(e, &p, w, h), "no clock: no EDID");
+}
+
 int main(void)
 {
     test_vp2_against_vendor();
@@ -616,6 +663,7 @@ int main(void)
     test_bind_order();
     test_source_of_id();
     test_desc_ref();
+    test_panel_edid();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

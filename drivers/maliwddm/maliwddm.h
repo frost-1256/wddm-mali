@@ -409,6 +409,10 @@ typedef struct _MW_HDMI {
      * MwHpdCloneCopy into CloneVa, CloneFbPitch bytes a line) scaled by
      * its window (CloneScl) to CloneT. */
     BOOLEAN DupSetting;
+    /* PanelEdid (dual_calc.h MwPanelEdid): the panel child's EDID, built at
+     * start; PanelEdidSize 0 reports none (STATUS_MONITOR_NO_DESCRIPTOR). */
+    UCHAR PanelEdid[128];
+    ULONG PanelEdidSize;
     volatile BOOLEAN Clone;
     ULONG CloneTgt;
     BOOLEAN CloneWinOn;         /* CloneTgt's window still scales the clone (CloneStart until unscaled) */
@@ -421,6 +425,8 @@ typedef struct _MW_HDMI {
     volatile LONG CloneCopies, CloneSkips;
     ULONG CloneVsyncs;          /* vsyncs reported on CloneTgt (command.c SyncVsync) */
     ULONG LastRotOffer;         /* Dual_RotOffer, logged when it changes */
+    ULONG LastRotOffer1;        /* Dual_RotOffer1, the same for the other targets */
+    ULONG LastUpdPath;          /* Upd_Path, logged when it changes */
     PUCHAR R88Ctl[2], R88Phy[2], R88PhyGrf[2], R88VopGrf;
     struct {
         ULONG DspCtrl, MipiCtrl, ColorBar, ClkCtrl, PreScan, PostHAct, PostVAct, PostScl, PostSclCtrl;

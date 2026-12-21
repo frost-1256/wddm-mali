@@ -89,6 +89,16 @@ source with its own source 0, which has the rotated copies and presents
 (`MwDualSwapSrc`, `Dual_SrcSwap`, `Dual_RotOffer`). `Dual_Commit` and the
 `Per2_*` values are the driver's sources.
 
+Win+P "PC screen only" lights dxgkrnl's anchor target alone and "Second
+screen only" every other one. dxgkrnl ranks a target with no EDID below
+one with an EDID before it looks at the output technology, so an
+EDID-less panel lost to HDMI and the two choices came out swapped.
+`PanelEdid` (RK3588 default 1) gives the panel child an EDID of its own
+timing (`MwPanelEdid`, `Panel_Edid`); its size is `PanelSizeMm` (width
+<< 16 | height) or `PanelDiagonal` (tenths of an inch, default 101).
+The panel's monitor then has a new identity, so Windows forgets its old
+settings for it once.
+
 Trace: `R88_HdmiVp` (0 with HdmiExtend), `R88_LayerSel`, `R88_DualWin`,
 `R88_DualOff` (1 VP0 already has layers, 2 VP1 has fewer than two, 3 no
 free Esmart), `R88_Mix`, `R88_MixWait`, `R88_ParkHold`, `R88_PanelWin`,
@@ -114,7 +124,9 @@ source flip: both screens black, `Per_PrimCreates` and `Per_VisOff`
 climbing). Each emulated vsync of the source is reported on both targets,
 as two CRTCs would raise it: with the panel's alone the source's flips
 never retired (a TDR with the GPU idle every few seconds, then 0x116).
-Trace: `Dup_Setting`,
+A rotation Windows gives the second display's path (the primary clone
+path) turns the panel's source as one on the panel's path does
+(`Upd_Path`). Trace: `Dup_Setting`,
 `Dup_Commit` (the second display's target, 0xFF none), `Dup_Size`,
 `Dup_Win`, `Dup_Copies`, `Dup_Skips`, `Dup_Vsyncs` (vsyncs on the second
 display's target), `R88_CloneWin`, `Dup_Ref` (Hz x 100:
@@ -140,6 +152,9 @@ Under `Device Parameters\maliwddm`, with those in [HDMI-HPD.md](HDMI-HPD.md):
 | `Dual_ParkHold` | VP2 reported DSP_HOLD when parked. |
 | `Dual_Bind0`, `Dual_Bind1`, `Dual_Same0`, `Dual_Same1` | A source given a target: target << 28 \| Esmart << 24 \| port << 20 \| width & 0x3FF << 10 \| height & 0x3FF; or nothing changed. |
 | `Dual_PanelVp`, `Dual_CommitStatus`, `Dual_Fails` | After the commit. |
+| `Panel_Edid` | The panel's EDID: width << 16 \| height in mm; 0 none. |
+| `Dual_RotOffer`, `Dual_RotOffer1` | Rotation offered on the panel's path / another target's path, when it changes: target \| source << 8 \| offered << 16 \| the clone's second display << 17 \| the path's rotation (D3DKMDT_VPPR_*, 0xFE unpinned) << 20 \| rotation was the pivot << 28. |
+| `Upd_Path` | Last changed UpdateActiveVidPnPresentPath: target \| source << 8 \| rotation << 16 \| clone << 24. |
 | `Per2_*` | Source 1's snapshot: Flips, Scanned, Copied, CopySkips, NotMapped, Invisible, Vsyncs, ToFbs, Blts, Target, State (active \| visible << 1 \| on a primary << 2), Fb, PanelVp, Src0Target. |
 
 ## Known issues
