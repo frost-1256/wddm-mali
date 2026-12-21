@@ -1110,6 +1110,8 @@ static void VpProgram(MW_HDMI *H, const MW_TIMING *T, BOOLEAN Dsi, ULONG FbAddr,
     VopW(H, VP0_DSP_CTRL, R->DspCtrl);
     VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP0);
     Ms(20);
+    /* The port set up again: VopGamma's LUT and HwCursor's window back (vop2x.c). */
+    MwVxVpOn(CONTAINING_RECORD(H, MW_ADAPTER, Hdmi), 0, R->DspCtrl);
 }
 
 /* DCLK_VP0 back on the CRU's dclk_vp0_src (CLKSEL_CON147 bit 11 = 0), gated
@@ -1243,6 +1245,7 @@ static NTSTATUS HdmiSetup(MSET *M, const MW_TIMING *T, const MW_VP_REGS *R)
         VopW(H, VP0_DSP_CTRL, R->DspCtrl);
         VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP0);
         Ms(20);
+        MwVxVpOn(CONTAINING_RECORD(H, MW_ADAPTER, Hdmi), 0, R->DspCtrl);
     }
 
     /* [4d] TMDS, not FRL; [5] RGB, 8 bpc; [6] HDCP2 bypass; [7] HDMI, not
@@ -1703,6 +1706,7 @@ NTSTATUS MwHdmiPanelToVp2(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch, BOOLEAN From
     VopW(H, VP2_BASE + 0x00, r.DspCtrl);
     VopW(H, VOP_CFG_DONE, VOP_CFG_DONE_VP2);
     Ms(20);
+    MwVxVpOn(A, 2, r.DspCtrl);
     MwLog(A, L"Dual_P2Step", 7);
     MwLog(A, L"Dual_P2Status", 0);
     return STATUS_SUCCESS;
@@ -1966,6 +1970,8 @@ static void R88DclkToPhy(MW_HDMI *H, const MW_VP_REGS *R)
     VopW(H, R88H_VP(vp) + R88H_VP_DSP_CTRL, R->DspCtrl);
     R88CfgDoneVp(H, vp);
     Ms(20);
+    /* The port set up again: VopGamma's LUT and HwCursor's window back (vop2x.c). */
+    MwVxVpOn(CONTAINING_RECORD(H, MW_ADAPTER, Hdmi), vp, R->DspCtrl);
 }
 
 /* HdmiExtend: the overlay with HDMI's window on VP0 (MwR88DualMix), once.
@@ -2207,6 +2213,7 @@ static NTSTATUS R88DsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch)
     VopW(H, b + R88H_VP_DSP_CTRL, H->R88Snap.DspCtrl & ~R88H_DSP_STANDBY);
     R88CfgDone(H);
     Ms(20);
+    MwVxVpOn(A, R88H_FW_VP, H->R88Snap.DspCtrl & ~R88H_DSP_STANDBY);
     MwLog(A, L"Dsi_Step", 3);
     MwLog(A, L"Dsi_Status", 0);
     return STATUS_SUCCESS;

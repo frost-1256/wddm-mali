@@ -1439,7 +1439,11 @@ static NTSTATUS APIENTRY MwSetPowerState(IN_CONST_PVOID Context, IN_ULONG Uid,
     else if (Uid != DISPLAY_ADAPTER_HW_ID)
         MwBacklightPower(a, State == PowerDeviceD0);
     else if (a != NULL) {
+        if (State != PowerDeviceD0)
+            MwVxStop(a);                /* cursor windows and LUTs off first */
         MwScanPower(a, State == PowerDeviceD0);
+        if (State == PowerDeviceD0)
+            MwVxCommitted(a);
         MwLog(a, L"AdapterPowerState", (ULONG)State);
     }
     return STATUS_SUCCESS;
@@ -1594,6 +1598,8 @@ static NTSTATUS DriverCaps(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *Info)
         caps->SupportNonVGA = TRUE;
     if (FITS(size, DXGK_DRIVERCAPS, SupportSmoothRotation))
         caps->SupportSmoothRotation = TRUE;
+    /* HwCursor and VopGamma (vop2x.c): pointer and gamma ramp caps. */
+    MwVxDriverCaps(A, caps);
     /* WddmProbe only: the copy node, and GpuMmu in shape 1 (wddm2x.c). */
     Mw2xDriverCaps(A, caps, size);
     return STATUS_SUCCESS;
@@ -2521,18 +2527,16 @@ static NTSTATUS APIENTRY MwEscape(IN_CONST_HANDLE hAdapter, const DXGKARG_ESCAPE
     }
 }
 
+/* The hardware cursor (vop2x.c), with HwCursor set; without it the
+ * software cursor as always: a shape refused, a position ignored. */
 static NTSTATUS APIENTRY MwSetPointerPosition(IN_CONST_HANDLE hAdapter, const DXGKARG_SETPOINTERPOSITION *Arg)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(Arg);
-    return STATUS_SUCCESS;
+    return MwVxSetPointerPosition((MW_ADAPTER *)hAdapter, Arg);
 }
 
 static NTSTATUS APIENTRY MwSetPointerShape(IN_CONST_HANDLE hAdapter, const DXGKARG_SETPOINTERSHAPE *Arg)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(Arg);
-    return STATUS_NOT_SUPPORTED;
+    return MwVxSetPointerShape((MW_ADAPTER *)hAdapter, Arg);
 }
 
 /* ---- the traced DDI table ---- */
