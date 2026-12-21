@@ -325,15 +325,177 @@ static u32 flush_id(struct csf_wddm *w)
 
 int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cmds, u32 n)
 {
-    return csf_wddm_submit_prio(w, fence, 0, cmds, n);
+    return csf_wddm_submit_ctx(w, fence, 0, NULL, cmds, n);
 }
 
 int csf_wddm_submit_prio(struct csf_wddm *w, u32 fence, u32 prio, const struct csf_wddm_cmd *cmds, u32 n)
 {
+    return csf_wddm_submit_ctx(w, fence, prio, NULL, cmds, n);
+}
+
+/* ---------------------------------------------------------------- */
+/* Preemption (G610Csg 2)                                            */
+/* ---------------------------------------------------------------- */
+
+/* What a DMA buffer runs: FNV-1a over its streams. */
+static u32 cmds_sig(const struct csf_wddm_cmd *cmds, u32 n)
+{
+    u32 h = 2166136261u ^ n, i, k;
+
+    for (i = 0; i < n; i++) {
+        u64 v[2];
+
+        v[0] = cmds[i].stream_addr;
+        v[1] = cmds[i].stream_size;
+        for (k = 0; k < 16; k++)
+            h = (h ^ (u8)(v[k / 8] >> ((k % 8) * 8))) * 16777619u;
+    }
+    return h;
+}
+
+static void pre_drop(struct csf_wddm *w, u32 k)
+{
+    memmove(&w->pre[k], &w->pre[k + 1], (usize)(w->npre - k - 1) * sizeof(w->pre[0]));
+    w->npre--;
+}
+
+/* Handed-back buffers that will not come again: their jobs stay in the
+ * ring and run when the lane resumes. */
+static void pre_orphan(struct csf_wddm *w, u32 k)
+{
+    pre_drop(w, k);
+    if (w->preempt_orphans++ < 16 || !(w->preempt_orphans & (w->preempt_orphans - 1)))
+        csf_log(w->d, "CsfPreemptOrphans", w->preempt_orphans);
+}
+
+static u32 pre_find(const struct csf_wddm *w, const void *ctx)
+{
+    u32 k;
+
+    for (k = 0; k < w->npre && w->pre[k].ctx != ctx; k++)
+        ;
+    return k;
+}
+
+/* A suspended lane goes back on a slot once nothing it holds waits to be
+ * submitted again: until then dxgkrnl counts those buffers as off the GPU
+ * and may page their allocations out. */
+static void lanes_resume(struct csf_wddm *w)
+{
+    u64 now;
+    u32 k, l;
+    int r;
+
+    if (!w->preempt || !(w->state & CSF_WDDM_UP))
+        return;
+    now = csf_now_us(w->d);
+    for (k = 0; k < w->npre;)
+        if (now - w->pre[k].at_us > CSF_WDDM_PRE_MAX_US)
+            pre_orphan(w, k);
+        else
+            k++;
+    for (l = 0; l < w->lanes; l++) {
+        struct csf_group *g = lgroup(w, l);
+
+        if (!g || !g->suspended)
+            continue;
+        for (k = 0; k < w->npre && w->pre[k].lane != l; k++)
+            ;
+        if (k < w->npre)
+            continue;
+        r = csf_group_resume(w->d, g);
+        if (r == 0) {
+            w->preempt_resumes++;
+        } else if (r != -MK_EBUSY) {
+            /* Ended (CsgResumeFailed): the next poll finds it HUNG. */
+            w->preempt_resume_fails++;
+            csf_log(w->d, "CsfPreemptResumeFails", w->preempt_resume_fails);
+        }
+    }
+}
+
+int csf_wddm_preempt(struct csf_wddm *w)
+{
+    struct csf_dev *d = w->d;
+    u64 t0;
+    u32 l, i, n;
+    int susp[CSF_WDDM_LANES] = {0};
+
+    if (!d || !(w->state & CSF_WDDM_UP))
+        return 0;
+    w->preempts++;
+    if (!w->count)
+        return 0;
+    t0 = csf_now_us(d);
+    for (l = 0; l < w->lanes; l++) {
+        struct csf_group *g = lgroup(w, l);
+        int r;
+
+        if (!g || g->suspended || !csf_group_busy(g))
+            continue;
+        r = csf_group_suspend(d, g);
+        if (r == 0) {
+            susp[l] = 1;
+            w->preempt_suspends++;
+            continue;
+        }
+        /* Not acknowledged in time: the group is ended, and the fences
+         * stay queued for the recovery (CsfRecover) or the TDR. */
+        w->preempt_suspend_fails++;
+        csf_log(d, "CsfPreemptSuspendFails", w->preempt_suspend_fails);
+        csf_group_kill(d, g, CSF_GROUP_STATE_TIMEDOUT, -MK_ETIMEDOUT);
+        for (l = 0; l < w->lanes; l++)
+            if (susp[l])
+                (void)csf_group_resume(d, lgroup(w, l));
+        return -MK_ETIMEDOUT;
+    }
+    /* Room for what is handed back now: the oldest of an earlier
+     * preemption still not submitted again go first. */
+    while (w->npre && w->npre + w->count > CSF_WDDM_DEPTH)
+        pre_orphan(w, 0);
+    n = w->count;
+    for (i = 0; i < n; i++) {
+        const struct csf_wddm_sub *e = &w->q[(w->head + i) % CSF_WDDM_DEPTH];
+        struct csf_wddm_pre *p = &w->pre[w->npre++];
+
+        p->ctx = e->ctx;
+        p->sig = e->sig;
+        p->lane = e->lane;
+        p->seqno = e->seqno;
+        p->pin = e->pin;
+        p->at_us = t0;
+    }
+    w->count = 0;
+    w->head = 0;
+    w->preempt_handed_back += n;
+    t0 = csf_now_us(d) - t0;
+    if (t0 > w->preempt_max_us) {
+        w->preempt_max_us = (u32)CSF_MIN(t0, 0xffffffffull);
+        csf_log(d, "CsfPreemptMaxUs", w->preempt_max_us);
+    }
+    /* A lane with nothing handed back (it had finished) never stopped. */
+    lanes_resume(w);
+    return (int)n;
+}
+
+void csf_wddm_context_gone(struct csf_wddm *w, const void *ctx)
+{
+    u32 k;
+
+    if (!ctx)
+        return;
+    while ((k = pre_find(w, ctx)) < w->npre)
+        pre_orphan(w, k);
+    lanes_resume(w);
+}
+
+int csf_wddm_submit_ctx(struct csf_wddm *w, u32 fence, u32 prio, const void *ctx,
+                        const struct csf_wddm_cmd *cmds, u32 n)
+{
     u32 lane = prio && w->lanes > 1 ? CSF_WDDM_LANE_HIGH : CSF_WDDM_LANE_NORMAL;
     struct csf_wddm_sub *e;
     u64 seq = 0;
-    u32 i, h;
+    u32 i, h, sig;
 
     if (w->count == CSF_WDDM_DEPTH)
         return -MK_EBUSY;
@@ -343,6 +505,31 @@ int csf_wddm_submit_prio(struct csf_wddm *w, u32 fence, u32 prio, const struct c
         if (cmds[i].queue != 0 || !cmds[i].stream_addr || (cmds[i].stream_addr & 63) ||
             !cmds[i].stream_size || (cmds[i].stream_size & 7))
             return -MK_EINVAL;
+    sig = cmds_sig(cmds, n);
+    /* Submitted again after a preemption: its jobs are in the lane's ring
+     * already (dxgkrnl resubmits a context's preempted buffers first, in
+     * their order). Anything else of the context first: the buffers it had
+     * handed back will not come again as they were. */
+    if (w->npre && (i = pre_find(w, ctx)) < w->npre) {
+        if (w->pre[i].sig == sig) {
+            e = &w->q[(w->head + w->count) % CSF_WDDM_DEPTH];
+            e->fence = fence;
+            e->lane = w->pre[i].lane;
+            e->seqno = w->pre[i].seqno;
+            e->pin = w->pre[i].pin;
+            e->ctx = ctx;
+            e->sig = sig;
+            pre_drop(w, i);
+            w->count++;
+            w->last_submitted = fence;
+            w->submits++;
+            w->preempt_resubmits++;
+            lanes_resume(w);
+            return 0;
+        }
+        while ((i = pre_find(w, ctx)) < w->npre)
+            pre_orphan(w, i);
+    }
     /* Built before the last reset: dxgkrnl held it, or the worker had not
      * taken it yet. Its context's group was refused since (the shim), and
      * the context starts again with a new tiler heap; its streams name the
@@ -399,9 +586,12 @@ int csf_wddm_submit_prio(struct csf_wddm *w, u32 fence, u32 prio, const struct c
     e->lane = (u8)lane;
     e->seqno = seq;
     e->pin = w->pin;
+    e->ctx = ctx;
+    e->sig = sig;
     w->count++;
     w->last_submitted = fence;
     w->submits++;
+    lanes_resume(w);
     return 0;
 }
 
@@ -436,6 +626,7 @@ int csf_wddm_poll(struct csf_wddm *w, u32 *fence)
     }
     w->cs_faults_seen = w->d->cs_faults;
     w->mmu_faults_seen = w->d->mmu_faults;
+    lanes_resume(w);
     while (w->count) {
         const struct csf_wddm_sub *e = &w->q[w->head];
 
@@ -663,6 +854,7 @@ int csf_wddm_reset(struct csf_wddm *w)
     w->count = 0;
     w->head = 0;
     w->pin = 0;
+    w->npre = 0;                /* their jobs go with the groups */
     w->reset_gen++;
     if (!d || (w->state & CSF_WDDM_DEAD) || !(w->state & CSF_WDDM_UP))
         return d ? full_reset(w) : -MK_ENODEV;

@@ -404,6 +404,169 @@ static void test_core_suspend(void)
     stop(&t);
 }
 
+/*
+ * Preemption (G610Csg 2): dxgkrnl's request hands back every DMA buffer not
+ * done, each busy lane suspended first; the resubmissions take the jobs
+ * still in the rings, and the lane goes back on a slot when the last of
+ * its buffers has come again.
+ */
+static void test_preempt(void)
+{
+    static int ctx_app, ctx_dwm;
+    struct wctx t;
+    struct alloc cs, data;
+    struct csf_wddm_cmd gated, st, hi;
+    struct csf_group *g0, *g1;
+    u32 *word, jobs;
+
+    puts("== csf_sched: a preemption suspends the busy lane and hands back what is not done");
+    CHECK_EQ(start(&t, good_cfg()), 0);
+    CHECK_EQ(csf_wddm_set_lanes(&t.w, 2), 0);
+    t.w.preempt = 1;
+    CHECK_EQ(alloc_map(&t, &cs, VA_STREAM, 0x10000), 0);
+    CHECK_EQ(alloc_map(&t, &data, VA_DATA, 0x1000), 0);
+    word = data.mem.kva;
+    g0 = grp(&t, t.w.group);
+    g1 = grp(&t, t.w.high_group);
+    gated = cmd(VA_STREAM + 0x100, stream_gated_store(&cs, 0x100, VA_DATA + 0x20, VA_DATA + 4, 1));
+    st = cmd(VA_STREAM + 0x200, stream_store(&cs, 0x200, VA_DATA + 8, 2));
+    hi = cmd(VA_STREAM + 0x300, stream_store(&cs, 0x300, VA_DATA + 12, 3));
+    CHECK_EQ(csf_wddm_preempt(&t.w), 0);                   /* nothing queued */
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 1, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 2, 0, &ctx_app, &st, 1), 0);
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 3, 0, NULL, NULL, 0), 0);    /* a paging buffer */
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);
+    jobs = t.w.jobs;
+    CHECK_EQ(csf_wddm_preempt(&t.w), 3);
+    CHECK_EQ(csf_wddm_busy(&t.w), 0);
+    CHECK_EQ(t.w.npre, 3);
+    CHECK_EQ(g0->suspended, 1);
+    CHECK_EQ(g1->suspended, 0);                            /* nothing of it was queued */
+    CHECK_EQ(t.w.preempt_suspends, 1);
+    /* Off the slot: nothing of it runs, even with the gate open. */
+    word[8] = 2;
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);
+    CHECK_EQ(word[1], 0);
+    CHECK_EQ(word[2], 0);
+
+    puts("== csf_sched: dwm's work runs while the preempted lane waits for its buffers to come again");
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 4, 1, &ctx_dwm, &hi, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 1000), 4);
+    CHECK_EQ(word[3], 3);
+    CHECK_EQ(word[1], 0);
+
+    puts("== csf_sched: the resubmissions take the jobs still in the ring; the lane resumes after the last");
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 5, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(g0->suspended, 1);                            /* fence 2's buffer has not come again */
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 6, 0, &ctx_app, &st, 1), 0);
+    CHECK_EQ(g0->suspended, 1);                            /* nor the paging buffer */
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 7, 0, NULL, NULL, 0), 0);
+    CHECK_EQ(g0->suspended, 0);
+    CHECK_EQ(t.w.preempt_resubmits, 3);
+    CHECK_EQ(t.w.jobs, jobs + 1);                          /* fence 4's only: nothing ran twice */
+    CHECK_EQ(poll_for(&t, 10, 1000), 7);
+    CHECK_EQ(word[1], 1);
+    CHECK_EQ(word[2], 2);
+    CHECK_EQ(t.h.dev.jobs_done, 3);
+    CHECK(g0->slot >= 0);
+    CHECK_EQ(t.h.sim.csg[g0->slot].resumes, 1);
+    CHECK_EQ(t.w.preempt_orphans, 0);
+
+    puts("== csf_sched: both lanes busy: both suspended, both resumed");
+    word[8] = 0;
+    word[1] = word[3] = 0;
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 8, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 9, 1, &ctx_dwm, &gated, 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_preempt(&t.w), 2);
+    CHECK_EQ(g0->suspended + g1->suspended, 2);
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 10, 1, &ctx_dwm, &gated, 1), 0);
+    CHECK_EQ(g1->suspended, 0);
+    CHECK_EQ(g0->suspended, 1);
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 11, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(g0->suspended, 0);
+    word[8] = 2;
+    CHECK_EQ(poll_for(&t, 10, 1000), 11);
+    CHECK_EQ(word[1], 1);
+
+    puts("== csf_sched: a context that goes, or sends something else first: its buffers are given up");
+    word[8] = 0;
+    word[1] = 0;
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 12, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_preempt(&t.w), 1);
+    CHECK_EQ(g0->suspended, 1);
+    csf_wddm_context_gone(&t.w, &ctx_app);
+    CHECK_EQ(t.w.preempt_orphans, 1);
+    CHECK_EQ(g0->suspended, 0);
+    word[8] = 2;
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);                    /* nothing queued to complete */
+    CHECK_EQ(word[1], 1);                                  /* the job ran out: its ring went on */
+    word[8] = 0;
+    word[1] = word[2] = 0;
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 13, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_preempt(&t.w), 1);
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 14, 0, &ctx_app, &st, 1), 0);   /* not fence 13's buffer */
+    CHECK_EQ(t.w.preempt_orphans, 2);
+    CHECK_EQ(g0->suspended, 0);
+    CHECK_EQ(poll_for(&t, 4, 1000), 0);
+    word[8] = 2;
+    CHECK_EQ(poll_for(&t, 4, 1000), 14);                   /* behind fence 13's job in the ring */
+    CHECK_EQ(word[1], 1);
+    CHECK_EQ(word[2], 2);
+
+    puts("== csf_sched: a buffer handed back and never submitted again: the lane resumes after 200 ms");
+    word[8] = 0;
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 15, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_preempt(&t.w), 1);
+    CHECK_EQ(poll_for(&t, 10, 1000), 0);
+    CHECK_EQ(g0->suspended, 1);
+    CHECK_EQ(poll_for(&t, 3, 100000), 0);
+    CHECK_EQ(g0->suspended, 0);
+    CHECK_EQ(t.w.preempt_orphans, 3);
+    word[8] = 2;
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+
+    puts("== csf_sched: SUSPEND never acknowledged: that group is ended, nothing handed back, recovery");
+    {
+        u32 fence = 0;
+
+        word[8] = 0;
+        CHECK_EQ(csf_wddm_submit_ctx(&t.w, 16, 0, &ctx_app, &gated, 1), 0);
+        CHECK_EQ(csf_wddm_submit_ctx(&t.w, 17, 1, &ctx_dwm, &hi, 1), 0);
+        CHECK_EQ(poll_for(&t, 2, 1000), 0);
+        t.h.sim.cfg.csg_no_suspend_ack = 1;
+        CHECK_EQ(csf_wddm_preempt(&t.w), -MK_ETIMEDOUT);
+        t.h.sim.cfg.csg_no_suspend_ack = 0;
+        CHECK_EQ(t.w.preempt_suspend_fails, 1);
+        CHECK_EQ(csf_wddm_busy(&t.w), 2);
+        CHECK_EQ(t.w.npre, 0);
+        CHECK_EQ(poll_for(&t, 2, 1000), 0);
+        CHECK_EQ(t.w.state, CSF_WDDM_UP | CSF_WDDM_HUNG);
+        CHECK_EQ(csf_wddm_recover(&t.w, &fence), 1);
+        CHECK_EQ(fence, 17);
+        CHECK_EQ(t.w.state, CSF_WDDM_UP);
+        CHECK_EQ(t.w.lanes, 2);
+    }
+
+    puts("== csf_sched: a reset forgets what was handed back");
+    word[8] = 0;
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 18, 0, &ctx_app, &gated, 1), 0);
+    CHECK_EQ(poll_for(&t, 2, 1000), 0);
+    CHECK_EQ(csf_wddm_preempt(&t.w), 1);
+    CHECK_EQ(csf_wddm_reset(&t.w), 0);
+    CHECK_EQ(t.w.npre, 0);
+    word[2] = 0;
+    CHECK_EQ(csf_wddm_submit_ctx(&t.w, 19, 0, &ctx_app, &st, 1), 0);
+    CHECK_EQ(poll_for(&t, 4, 100), 19);
+    CHECK_EQ(word[2], 2);
+    alloc_free(&t, &cs);
+    alloc_free(&t, &data);
+    stop(&t);
+}
+
 static u8 *slurp(const char *path, usize *size)
 {
     FILE *f = fopen(path, "rb");
@@ -436,6 +599,7 @@ int main(int argc, char **argv)
     test_core_suspend();
     test_lanes();
     test_lane_recover();
+    test_preempt();
     free(fw);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

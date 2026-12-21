@@ -648,6 +648,9 @@ struct _MW_ADAPTER {
      * second at a higher priority for dwm's contexts, 2 that and
      * preemption by CSG suspend. */
     ULONG CsfCsg;
+    /* G610Csg 2: the serial (MwCsfPreempt) of the newest node-0 request
+     * and of the last one the worker finished; interrupt level. */
+    ULONG CsfPreemptAsked, CsfPreemptServed;
 
     /* Submissions, shared with the ISR (DxgkCbSynchronizeExecution). */
     MW_SUBMISSION Queue[MW_QUEUE_DEPTH];

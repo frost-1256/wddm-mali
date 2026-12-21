@@ -59,7 +59,26 @@ struct csf_wddm_sub {
     u8 lane;
     u64 seqno;                  /* the lane queue's seqno of its last job; 0: needs nothing */
     u64 pin;                    /* the normal lane's seqno it also waits for (hang test, probe); 0: none */
+    const void *ctx;            /* the WDDM context (NULL: paging), for a resubmission */
+    u32 sig;                    /* its commands, hashed */
 };
+
+/* A DMA buffer handed back by a preemption (csf_wddm_preempt) whose jobs
+ * stay in its lane's suspended ring: dxgkrnl submits it again with a new
+ * fence, and that submission takes these seqnos instead of running it
+ * again. */
+struct csf_wddm_pre {
+    const void *ctx;
+    u32 sig;
+    u8 lane;
+    u64 seqno, pin;
+    u64 at_us;                  /* when it was handed back */
+};
+
+/* A handed-back buffer not submitted again by then is given up: its lane
+ * resumes and runs it (dxgkrnl dropped it, or its context went without
+ * csf_wddm_context_gone). */
+#define CSF_WDDM_PRE_MAX_US     200000ull
 
 struct csf_wddm_map {
     u64 va, pages;
@@ -106,6 +125,14 @@ struct csf_wddm {
     u32 stale;                  /* DMA buffers not run: built before the last reset */
     u32 recoveries;             /* groups replaced by csf_wddm_recover, without a TDR */
     u32 lane_jobs[CSF_WDDM_LANES];
+
+    /* Preemption by CSG SUSPEND (G610Csg 2): set by the caller. */
+    u32 preempt;
+    struct csf_wddm_pre pre[CSF_WDDM_DEPTH];
+    u32 npre;
+    u32 preempts, preempt_handed_back, preempt_resubmits, preempt_orphans;
+    u32 preempt_suspends, preempt_suspend_fails, preempt_resumes, preempt_resume_fails;
+    u32 preempt_max_us;         /* the longest csf_wddm_preempt */
     /* CSF_WDDM_FLUSH_*: set by the caller after csf_wddm_init. */
     u32 flush_mode;
 };
@@ -151,6 +178,27 @@ int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cm
 /* The same, from a context of the given priority: 0 normal, 1 high (on the
  * high lane when there are two). */
 int csf_wddm_submit_prio(struct csf_wddm *w, u32 fence, u32 prio, const struct csf_wddm_cmd *cmds, u32 n);
+/* The same, from the WDDM context ctx (NULL for paging buffers). With
+ * preempt set, a buffer of ctx that a preemption handed back and that
+ * comes again with the same commands is not run again: its jobs are still
+ * in the suspended ring, and the new fence completes with them. */
+int csf_wddm_submit_ctx(struct csf_wddm *w, u32 fence, u32 prio, const void *ctx,
+                        const struct csf_wddm_cmd *cmds, u32 n);
+
+/* dxgkrnl's preemption request (DxgkDdiPreemptCommand), at the cut: every
+ * submission not done yet is handed back. Each lane with work left is
+ * suspended first (CSG SUSPEND), so nothing of what is handed back runs
+ * until it is submitted again; the caller then reports DMA_PREEMPTED with
+ * the last completed fence. Call csf_wddm_poll first, for the fences that
+ * are done. Returns the number handed back (0 if nothing was queued), or
+ * -MK_ETIMEDOUT when a lane's SUSPEND was not acknowledged: that group is
+ * ended (the worker's recovery or dxgkrnl's TDR take it from there), the
+ * other lanes resumed, and nothing is handed back. */
+int csf_wddm_preempt(struct csf_wddm *w);
+
+/* The WDDM context is gone: what a preemption handed back of it will not
+ * come again. */
+void csf_wddm_context_gone(struct csf_wddm *w, const void *ctx);
 
 /* Interrupts and timeouts: csf_service, then the submissions that are done.
  * 1 and *fence (the newest done) if any completed since the last call. */

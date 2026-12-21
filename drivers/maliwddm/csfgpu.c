@@ -38,6 +38,7 @@ VOID MwDcCleanInvalidate(PVOID Va, SIZE_T Length);
 
 typedef struct {
     ULONG Fence, Count, Prio;
+    const void *Ctx;
     MW_CSF_COMMAND Cmds[MW_MAX_CSF_COMMANDS];
 } MW_CSF_IN;
 
@@ -73,6 +74,11 @@ struct _MW_CSF {
     KSPIN_LOCK InLock;
     MW_CSF_IN In[IN_DEPTH];
     ULONG InHead, InCount;
+    /* G610Csg 2 (MwCsfPreempt): In entries ever queued and taken (or
+     * dropped by a reset), the request's serial and where it cuts; the
+     * worker's last one served. Under InLock but PreemptServed. */
+    ULONG64 InTotal, InTaken, PreemptAt;
+    ULONG PreemptSerial, PreemptServed;
     volatile LONG Busy;                 /* DMA buffers submitted and not done */
     MW_CSF_IN WorkIn;                   /* the worker's copy of the one it takes */
     ULONG InRefused, BadCommands, Completions;
@@ -602,17 +608,19 @@ void MwCsfDpc(MW_CSF *c)
 /* The worker                                                        */
 /* ---------------------------------------------------------------- */
 
-/* The oldest DMA buffer SubmitCommand queued, copied out. */
-static BOOLEAN TakeIn(MW_CSF *c, MW_CSF_IN *Out)
+/* The oldest DMA buffer SubmitCommand queued, copied out; none past the
+ * Limit'th ever queued (a preemption's cut). */
+static BOOLEAN TakeIn(MW_CSF *c, MW_CSF_IN *Out, ULONG64 Limit)
 {
     KIRQL irql;
     BOOLEAN got = FALSE;
 
     KeAcquireSpinLock(&c->InLock, &irql);
-    if (c->InCount != 0) {
+    if (c->InCount != 0 && c->InTaken < Limit) {
         *Out = c->In[c->InHead];
         c->InHead = (c->InHead + 1) % IN_DEPTH;
         c->InCount--;
+        c->InTaken++;
         got = TRUE;
     }
     KeReleaseSpinLock(&c->InLock, irql);
@@ -625,10 +633,23 @@ static void Work(MW_CSF *c)
     struct csf_wddm_cmd cmds[CSF_WDDM_MAX_CMDS];
     u32 fence = 0, before, popped;
     int done;
-    BOOLEAN idle, recovered = FALSE;
+    BOOLEAN idle, recovered = FALSE, preempt;
+    ULONG serial;
+    ULONG64 limit = ~0ull;
+    KIRQL irql;
+
+    /* A preemption request: everything queued before it goes on the
+     * groups' queues, then it is handed back; what came after waits for the
+     * next round. */
+    KeAcquireSpinLock(&c->InLock, &irql);
+    serial = c->PreemptSerial;
+    preempt = serial != c->PreemptServed;
+    if (preempt)
+        limit = c->PreemptAt;
+    KeReleaseSpinLock(&c->InLock, irql);
 
     OsLock(c);
-    while (TakeIn(c, in)) {
+    while (TakeIn(c, in, limit)) {
         u32 n = in->Count <= CSF_WDDM_MAX_CMDS ? in->Count : 0;
         int r;
 
@@ -640,11 +661,11 @@ static void Work(MW_CSF *c)
         }
         if ((c->Hooks.FlushMode & 2) && n)
             (void)csf_gpu_flush(&c->Dev);
-        r = csf_wddm_submit_prio(&c->W, in->Fence, in->Prio, cmds, n);
+        r = csf_wddm_submit_ctx(&c->W, in->Fence, in->Prio, in->Ctx, cmds, n);
         if (r == -MK_EINVAL) {
             /* Render checked them; still, the fence must come in order. */
             c->BadCommands++;
-            r = csf_wddm_submit_prio(&c->W, in->Fence, in->Prio, NULL, 0);
+            r = csf_wddm_submit_ctx(&c->W, in->Fence, in->Prio, in->Ctx, NULL, 0);
         }
         if (r) {
             /* Cannot happen: Busy keeps the total under the depth. */
@@ -667,6 +688,10 @@ static void Work(MW_CSF *c)
         }
         recovered = TRUE;
     }
+    if (preempt) {
+        (void)csf_wddm_preempt(&c->W);     /* counts what it handed back */
+        c->PreemptServed = serial;
+    }
     popped = before - csf_wddm_busy(&c->W);
     /* Under the lock: a reset (which zeroes Busy) is either before or after. */
     if (popped)
@@ -677,6 +702,9 @@ static void Work(MW_CSF *c)
         c->LastCompleted = fence;
         c->Hooks.Completed(c->Hooks.Owner, fence);
     }
+    /* After the completions: DMA_PREEMPTED names the last one. */
+    if (preempt && c->Hooks.Preempted != NULL)
+        c->Hooks.Preempted(c->Hooks.Owner, serial);
     if (recovered)
         MwCsfPublish(c);        /* by the trace writer */
     idle = c->Busy == 0;
@@ -991,6 +1019,7 @@ NTSTATUS MwCsfBoot(MW_CSF *c)
      * memory) everything stays on the one group. */
     if (!r && c->Hooks.Csg >= 1)
         c->LanesResult = csf_wddm_set_lanes(&c->W, 2);
+    c->W.preempt = c->Hooks.Csg >= 2;
     OsUnlock(c);
     Log(c, L"CsfFlushMode", c->Hooks.FlushMode);
     Log(c, L"G610Csg", c->Hooks.Csg);
@@ -1077,7 +1106,7 @@ ULONG64 MwCsfShaderPresent(const MW_CSF *c)
     return c != NULL ? c->Dev.info.shader_present : 0;
 }
 
-NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, ULONG Prio, const void *Cmds, ULONG Count)
+NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, ULONG Prio, const void *Ctx, const void *Cmds, ULONG Count)
 {
     KIRQL irql;
     MW_CSF_IN *e;
@@ -1093,14 +1122,38 @@ NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, ULONG Prio, const void *Cmds, ULONG
     e->Fence = Fence;
     e->Count = Count;
     e->Prio = Prio != 0 ? 1u : 0u;
+    e->Ctx = Ctx;
     if (Prio != 0)
         c->HighSubmits++;
+    c->InTotal++;
     if (Count != 0)
         RtlCopyMemory(e->Cmds, Cmds, Count * sizeof(MW_CSF_COMMAND));
     c->InCount++;
     KeReleaseSpinLock(&c->InLock, irql);
     KeSetEvent(&c->WorkEvent, IO_NO_INCREMENT, FALSE);
     return STATUS_SUCCESS;
+}
+
+ULONG MwCsfPreempt(MW_CSF *c)
+{
+    KIRQL irql;
+    ULONG serial;
+
+    KeAcquireSpinLock(&c->InLock, &irql);
+    c->PreemptAt = c->InTotal;
+    serial = ++c->PreemptSerial;
+    KeReleaseSpinLock(&c->InLock, irql);
+    KeSetEvent(&c->WorkEvent, IO_NO_INCREMENT, FALSE);
+    return serial;
+}
+
+void MwCsfContextGone(MW_CSF *c, const void *Ctx)
+{
+    if (c == NULL || !c->LockReady)
+        return;
+    OsLock(c);
+    csf_wddm_context_gone(&c->W, Ctx);
+    OsUnlock(c);
 }
 
 ULONG MwCsfBusy(MW_CSF *c)
@@ -1150,6 +1203,7 @@ ULONG MwCsfReset(MW_CSF *c)
     KeAcquireSpinLock(&c->InLock, &irql);
     c->InCount = 0;
     c->InHead = 0;
+    c->InTaken = c->InTotal;
     InterlockedExchange(&c->Busy, 0);
     KeReleaseSpinLock(&c->InLock, irql);
     r = csf_wddm_reset(&c->W);
@@ -1249,6 +1303,16 @@ static void PublishNow(MW_CSF *c)
     Log(c, L"CsfLanes", w->lanes);
     Log(c, L"CsfHighSubmits", c->HighSubmits);
     Log(c, L"CsfLaneJobsHigh", w->lane_jobs[CSF_WDDM_LANE_HIGH]);
+    if (w->preempt) {
+        Log(c, L"CsfPreempts", w->preempts);
+        Log(c, L"CsfPreemptHandedBack", w->preempt_handed_back);
+        Log(c, L"CsfPreemptResubmits", w->preempt_resubmits);
+        Log(c, L"CsfPreemptOrphans", w->preempt_orphans);
+        Log(c, L"CsfPreemptSuspends", w->preempt_suspends);
+        Log(c, L"CsfPreemptSuspendFails", w->preempt_suspend_fails);
+        Log(c, L"CsfPreemptResumes", w->preempt_resumes);
+        Log(c, L"CsfPreemptMaxUs", w->preempt_max_us);
+    }
 }
 
 void MwCsfDescribe(MW_CSF *c, PCHAR Buf, SIZE_T Size)
