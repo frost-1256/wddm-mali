@@ -1325,6 +1325,7 @@ static ULONG CloneModes(MW_ADAPTER *A, MW_TIMING *M, ULONG N);
 static BOOLEAN CloneFits(MW_ADAPTER *A, ULONG Tgt, UINT PW, UINT PH, UINT Deg, const MW_TIMING *T, MW_R88_SCL *S);
 static void CloneSet(MW_ADAPTER *A, BOOLEAN On);
 static void CloneUnscale(MW_ADAPTER *A, ULONG Tgt, const MW_TIMING *T);
+static void CloneBlack(MW_ADAPTER *A, ULONG Tgt, const MW_TIMING *T);
 static void CloneStart(MW_ADAPTER *A, ULONG Tgt, const MW_TIMING *T, UINT PW, UINT PH, const MW_R88_SCL *S);
 
 /* Hpd_IsSup: target | reason << 8 | supported << 16 | paths << 24. Reason:
@@ -2743,10 +2744,22 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     /* HdmiDuplicate: a display that was the clone's and is in use now
      * another way gets its window back unscaled; a parked one is set whole
      * by its next mode set. */
-    if (prevClone != MW_DUAL_NONE && prevClone != cloneTgt)
+    if (prevClone != MW_DUAL_NONE && prevClone != cloneTgt) {
+        BOOLEAN inUse = FALSE;
         for (ULONG i = 0; i < n; i++)
-            if (use[i].Tgt == prevClone)
+            if (use[i].Tgt == prevClone) {
                 CloneUnscale(A, prevClone, &use[i].T);
+                inUse = TRUE;
+            }
+        /* Not in use any more (Duplicate to the panel alone): nothing
+         * else sets its window, which would go on scaling the clone's
+         * buffer at the clone's pitch. Black, unscaled, at the timing it
+         * still runs. Trace: Dup_Parked. */
+        if (!inUse) {
+            CloneBlack(A, prevClone, &H->CloneT);
+            MwLog(A, L"Dup_Parked", prevClone);
+        }
+    }
 
     /* The sources onto their targets: a source without a path is off (the
      * clone's second display has none). Pathless sources first
@@ -3075,6 +3088,21 @@ static void CloneUnscale(MW_ADAPTER *A, ULONG Tgt, const MW_TIMING *T)
     MwR88CloneWin(A, Tgt, NULL, T->HDisplay, T->VDisplay, pa, (ULONG)T->HDisplay * 4);
     InterlockedExchange(&H->Busy, 0);
     Unlock(&H->HwLock);
+}
+
+/* A former clone's display left without a path: its framebuffer black
+ * and its window unscaled on it at T. PASSIVE_LEVEL. */
+static void CloneBlack(MW_ADAPTER *A, ULONG Tgt, const MW_TIMING *T)
+{
+    PUCHAR va;
+    ULONG pa;
+    SIZE_T bytes, need = (SIZE_T)T->HDisplay * 4 * T->VDisplay;
+
+    if (!CloneFb(A, Tgt, &va, &pa, &bytes))
+        return;
+    RtlZeroMemory(va, need <= bytes ? need : bytes);
+    KeMemoryBarrier();
+    CloneUnscale(A, Tgt, T);
 }
 
 /* The clone set up: the desktop's size, the second display's framebuffer
