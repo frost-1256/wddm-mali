@@ -221,7 +221,9 @@ again (`PHY_DONE`), or a configured mode with no DP side yet, runs
 `MwDpStart` again from the poll thread; around a PHY set-up `PhyHeld` keeps
 every PMA access out. Trace: `Usbc_Open`, `Usbc_QueryVersion`,
 `Usbc_State`, `Usbc_Gen`, `Usbc_PhyGen`, `Usbc_Starts`, `Usbc_StartOk`,
-`Usbc_PhyPrepares`, `Usbc_PhyBusy`.
+`Usbc_PhyPrepares`, `Usbc_PhyBusy`, `Usbc_Reg`, `Usbc_Cb1`..`Usbc_Cb4`
+(callbacks received per code; `Usbc_Cb4` includes maliwddm's own QUERY).
+Both drivers open the object with `OBJ_PERMANENT`, or each gets its own.
 
 ## Board test plan
 

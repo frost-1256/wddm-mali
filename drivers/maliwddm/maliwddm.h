@@ -204,6 +204,8 @@ typedef struct _MW_DP {
     RK_USBC_PORT_STATE Port;
     volatile LONG PortPending, PhyHeld;
     ULONG PortPhyGen, PortRetry, PortStarts, PhyPrepares, PhyBusy;
+    volatile LONG PortCb[5];    /* callbacks received, by code 1..4 (0: other) */
+    LONG PortCbLogged[5];
     UCHAR Dpcd[16];
     MW_DP_CAPS Caps;
     MW_DP_TRAIN Train;
