@@ -74,33 +74,16 @@ $(RK_COMMON_ACPI_DIR)/Vdec.asl
 
 需要 ARM64 的 Windows 11，关闭 Secure Boot。开始之前，确认自己能进 WinRE 或能用 WinPE U 盘启动（第 6 步）。
 
-从 woa-rockchip 的 [`ci` 预发布版](https://github.com/gahingwoo/woa-rockchip/releases/tag/ci) 下载 `rk3576-drivers-arm64.zip`，它是 `main` 的未测试构建。0.8.0 正式版里也有 GPU 驱动，但没有 RK3588 的 HDMI 热插拔和视频解码。
-
-不要运行 `install.cmd /online tspi4m`：那份列表是给 4M 自己的硬件用的。只装 GPU 驱动，在解压后的目录里打开管理员命令提示符：
+从 woa-rockchip 下载驱动包。0.9.0 是第一个带 `rk3588` 这个板子 ID 的正式版；它发布之前，用 [`ci` 预发布版](https://github.com/gahingwoo/woa-rockchip/releases/tag/ci)，那是 `main` 的未测试构建。解压后让板子联网（要下载 GPU 的固件），在该目录里打开管理员命令提示符：
 
 ```
-bcdedit /set testsigning on
+install.cmd /online rk3588
 shutdown /r /t 0
 ```
 
-重启后联网执行（脚本会下载 GPU 的固件 `mali_csffw.bin`）：
+它先检查 Windows 和固件。缺什么（例如测试签名）就告诉你怎么做，并且不做任何改动；照做后再运行一次。它安装 GPU、视频解码和 NPU 驱动，不动 worproject 的驱动。固件选项没打开的驱动会先等着，打开后自动装上。
 
-```
-powershell -ExecutionPolicy Bypass -File install-gpu-firmware.ps1
-certutil -addstore -f Root certs\wddm-mali-g52.cer
-certutil -addstore -f TrustedPublisher certs\wddm-mali-g52.cer
-pnputil /add-driver drivers\maliwddm\maliwddm.inf /install
-```
-
-如果固件没有 TSADC 代码，让 GPU 保持固件设的 300 MHz：
-
-```
-reg add "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7410\0\Device Parameters" /v GpuClkR88 /t REG_DWORD /d 0 /f
-```
-
-然后 `shutdown /r /t 0`。
-
-视频解码：GPU 正常工作、固件选项也打开之后，用 `certs\woa-rk3576.cer` 再执行一遍那两行 `certutil`，然后运行 `pnputil /add-driver drivers\vdpu383\vdpu383.inf /install` 并重启。
+不要用 `tspi4m` 这个板子 ID：那份列表是给 4M 自己的硬件用的。[装了什么、为什么](https://github.com/gahingwoo/woa-rockchip/blob/main/tools/rk3576-drivers/README.zh-CN.md)。
 
 ## 4. 检查
 
@@ -117,7 +100,7 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7410\0\Device Parameters" /
 | `CsfFirmwareOpen`、`CsfStart` | 0 | 检查 `C:\Windows\System32\drivers` 里有没有 `mali_csffw.bin` |
 | `CsfJobs` | 拖动窗口时增加 | 不是 Mali 在绘制 |
 | `R88_Off` | 不存在 | HDMI 热插拔没有启用：3 表示固件的输出不是单个 HDMI 口，其余见 [HDMI-HPD.md](HDMI-HPD.md#rk3588-taishanpi-4m) |
-| `TsadcMapped` | 1 | 驱动读不到 GPU 温度：把 `GpuClkR88` 设为 0 |
+| `TsadcMapped` | 1 | 没有 GPU 温度：驱动会自己保持固件设的 GPU 频率 |
 
 然后试试：拔插 HDMI、改分辨率、播放视频、运行游戏或 FurMark 几分钟。所有开关见 [SETTINGS.md](SETTINGS.md) 和 [G610-M4.md](G610-M4.md#settings-and-trace)。
 
@@ -146,11 +129,10 @@ reg unload HKLM\S
 
 重启后 Windows 会重新通过 Basic Display 使用固件的画面。不要靠反复重启碰运气：失败两三次后驱动会退到 WDDM 1.3，而 1.3 没有在 RK3588 上跑过。
 
-要删除驱动，找到它的 `oemNN.inf` 再删：
+要删除第 3 步装的全部东西，用同一个包运行下面的命令，然后重启：
 
 ```
-pnputil /enum-drivers /class Display
-pnputil /delete-driver oemNN.inf /uninstall
+install.cmd /uninstall rk3588
 ```
 
 如果进 Windows 之前就没有画面，问题在固件：刷回原来的镜像。
