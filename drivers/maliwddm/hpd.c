@@ -1440,14 +1440,15 @@ NTSTATUS MwHpdIsSupportedVidPn(MW_ADAPTER *A, DXGKARG_ISSUPPORTEDVIDPN *Arg)
  * (any other target's), when they change: target | source << 8 | rotation
  * offered << 16 | the clone's second display << 17 | the path's rotation
  * as Windows gave it (D3DKMDT_VPPR_*: 1..4 identity to 270, 0xFE
- * unpinned) << 20 | rotation was the enumeration pivot << 28.
+ * unpinned) << 20 | a transformation of the path was the enumeration pivot
+ * << 28 | which (1 scaling, 2 rotation) << 29.
  * What Settings can turn a Duplicate by is what was offered on both. */
 static void RotOffer(MW_ADAPTER *A, const D3DKMDT_VIDPN_PRESENT_PATH *Path, BOOLEAN Offered, BOOLEAN Scaled,
-                     BOOLEAN Pivot)
+                     ULONG Pivot)
 {
     ULONG v = (Path->VidPnTargetId & 0xFF) | (Path->VidPnSourceId & 0xFF) << 8 | (Offered ? 1u : 0) << 16 |
               (Scaled ? 1u : 0) << 17 | ((ULONG)Path->ContentTransformation.Rotation & 0xFF) << 20 |
-              (Pivot ? 1u : 0) << 28;
+              (Pivot != 0 ? 1u : 0) << 28 | (Pivot & 3) << 29;
 
     if (Path->VidPnTargetId == MW_DUAL_PANEL)
         LogOnChange(A, L"Dual_RotOffer", &A->Hdmi.LastRotOffer, v);
@@ -1479,9 +1480,11 @@ NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFU
         D3DKMDT_ENUMCOFUNCMODALITY_PIVOT_TYPE pt = Arg->EnumPivotType;
         BOOLEAN srcPivot = pt == D3DKMDT_EPT_VIDPNSOURCE && Arg->EnumPivot.VidPnSourceId == path->VidPnSourceId;
         BOOLEAN tgtPivot = pt == D3DKMDT_EPT_VIDPNTARGET && Arg->EnumPivot.VidPnTargetId == path->VidPnTargetId;
-        BOOLEAN xfPivot = (pt == D3DKMDT_EPT_SCALING || pt == D3DKMDT_EPT_ROTATION) &&
-                          Arg->EnumPivot.VidPnSourceId == path->VidPnSourceId &&
-                          Arg->EnumPivot.VidPnTargetId == path->VidPnTargetId;
+        BOOLEAN xfPath = Arg->EnumPivot.VidPnSourceId == path->VidPnSourceId &&
+                         Arg->EnumPivot.VidPnTargetId == path->VidPnTargetId;
+        BOOLEAN scPivot = pt == D3DKMDT_EPT_SCALING && xfPath, rotPivot = pt == D3DKMDT_EPT_ROTATION && xfPath;
+        ULONG pivotKind = scPivot ? 1u : rotPivot ? 2u : 0u;
+        unsigned updSup;
         ULONG n = TargetModes(A, path->VidPnTargetId, m);
         UINT w = 0, h = 0;
         /* HdmiDuplicate: the second display of a clone shows the panel's
@@ -1512,19 +1515,24 @@ NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFU
             if (!NT_SUCCESS(r))
                 MwLog(A, L"Fail_HpdAddTargetMode", (ULONG)r);
         }
-        /* Identity scaling only; rotation as display.c offers it. */
-        if (NT_SUCCESS(r) && !xfPivot &&
-            (path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED ||
-             path->ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED)) {
+        /* Identity scaling only; rotation as display.c offers it. A
+         * clone's paths come with the rotation pinned, and dxgkrnl checks
+         * the next pin against what the path holds, refusing it before any
+         * call here: their rotation support is restated pinned or not
+         * (MwDualSupportUpdate). */
+        updSup = MwDualSupportUpdate(path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED,
+                                     (unsigned)path->ContentTransformation.Rotation, scPivot, rotPivot,
+                                     cs != MW_CLONE_NONE && path->VidPnSourceId == cs);
+        if (NT_SUCCESS(r) && updSup != 0) {
             D3DKMDT_VIDPN_PRESENT_PATH upd = *path;
-            if (upd.ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED) {
+            if (updSup & MW_DUAL_UPD_SCALING) {
                 RtlZeroMemory(&upd.ContentTransformation.ScalingSupport, sizeof(upd.ContentTransformation.ScalingSupport));
                 if (scaled)
                     upd.ContentTransformation.ScalingSupport.AspectRatioCenteredMax = 1;   /* letterboxed */
                 else
                     upd.ContentTransformation.ScalingSupport.Identity = 1;
             }
-            if (upd.ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED) {
+            if (updSup & MW_DUAL_UPD_ROTATION) {
                 RtlZeroMemory(&upd.ContentTransformation.RotationSupport, sizeof(upd.ContentTransformation.RotationSupport));
                 upd.ContentTransformation.RotationSupport.Identity = 1;
                 /* HdmiExtend: rotation is the adapter's (A->RotDeg), so
@@ -1540,12 +1548,12 @@ NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFU
                     upd.ContentTransformation.RotationSupport.Rotate270 = 1;
                 }
                 if (A->Hdmi.R88 && A->Hdmi.Extend)
-                    RotOffer(A, path, upd.ContentTransformation.RotationSupport.Rotate90 != 0, scaled, xfPivot);
+                    RotOffer(A, path, upd.ContentTransformation.RotationSupport.Rotate90 != 0, scaled, pivotKind);
                 Mw2xRotationSupport(&upd.ContentTransformation.RotationSupport);
             }
             r = ti->pfnUpdatePathSupportInfo(topo, &upd);
         } else if (NT_SUCCESS(r) && A->Hdmi.R88 && A->Hdmi.Extend) {
-            RotOffer(A, path, FALSE, scaled, xfPivot);    /* nothing offered: pinned, or the pivot */
+            RotOffer(A, path, FALSE, scaled, pivotKind);  /* nothing offered: pinned, or the pivot */
         }
         if (!NT_SUCCESS(r)) {
             /* Dual_EnumFails, Dual_EnumFail (the status), Dual_EnumFailPath
