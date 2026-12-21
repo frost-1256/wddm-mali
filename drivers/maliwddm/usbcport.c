@@ -162,6 +162,10 @@ ULONG MwUsbcPortPoll(MW_ADAPTER *A)
     phyNew = s.PhyGeneration != D->PortPhyGen;
     if (!phyNew && (D->Present || (!pending && ++D->PortRetry % 5 != 0)))
         return MW_USBC_NONE;
+    /* Usbc_StartWhy: a new PHY set-up | an event pending << 1 | the
+     * every-5-polls retry << 2 | DP was present << 3. */
+    MwLog(A, L"Usbc_StartWhy", (phyNew ? 1u : 0) | (pending ? 2u : 0) | (!phyNew && !pending ? 4u : 0) |
+                                   (D->Present ? 8u : 0));
     KeWaitForSingleObject(&H->HwLock, Executive, KernelMode, FALSE, NULL);
     ok = FALSE;
     if (!H->Busy && !D->PhyHeld) {

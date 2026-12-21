@@ -169,6 +169,37 @@ MW_HC_INLINE mwh_u32 MwDualSupWord(unsigned Paths, int Supported, unsigned Dual,
     return v;
 }
 
+/* The paths MwDualSupWord has no room for (hpd.c Dual_SupRingX*,
+ * Dual_ComRingX*, written next to the word of the same index): the third
+ * and fourth paths a byte each, as MwDualSupWord's, from bit 0, and the
+ * number of paths (up to 255) from bit 16. 0 for two paths or fewer, so a
+ * two-path word reads as it always did. */
+MW_HC_INLINE mwh_u32 MwDualSupWordX(unsigned Paths, const MW_DUAL_SUPPATH *P)
+{
+    mwh_u32 v;
+
+    if (Paths <= 2)
+        return 0;
+    v = (mwh_u32)(Paths > 255 ? 255 : Paths) << 16;
+    for (unsigned i = 2; i < 4 && i < Paths; i++)
+        v |= (mwh_u32)((P[i].Src & 3) | (P[i].Tgt & 3) << 2 | (P[i].Rotated ? 1 : 0) << 4 |
+                       (P[i].SrcPinned ? 1 : 0) << 5 | (P[i].TgtPinned ? 1 : 0) << 6 | 0x80) << (8 * (i - 2));
+    return v;
+}
+
+/* How a CommitVidPn ended (hpd.c Dual_ComEnd*, next to the Dual_ComRing
+ * word of the same index): the stage << 28 | the status's low 28 bits. */
+#define MW_DCOM_OK              0u      /* bound, Dual_CommitStatus 0 */
+#define MW_DCOM_REFUSED         1u      /* the topology or a mode, before anything was touched */
+#define MW_DCOM_DP              2u      /* DP's mode set (DualDp) failed */
+#define MW_DCOM_STEPS           3u      /* the panel's steps or HDMI's mode set failed */
+#define MW_DCOM_NOPATH          4u      /* no path: everything switched off */
+
+MW_HC_INLINE mwh_u32 MwDualComEnd(unsigned Stage, mwh_u32 Status)
+{
+    return (mwh_u32)(Stage & 0xF) << 28 | (Status & 0x0FFFFFFFu);
+}
+
 /* ---- the panel's EDID (PanelEdid, hpd.c) ----
  *
  * Win+P "PC screen only" (SDC_TOPOLOGY_INTERNAL) is the topology that has

@@ -377,6 +377,9 @@ static void ReadEdid(MW_ADAPTER *A)
 
 static void IndicateOne(MW_ADAPTER *A, ULONG Child, BOOLEAN Connected, PCWSTR Name)
 {
+    static const PCWSTR ind[4] = { L"Ind_Child0", L"Ind_Child1", L"Ind_Child2", L"Ind_Child3" };
+    MW_HDMI *H = &A->Hdmi;
+    ULONG k = Child < 4 ? Child : 3;
     DXGK_CHILD_STATUS cs;
     NTSTATUS st;
 
@@ -386,6 +389,17 @@ static void IndicateOne(MW_ADAPTER *A, ULONG Child, BOOLEAN Connected, PCWSTR Na
     cs.HotPlug.Connected = Connected;
     st = A->Dxgk.DxgkCbIndicateChildStatus(A->Dxgk.DeviceHandle, &cs);
     MwLog(A, Name, (ULONG)st);
+    /* Every connection change Windows is told of, per child: Ind_Child<n>
+     * (connects | disconnects << 16), Ind_Last (child | connected << 8),
+     * Ind_LastMs (ms since boot). Each one makes Windows build its
+     * topologies again. */
+    if (Connected)
+        H->IndConn[k]++;
+    else
+        H->IndDisc[k]++;
+    MwLog(A, ind[k], (H->IndConn[k] & 0xFFFF) | H->IndDisc[k] << 16);
+    MwLog(A, L"Ind_Last", (Child & 0xFF) | (Connected ? 1u : 0) << 8);
+    MwLog(A, L"Ind_LastMs", (ULONG)(KeQueryInterruptTime() / 10000));
     MwBc("DxgkCbIndicateChildStatus child %u connected %u: 0x%08x", Child, (ULONG)Connected, (ULONG)st);
 }
 
@@ -935,6 +949,7 @@ void MwHpdStart(MW_ADAPTER *A)
     H->S3.Target = MW_DUAL_NONE;
     H->LastDualSup = 0xFFFFFFFFu;
     H->LastDualSup3 = 0xFFFFFFFFu;
+    H->LastSup3W = H->LastSup3X = 0xFFFFFFFFu;
     H->LastSupRing = 0xFFFFFFFFu;
 
     /* The state at start: two readings 10 ms apart. An HDMI boot's output
@@ -1533,6 +1548,12 @@ NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFU
             RotOffer(A, path, FALSE, scaled, xfPivot);    /* nothing offered: pinned, or the pivot */
         }
         if (!NT_SUCCESS(r)) {
+            /* Dual_EnumFails, Dual_EnumFail (the status), Dual_EnumFailPath
+             * (source << 8 | target | the pivot type << 16). */
+            MwLog(A, L"Dual_EnumFails", ++A->Hdmi.EnumFails);
+            MwLog(A, L"Dual_EnumFail", (ULONG)r);
+            MwLog(A, L"Dual_EnumFailPath", (path->VidPnSourceId & 0xFF) << 8 | (path->VidPnTargetId & 0xFF) |
+                                               ((ULONG)pt & 0xFF) << 16);
             ti->pfnReleasePathInfo(topo, path);
             return r;
         }
@@ -2057,27 +2078,48 @@ static ULONG DualPathReason(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, D3DKMD
 }
 
 /* The last topologies Windows asked about (dual_calc.h MwDualSupWord), a
- * ring of registry values: Dual_SupRing0..7 for IsSupportedVidPn (a word
+ * ring of registry values: Dual_SupRing0..7 for IsSupportedVidPn (a query
  * equal to the one before it is not written again), Dual_ComRing0..3 for
  * CommitVidPn; Dual_SupRingN / Dual_ComRingN count the words written, so
- * the newest is (N - 1) % 8 or % 4. */
-static void SupRing(MW_ADAPTER *A, BOOLEAN Commit, ULONG V)
+ * the newest is (N - 1) % 8 or % 4. Dual_SupRingX* / Dual_ComRingX* of the
+ * same index hold the paths past the second (MwDualSupWordX, 0 for two or
+ * fewer); Dual_ComEnd* of the same index how that commit ended
+ * (MwDualComEnd) and Dual_ComMs* when it started (ms since boot). */
+static void SupRing(MW_ADAPTER *A, BOOLEAN Commit, ULONG V, ULONG X)
 {
     static const PCWSTR sup[8] = { L"Dual_SupRing0", L"Dual_SupRing1", L"Dual_SupRing2", L"Dual_SupRing3",
                                    L"Dual_SupRing4", L"Dual_SupRing5", L"Dual_SupRing6", L"Dual_SupRing7" };
+    static const PCWSTR supx[8] = { L"Dual_SupRingX0", L"Dual_SupRingX1", L"Dual_SupRingX2", L"Dual_SupRingX3",
+                                    L"Dual_SupRingX4", L"Dual_SupRingX5", L"Dual_SupRingX6", L"Dual_SupRingX7" };
     static const PCWSTR com[4] = { L"Dual_ComRing0", L"Dual_ComRing1", L"Dual_ComRing2", L"Dual_ComRing3" };
+    static const PCWSTR comx[4] = { L"Dual_ComRingX0", L"Dual_ComRingX1", L"Dual_ComRingX2", L"Dual_ComRingX3" };
+    static const PCWSTR comMs[4] = { L"Dual_ComMs0", L"Dual_ComMs1", L"Dual_ComMs2", L"Dual_ComMs3" };
     MW_HDMI *H = &A->Hdmi;
 
     if (Commit) {
         MwLog(A, com[H->ComRingN % 4], V);
+        MwLog(A, comx[H->ComRingN % 4], X);
+        MwLog(A, comMs[H->ComRingN % 4], (ULONG)(KeQueryInterruptTime() / 10000));
         MwLog(A, L"Dual_ComRingN", ++H->ComRingN);
         return;
     }
-    if (V == H->LastSupRing)
+    if (V == H->LastSupRing && X == H->LastSupRingX)
         return;
     H->LastSupRing = V;
+    H->LastSupRingX = X;
     MwLog(A, sup[H->SupRingN % 8], V);
+    MwLog(A, supx[H->SupRingN % 8], X);
     MwLog(A, L"Dual_SupRingN", ++H->SupRingN);
+}
+
+/* How the commit Dual_ComRing has last (Dual_ComEnd*, MwDualComEnd). */
+static void ComEnd(MW_ADAPTER *A, ULONG Stage, NTSTATUS St)
+{
+    static const PCWSTR end[4] = { L"Dual_ComEnd0", L"Dual_ComEnd1", L"Dual_ComEnd2", L"Dual_ComEnd3" };
+    MW_HDMI *H = &A->Hdmi;
+
+    if (H->ComRingN != 0)
+        MwLog(A, end[(H->ComRingN - 1) % 4], MwDualComEnd(Stage, (ULONG)St));
 }
 
 /* A path as the trace has it (MW_DUAL_SUPPATH). */
@@ -2105,7 +2147,7 @@ static NTSTATUS DualIsSupported(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, DX
     const DXGK_VIDPNTOPOLOGY_INTERFACE *ti;
     const D3DKMDT_VIDPN_PRESENT_PATH *path = NULL, *next;
     MW_DUAL_PATH p[3];
-    MW_DUAL_SUPPATH tp[2] = { 0 };
+    MW_DUAL_SUPPATH tp[4] = { 0 };
     mwh_u8 map[MW_DUAL_SOURCES_MAX];
     ULONG paths = 0, reason = 0, dual, nsrc = H->Sources3 ? 3u : MW_DUAL_SOURCES, cs, failPath = 3;
     NTSTATUS st;
@@ -2158,7 +2200,17 @@ static NTSTATUS DualIsSupported(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, DX
     LogOnChange(A, L"Dual_IsSup", &H->LastDualSup,
                 (paths & 0xF) | (dual & 0xF) << 4 | (reason & 0xF) << 8 | (Arg->IsVidPnSupported ? 1u : 0) << 12 |
                     (ULONG)map[0] << 16 | (ULONG)map[1] << 24);
-    SupRing(A, FALSE, MwDualSupWord(paths, Arg->IsVidPnSupported, dual, reason, failPath, tp));
+    SupRing(A, FALSE, MwDualSupWord(paths, Arg->IsVidPnSupported, dual, reason, failPath, tp),
+            MwDualSupWordX(paths, tp));
+    /* Three paths or more, kept apart from the ring (the two-path queries
+     * Windows makes many of a second would push them out): Dual_Sup3N,
+     * Dual_Sup3Last and Dual_Sup3LastX (MwDualSupWord, MwDualSupWordX). */
+    if (paths >= 3) {
+        MwLog(A, L"Dual_Sup3N", ++H->Sup3N);
+        LogOnChange(A, L"Dual_Sup3Last", &H->LastSup3W,
+                    MwDualSupWord(paths, Arg->IsVidPnSupported, dual, reason, failPath, tp));
+        LogOnChange(A, L"Dual_Sup3LastX", &H->LastSup3X, MwDualSupWordX(paths, tp));
+    }
     /* Source 2's target (RK3588 UsbcDp next to HdmiExtend). */
     if (H->Sources3)
         LogOnChange(A, L"Dual_IsSup3", &H->LastDualSup3, (ULONG)map[2] | (Arg->IsVidPnSupported ? 1u : 0) << 8);
@@ -2663,7 +2715,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     ULONG cloneImp = 0, all = 0;
     UINT panelW = 0, panelH = 0, panelDeg = 0;
     MW_R88_SCL scl = { 0 };
-    MW_DUAL_SUPPATH tp[2] = { 0 };
+    MW_DUAL_SUPPATH tp[4] = { 0 };
     NTSTATUS st;
 
     /* UsbcDp on an HDMI boot; next to a panel (RK3588) DP is the third
@@ -2749,12 +2801,14 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         bad = TRUE;
     /* Every path of the functional VidPN, in Windows' source ids, those
      * being switched off too (source mode not pinned). */
-    SupRing(A, TRUE, MwDualSupWord(all, !bad && dual == MW_DUAL_OK, dual, H->SrcSwapNext, 3, tp));
+    SupRing(A, TRUE, MwDualSupWord(all, !bad && dual == MW_DUAL_OK, dual, H->SrcSwapNext, 3, tp),
+            MwDualSupWordX(all, tp));
     if (bad || dual != MW_DUAL_OK) {
         A->CommitsNotOurs++;
         H->DualFails++;
         MwLog(A, L"Dual_Fails", H->DualFails);
         MwLog(A, L"Dual_CommitStatus", (ULONG)STATUS_GRAPHICS_INVALID_VIDPN);
+        ComEnd(A, MW_DCOM_REFUSED, STATUS_GRAPHICS_INVALID_VIDPN);
         return STATUS_GRAPHICS_INVALID_VIDPN;
     }
     for (ULONG i = 0; i < n; i++) {
@@ -2775,8 +2829,13 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         mwh_u8 map[MW_DUAL_SOURCES_MAX];
         MwDualMapN(p, n, map, nsrc);
         MwLog(A, L"Dual_Commit", (ULONG)map[0] << 24 | (ULONG)map[1] << 16 | (before & 0xFF) << 8 | (after & 0xFF));
+        /* Dual_Commit3: source 2's target | paths in use << 8 | DP in
+         * use << 12 | HDMI << 13 | the panel << 14 | HDMI's driver source
+         * (0xFE the clone's) << 16 | the clone's target << 24. */
         if (H->Sources3)
-            MwLog(A, L"Dual_Commit3", map[2]);
+            MwLog(A, L"Dual_Commit3", (ULONG)map[2] | (n & 0xF) << 8 | (dpT != NULL ? 1u : 0) << 12 |
+                                          (hdmiOn ? 1u : 0) << 13 | (panelOn ? 1u : 0) << 14 |
+                                          (hdmiSrc & 0xFF) << 16 | (cloneTgt & 0xFF) << 24);
     }
     MwLog(A, L"Dup_Commit", clone ? cloneTgt : MW_CLONE_NONE);
     /* HdmiDuplicate: the copies stop until the new arrangement is set. */
@@ -2787,6 +2846,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
         for (ULONG s = 0; s < nsrc; s++)
             DualBind(A, s, MW_DUAL_NONE, 0, 0, NULL, 0);
         MwLog(A, L"CommitNoPath", 0);
+        ComEnd(A, MW_DCOM_NOPATH, STATUS_SUCCESS);
         return STATUS_SUCCESS;
     }
     /* RK3588 UsbcDp: DP on VP1 at its timing, or parked without a path,
@@ -2798,6 +2858,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
             H->DualFails++;
             MwLog(A, L"Dual_Fails", H->DualFails);
             MwLog(A, L"Dual_CommitStatus", (ULONG)st);
+            ComEnd(A, MW_DCOM_DP, st);
             return st;
         }
     }
@@ -2812,6 +2873,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
             (void)DualSteps(A, MW_PANEL_VP0, FALSE, NULL, 0);
         MwLog(A, L"Dual_PanelVp", H->PanelVp);
         MwLog(A, L"Dual_CommitStatus", (ULONG)st);
+        ComEnd(A, MW_DCOM_STEPS, st);
         return st;
     }
     MwLog(A, L"Dual_PanelVp", H->PanelVp);
@@ -2884,6 +2946,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     Baseline(A);
     MwLog(A, L"Dual_CommitStatus", 0);
     MwLog(A, L"CommitStatus", 0);
+    ComEnd(A, MW_DCOM_OK, STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 
@@ -2922,6 +2985,7 @@ NTSTATUS MwDualVisibility(MW_ADAPTER *A, ULONG Src, BOOLEAN Visible)
 
     s->Visible = Visible;
     if (!Visible) {
+        s->VisOffs++;
         if (MwHpdFbEnter(A)) {
             if (s->FbVa != NULL && !A->Hdmi.Hold)
                 RtlZeroMemory(s->FbVa, s->FbSize);
@@ -3018,7 +3082,7 @@ void MwDualCopy(MW_ADAPTER *A)
  * PerN_State; PerN_Fb W << 16 | H; PerN_Target. */
 static void DualSnapshotOne(MW_ADAPTER *A, const MW_SRC2 *s, PCWSTR Prefix)
 {
-    struct { PCWSTR N; ULONG V; } v[12];
+    struct { PCWSTR N; ULONG V; } v[13];
     ULONG k = 0;
     WCHAR buf[40];
     UNICODE_STRING us;
@@ -3035,6 +3099,7 @@ static void DualSnapshotOne(MW_ADAPTER *A, const MW_SRC2 *s, PCWSTR Prefix)
     v[k].N = L"Target"; v[k++].V = s->Target;
     v[k].N = L"State"; v[k++].V = (s->Active ? 1u : 0) | (s->Visible ? 2u : 0) | (s->Showing ? 4u : 0);
     v[k].N = L"Fb"; v[k++].V = s->FbW << 16 | (s->FbH & 0xFFFF);
+    v[k].N = L"VisOff"; v[k++].V = s->VisOffs;
     for (ULONG i = 0; i < k; i++) {
         RtlInitEmptyUnicodeString(&us, buf, sizeof(buf));
         if (NT_SUCCESS(RtlUnicodeStringPrintf(&us, L"%ws_%ws", Prefix, v[i].N)))

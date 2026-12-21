@@ -163,6 +163,7 @@ typedef struct _MW_SRC2 {
     volatile LONG CopyBusy;     /* the vsync DPC asked the copy thread for a copy */
     ULONG RefNum, RefDen;       /* the committed target mode's refresh rate */
     ULONG Flips, ScanFlips, Copies, CopySkips, NotMapped, Invisible, Vsyncs, ToFbs, Blts;
+    ULONG VisOffs;              /* SetVidPnSourceVisibility FALSE calls (PerN_VisOff) */
 } MW_SRC2;
 
 /* UsbcDp (dp.c, dp_calc.h, docs/USBC-DP.md): DisplayPort over USB-C on VP1
@@ -364,7 +365,12 @@ typedef struct _MW_HDMI {
     ULONG PanelVp;
     ULONG DualCommits, DualFails, LastDualSup, LastDualSup3;
     /* Dual_SupRing* / Dual_ComRing* (hpd.c SupRing): words written, the last one. */
-    ULONG SupRingN, LastSupRing, ComRingN;
+    ULONG SupRingN, LastSupRing, LastSupRingX, ComRingN;
+    /* hpd.c IndicateOne: connects and disconnects told per child (Ind_Child*);
+     * MwHpdEnumVidPnCofuncModality's failures (Dual_EnumFails). */
+    ULONG IndConn[4], IndDisc[4];
+    ULONG EnumFails;
+    ULONG Sup3N, LastSup3W, LastSup3X;  /* Dual_Sup3* */
     MW_SRC2 S2;
     /* RK3588 UsbcDp next to HdmiExtend (a DSI boot): source 2, DP's. With
      * Sources3 FALSE it is never used. */
