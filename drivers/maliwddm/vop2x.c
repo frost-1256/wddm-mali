@@ -32,8 +32,10 @@
  * the port's config done, which a mode set must not have land in the
  * middle of its own writes: with the driver's mode sets (HdmiHpd 3) they
  * take Hdmi.HwLock without waiting, and when a mode set holds it the new
- * state waits for the next call or the end of that mode set (MwVxVpOn,
- * MwVxCommitted). Everything takes effect at the port's next frame start,
+ * state waits for the next call, the end of that mode set (MwVxVpOn,
+ * MwVxCommitted) or the HPD thread's next round (MwVxRetry): that thread
+ * holds HwLock too, for an EDID or a link check, with no commit after it.
+ * Everything takes effect at the port's next frame start,
  * as a flip does.
  */
 
@@ -647,6 +649,38 @@ void MwVxVpOn(MW_ADAPTER *A, ULONG Vp, ULONG DspCtrl)
             (void)CurApply(A, s, TRUE);
     }
     KeReleaseMutex(&X->Lock, FALSE);
+}
+
+/* What the DDIs left Pending because HwLock was taken, from the HPD thread
+ * (hpd.c) every HdmiHpdPollMs: the last pointer call may be the one that
+ * hides it, and no other comes to repeat it. PASSIVE_LEVEL, nothing held. */
+void MwVxRetry(MW_ADAPTER *A)
+{
+    MW_VX *X = &A->Vx;
+    BOOLEAN any = FALSE;
+
+    if (!X->Soc || (!(X->CurSetting & 1) && !(X->GamSetting & 1)))
+        return;
+    for (ULONG s = 0; s < MW_VX_SOURCES; s++)
+        any = any || X->C[s].Pending || X->G[s].Pending;
+    if (!any)
+        return;
+    if (A->Hdmi.Switch)
+        KeWaitForSingleObject(&A->Hdmi.HwLock, Executive, KernelMode, FALSE, NULL);
+    KeWaitForSingleObject(&X->Lock, Executive, KernelMode, FALSE, NULL);
+    if (!A->Hdmi.Busy && !A->Hdmi.Hold) {
+        for (ULONG s = 0; s < MW_VX_SOURCES; s++) {
+            /* Once: a source with no port now is applied by its commit. */
+            if (X->G[s].Pending)
+                (void)GamApply(A, s);
+            if (X->C[s].Pending)
+                (void)CurApply(A, s, FALSE);
+            X->G[s].Pending = FALSE;
+            X->C[s].Pending = FALSE;
+        }
+    }
+    KeReleaseMutex(&X->Lock, FALSE);
+    HwDone(A);
 }
 
 /* After every CommitVidPn (display.c), and the adapter back in D0: the

@@ -1351,6 +1351,7 @@ NTSTATUS MwVxSetPointerPosition(MW_ADAPTER *A, const DXGKARG_SETPOINTERPOSITION 
 void MwVxGammaPath(MW_ADAPTER *A, const D3DKMDT_VIDPN_PRESENT_PATH *P);
 void MwVxVpOn(MW_ADAPTER *A, ULONG Vp, ULONG DspCtrl);
 void MwVxCommitted(MW_ADAPTER *A);
+void MwVxRetry(MW_ADAPTER *A);
 /* RK3588 (hdmi.c): MwR88Settings decides A->Hdmi.R88 from MwHpdSettings
  * (HdmiHpd 1 or more only); MwR88PortWanted and MwR88UsePort let the
  * poll thread move to the other HDMI port while nothing is connected;

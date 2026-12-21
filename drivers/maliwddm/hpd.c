@@ -790,6 +790,7 @@ static VOID HpdThread(PVOID Context)
             DpPoll(a);
         if (H->R88)
             R88Select(a);
+        MwVxRetry(a);               /* a pointer or gamma change HwLock kept out (vop2x.c) */
         hpd = MwHdmiReadHpd(a, &raw);
         H->Polls++;
         if (raw != H->LastRaw) {
