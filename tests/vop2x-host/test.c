@@ -195,6 +195,33 @@ static void test_gamma(void)
     CHECK(MwGamDspCtrl(0x0000000Fu | MW_GAM_DSP_LUT_EN | MW_GAM_UPDATE_EN, 0, 0) == 0x0Fu, "dsp off");
 }
 
+static void test_nextbuf(void)
+{
+    /* Shape, shape, shape: the two in turn while the window follows. */
+    CHECK(MwCurNextBuf(1, 0, 0) == 1 && MwCurNextBuf(1, 1, 1) == 0, "in turn");
+    CHECK(MwCurNextBuf(0, 0, 1) == 0 && MwCurNextBuf(0, 1, 0) == 1, "off: the older one");
+    /* The window still on 0 after a shape went into 1: 1 again, not 0. */
+    CHECK(MwCurNextBuf(1, 0, 1) == 1, "never the one being read");
+}
+
+/* A move latched half way (any old and new placement mixed) reads no more
+ * than one buffer past the window's own. */
+static void test_halfmove(void)
+{
+    MW_CUR_PLACE a, b;
+    unsigned worst = 0;
+
+    for (int x = -60; x <= 60; x += 4)
+        for (int y = -60; y <= 60; y += 4) {
+            MwCurPlace(500, 500, 1920, 1080, &a);
+            MwCurPlace(x, y, 1920, 1080, &b);
+            unsigned end = (b.SrcY + a.H - 1) * MW_CUR_PITCH + (b.SrcX + a.W) * 4;
+            if (b.Visible && end > worst)
+                worst = end;
+        }
+    CHECK(worst > MW_CUR_BYTES && worst <= 2 * MW_CUR_BYTES, "worst end %u", worst);
+}
+
 static void test_winof(void)
 {
     unsigned e = 9, v = 9;
@@ -213,6 +240,8 @@ int main(void)
     test_r88();
     test_gamma();
     test_winof();
+    test_nextbuf();
+    test_halfmove();
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

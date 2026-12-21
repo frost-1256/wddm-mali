@@ -110,7 +110,11 @@ void MwVxStart(MW_ADAPTER *A)
         return;
     lo.QuadPart = Is88(A) ? 0 : 0x40000000ll;   /* RK3576 DRAM starts at 1 GB (scanout.c) */
     hi.QuadPart = 0xFFFFFFFFll;
-    X->BufBytes = MW_VX_SOURCES * 2 * MW_CUR_BYTES;
+    /* One more than is used: a flip's config done can latch a move half
+     * written, the new start line with the old height, and the window then
+     * reads up to one buffer past its own. After the last one that would be
+     * an IOMMU fault, which turns scan-out off (MwScanCheck). */
+    X->BufBytes = (MW_VX_SOURCES * 2 + 1) * MW_CUR_BYTES;
     X->BufVa = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(X->BufBytes, lo, hi, none, MmNonCached);
     if (X->BufVa == NULL) {
         MwLog(A, L"Vx_BufPa", 0);
@@ -391,7 +395,7 @@ static void LogWhy(MW_ADAPTER *A, ULONG Src, ULONG Why)
 NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg)
 {
     MW_VX *X = &A->Vx;
-    ULONG src, why, kind, opt;
+    ULONG src, why, kind, opt, next;
     MW_VX_CUR *C;
     unsigned e, vp;
     UINT sw, sh;
@@ -406,12 +410,13 @@ NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg)
     opt = ((X->CurSetting & 2) ? MW_CUR_OPT_PREMUL : 0) | ((X->CurSetting & 8) ? MW_CUR_OPT_BOTTOM_UP : 0);
     KeWaitForSingleObject(&X->Lock, Executive, KernelMode, FALSE, NULL);
     X->Shapes++;
+    next = MwCurNextBuf(C->On, C->Shown, C->Buf);
     /* The source must be one the cursor can be on at all; the shape goes
      * into the buffer the window does not read. */
     why = SrcPort(A, src, TRUE, &e, &vp, &sw, &sh);
     if (why == VX_WHY_OK &&
         MwCurConvert(kind, Arg->Width, Arg->Height, Arg->Pitch, (const mwh_u8 *)Arg->pPixels, opt,
-                     (mwh_u32 *)BufVa(A, src, C->Buf ^ 1)) != MW_CUR_OK)
+                     (mwh_u32 *)BufVa(A, src, next)) != MW_CUR_OK)
         why = VX_WHY_SHAPE;
     if (why != VX_WHY_OK) {
         /* The software cursor from now on: ours off. */
@@ -428,7 +433,7 @@ NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg)
         return STATUS_NOT_SUPPORTED;
     }
     KeMemoryBarrier();
-    C->Buf ^= 1;
+    C->Buf = next;
     C->Shape = TRUE;
     C->XHot = (LONG)Arg->XHot;
     C->YHot = (LONG)Arg->YHot;

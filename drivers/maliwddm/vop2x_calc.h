@@ -175,6 +175,14 @@ MW_HC_INLINE void MwCurPlace(int X, int Y, unsigned ScrW, unsigned ScrH, MW_CUR_
     P->DstY = (mwh_u32)y0;
 }
 
+/* The buffer (0 or 1) a new shape goes into: never the one the window reads
+ * (Shown, when it is On), also after shapes the window was not moved to
+ * yet (Buf, the newest). */
+MW_HC_INLINE unsigned MwCurNextBuf(int On, unsigned Shown, unsigned Buf)
+{
+    return (On ? Shown : Buf) ^ 1;
+}
+
 /* The window's four placement registers for P, Base the buffer's address
  * (mainline: yrgb_mst = dma_addr + src.y1 * pitch + src.x1 * bpp / 8). */
 #define MW_CUR_PLACE_WRITES     4u
