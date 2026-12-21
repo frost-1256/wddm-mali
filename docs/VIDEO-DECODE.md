@@ -121,8 +121,8 @@ UMD environment variables, for tests:
 | HEVC Main | `5b11d51b-2f4c-4452-bcc3-09f2a1160cc0` | 1 | board: matches software decode; vdpu383test 60 of 75 conformance streams bit-exact, the rest allocation failures fixed since by the driver's IOMMU, not rerun |
 | VP9 profile 0 | `463707f8-a1d0-4585-876d-83aa6d60b89e` | 1 | board: matches software decode; 215 vectors checked off the board |
 | AV1 Main, 8 bit | `b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a` | 1 | reference slot bug fixed (section 9), not rerun on the board; 21 streams checked off the board |
-| HEVC Main 10 (RK3588, `UmdVideo10Bit` 1) | `107af0e0-ef1a-4d19-aba8-67a163073d13` | 1 | P010 out; CI only through the UMD (vdpu383test board-tested the builder) |
-| VP9 profile 2 (RK3588, `UmdVideo10Bit` 1) | `a4c749ef-6ecf-48aa-8448-50a7a1165ff7` | 1 | P010 out; CI only through the UMD (vdpu383test board-tested the builder) |
+| HEVC Main 10 (RK3588, `UmdVideo10Bit` 1) | `107af0e0-ef1a-4d19-aba8-67a163073d13` | 1 | P010 out; board 2026-12-21: FFmpeg d3d11va 1080p bit exact vs software, about 100 fps; Edge lists it, playback not checked |
+| VP9 profile 2 (RK3588, `UmdVideo10Bit` 1) | `a4c749ef-6ecf-48aa-8448-50a7a1165ff7` | 1 | P010 out; Edge lists it as hardware decode, playback not checked |
 | 10 bit on the RK3576, AV1 10 bit | | | not offered |
 | V4 video processor and plane views | | | CI on softpipe only; Edge 2026-11-26 showed wrong chroma through the plane views (CHROMIUM-VIDEO.md, C3) |
 
@@ -142,7 +142,7 @@ row pitch (`v381_nv15_hor_stride`), and each picture is unpacked into the
 application's P010 texture on the CPU (`vdec_picture_to_p010`, Mesa patch
 0108). No zero copy. P010 textures have R16/R16G16 plane views and are
 video processor input. Elsewhere `CheckVideoDecoderFormat` refuses P010,
-so players decode 10-bit streams in software.
+so players decode 10-bit streams in software. Default stays 0.
 
 ## 4. Tests and CI
 

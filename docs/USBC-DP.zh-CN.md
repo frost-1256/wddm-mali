@@ -137,7 +137,9 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 HDMI 启动时是第二个源；DSI 启动且 HdmiExtend 时是第三个源（屏 VP2、HDMI VP0、DP VP1）。
 细节和 trace 名见英文版 RK3588 一节，上板测试见 [USBC-DP-RK3588-TEST.zh.md](USBC-DP-RK3588-TEST.zh.md)。
 
-**热插拔，`UsbcDp` 2**（`usbcport.c`，分支 `r88-dp-usbcpd`，未上板）：配合 woa-rockchip 的 `rkusbcpd`（见其 `docs/dev/usbc-pd.md`）管理 USB-C 口。开机没插也报告 DP 子设备；rkusbcpd 通过 `\Callback\RkUsbcPort0` 通知：alt mode 没了立即断开；PHY 重新设置后（`PHY_DONE`）或模式已配置但 DP 还没起来时，在轮询线程里重新 `MwDpStart`；PHY 设置期间 `PhyHeld` 挡住所有 PMA 访问。
+**热插拔，`UsbcDp` 2**（`usbcport.c`，2026-12-21 上板测通过）：配合 woa-rockchip 的 `rkusbcpd`（见其 `docs/dev/usbc-pd.md`）管理 USB-C 口。开机没插也报告 DP 子设备；rkusbcpd 通过 `\Callback\RkUsbcPort0` 通知：alt mode 没了立即断开；PHY 重新设置后（`PHY_DONE`）或模式已配置但 DP 还没起来时，在轮询线程里重新 `MwDpStart`；PHY 设置期间 `PhyHeld` 挡住所有 PMA 访问。
+
+板上结果：开机后再插转接器，不用重启就有画面；重插 DP 线、翻转转接头都能恢复画面。需要 woa-rockchip main eeffc33 或更新的 `rk3xi2c`（旧版在 rkusbcpd 通信下可能破坏内核内存，MEMORY_MANAGEMENT 0x1A），以及带“USB-C DisplayPort”选项的 edk2 固件。已知问题：屏、HDMI、DP 三个同时扩展时 HDMI 和 DP 不亮、屏闪烁；一次只用两个显示器。
 
 ## 板上测试计划
 

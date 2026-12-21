@@ -212,8 +212,7 @@ is no PD under Windows (plug in before power-on). Extra trace values: `Dp_Child`
 `Dual_Bind2`, `Per3_*`; `Dp_Off` 5 PHY0's PMA in reset, 6 no layer for
 Esmart1 on VP1. Board test plan: [USBC-DP-RK3588-TEST.zh.md](USBC-DP-RK3588-TEST.zh.md).
 
-**Hot-plug, `UsbcDp` 2** (`usbcport.c`, branch `r88-dp-usbcpd`, not run on a
-board): with woa-rockchip's `rkusbcpd` (its `docs/dev/usbc-pd.md`) running
+**Hot-plug, `UsbcDp` 2** (`usbcport.c`, board-tested 2026-12-21): with woa-rockchip's `rkusbcpd` (its `docs/dev/usbc-pd.md`) running
 the USB-C port. The DP child is reported even when nothing was plugged in
 at start. rkusbcpd's events come through `\Callback\RkUsbcPort0`
 (`rk_usbc_port.h`): the alt mode gone disconnects at once; a PHY it set up
@@ -224,6 +223,14 @@ every PMA access out. Trace: `Usbc_Open`, `Usbc_QueryVersion`,
 `Usbc_PhyPrepares`, `Usbc_PhyBusy`, `Usbc_Reg`, `Usbc_Cb1`..`Usbc_Cb4`
 (callbacks received per code; `Usbc_Cb4` includes maliwddm's own QUERY).
 Both drivers open the object with `OBJ_PERMANENT`, or each gets its own.
+
+On the board: an adapter plugged in after boot gives a picture without a
+reboot; a DP cable replug and an adapter flip recover it. Needs
+woa-rockchip's `rk3xi2c` from main eeffc33 or newer (older builds could
+corrupt kernel memory under rkusbcpd traffic, MEMORY_MANAGEMENT 0x1A) and
+the edk2 firmware with the "USB-C DisplayPort" option. Known issue: panel,
+HDMI and DP all extended at once leaves HDMI and DP dark and the panel
+flickers; use two displays at a time.
 
 ## Board test plan
 

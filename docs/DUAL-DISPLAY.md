@@ -97,7 +97,9 @@ EDID-less panel lost to HDMI and the two choices came out swapped.
 timing (`MwPanelEdid`, `Panel_Edid`); its size is `PanelSizeMm` (width
 << 16 | height) or `PanelDiagonal` (tenths of an inch, default 101).
 The panel's monitor then has a new identity, so Windows forgets its old
-settings for it once.
+settings for it once. Board-tested 2026-12-21: both Win+P choices pick the
+right display, and the panel rotates in all 4 orientations with an
+external display on.
 
 Trace: `R88_HdmiVp` (0 with HdmiExtend), `R88_LayerSel`, `R88_DualWin`,
 `R88_DualOff` (1 VP0 already has layers, 2 VP1 has fewer than two, 3 no
@@ -106,7 +108,7 @@ with the `Dual_*` values below.
 
 ## Duplicate with the panel (RK3588, HdmiDuplicate)
 
-`HdmiDuplicate` 1 (default 0, not yet run on a board) lets Win+P
+`HdmiDuplicate` 1 (default 0, board-tested 2026-12-21) lets Win+P
 "Duplicate" put the panel and HDMI or DP on one source. The source is the
 panel's (its mode and rotation); the second display keeps its own timing
 and shows the desktop upright and letterboxed, black around. Its window
@@ -134,6 +136,10 @@ second display << 16 | panel), `Dup_Primary` (path importance, second
 display << 8 | panel; 1 primary), `Per_SharedRef`, `Per_LastDescRef`,
 `Per_DescRefFix`. Board test:
 [DUPLICATE-RK3588-TEST.zh.md](DUPLICATE-RK3588-TEST.zh.md).
+
+On the board: panel and HDMI duplicate, scaled and letterboxed, no
+flicker; leaving Duplicate parks the second display black. Known issue:
+an orientation change in Duplicate does not apply (Windows reverts it).
 
 ## Trace values
 
