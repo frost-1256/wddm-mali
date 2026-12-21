@@ -56,7 +56,7 @@ milestones ran on the ArmSoM CM5-IO. ACPI `RKCP7402`.
 | Edge and Chrome page rendering on the GPU, Direct3D 11 windows (blt and flip model) | board-tested | [EDGE-PRESENT.md](docs/EDGE-PRESENT.md) |
 | Video decode, H.264, HEVC, VP9, AV1, zero copy (`UmdVideo`), in Edge, Chrome and mpv | board-tested, on by default | [VIDEO-DECODE.md](docs/VIDEO-DECODE.md), [CHROMIUM-VIDEO.md](docs/CHROMIUM-VIDEO.md) |
 | Feature level 11_0 for Chromium's video decoder (`UmdReportFL11`) | board-tested, on by default | [CHROMIUM-VIDEO.md](docs/CHROMIUM-VIDEO.md) |
-| OpenCL (rusticl) | board-tested | [OPENCL.md](docs/OPENCL.md) |
+| OpenCL (rusticl) | board-tested on the RK3576; RK3588: not on a board yet, work in progress | [OPENCL.md](docs/OPENCL.md) |
 | Vulkan 1.0 (panvk, not conformant, opt-in) | board-tested, windows at about 6 frames a second | [VULKAN.md](docs/VULKAN.md) |
 | DisplayPort over USB-C as a second display (`UsbcDp`) | off by default, not run on the RK3576 | [USBC-DP.md](docs/USBC-DP.md) |
 

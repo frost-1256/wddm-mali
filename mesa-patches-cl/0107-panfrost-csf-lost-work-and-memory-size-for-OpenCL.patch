@@ -1,0 +1,66 @@
+panfrost: lost CSF work reported to OpenCL, and maliwddm's memory limit
+
+wddm-mali-g52 (docs/OPENCL.md). Only v10 and later. Upstream, a context
+re-initialized after a failed submission forgets that anything was lost, and
+rusticl calls the event complete.
+
+diff --git a/src/gallium/drivers/panfrost/pan_csf.c b/src/gallium/drivers/panfrost/pan_csf.c
+index 4b1e95e..7aa83f6 100644
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -846,6 +846,11 @@ csf_check_ctx_state_and_reinit(struct panfrost_context *ctx)
+ 
+    mesa_loge("Group became unusable, re-initializing context");
+    panfrost_context_reinit(ctx);
++
++   /* wddm-mali-g52: the new group is healthy and csf_init_context() cleared
++    * the status, but the work of the old one is lost: say so once, when
++    * get_device_reset_status() is asked next. */
++   update_reset_status(ctx, reset_status);
+ }
+ 
+ static void
+@@ -957,6 +962,8 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
+       ret = csf_attach_sync_points(batch, vm_sync_handle, vm_sync_signal_point);
+    } else {
+       csf_check_ctx_state_and_reinit(batch->ctx);
++      /* wddm-mali-g52: this batch never ran, whatever the group says. */
++      update_reset_status(batch->ctx, PIPE_UNKNOWN_CONTEXT_RESET);
+    }
+ 
+ out_free_syncops:
+@@ -1819,6 +1826,10 @@ get_device_reset_status(struct pipe_context *pctx)
+     * paths don't observe, so it's reported instead of silently dropped. */
+    enum pipe_reset_status reset_status = csf_sync_ctx_state(ctx);
+ 
++   /* wddm-mali-g52: or one a failed submission left. */
++   if (reset_status == PIPE_NO_RESET)
++      reset_status = ctx->csf.reset_status;
++
+    /* Reset the status before returning. */
+    ctx->csf.reset_status = PIPE_NO_RESET;
+    return reset_status;
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index 23659ae..8650c37 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -651,6 +651,19 @@ panfrost_init_compute_caps(struct panfrost_screen *screen)
+    caps->max_global_size =
+    caps->max_mem_alloc_size = MIN2(available_ram, user_va_end - user_va_start);
+ 
++#ifdef _WIN32
++   /* wddm-mali-g52: maliwddm keeps every buffer resident in one memory
++    * segment of 1 GB (MW_SEGMENT_SIZE), shared with the desktop. On the G52
++    * the 4 GB of its address space stay the answer, as before; Panthor's
++    * user range is 128 TB, which leaves all of the board's memory. A buffer
++    * past the segment is refused, or worse, is not there when a kernel
++    * reads it. */
++   if (dev->arch >= 10) {
++      caps->max_global_size = MIN2(caps->max_global_size, 1ull << 30);
++      caps->max_mem_alloc_size = MIN2(caps->max_mem_alloc_size, 512ull << 20);
++   }
++#endif
++
+    caps->max_local_size = 32768;
+    caps->max_clock_frequency = 800; /* MHz -- TODO */
+    caps->max_compute_units = dev->core_count;
