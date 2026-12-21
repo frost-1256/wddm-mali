@@ -1,0 +1,76 @@
+name: Bug or board report
+description: Something breaks, or you ran the driver on a new board
+labels: ["bug"]
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Board
+      placeholder: Orange Pi 5, 8 GB
+    validations:
+      required: true
+  - type: dropdown
+    id: soc
+    attributes:
+      label: SoC
+      options:
+        - RK3588
+        - RK3588S
+        - RK3576
+        - RK3566
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: |
+        The UEFI firmware's repository, and its release or commit. If you built it, list your changes.
+        PowerShell: `(Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion`
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows build
+      description: Run `winver`.
+      placeholder: Windows 11 26H2, 26300.1234
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Driver version
+      description: |
+        The version from `pnputil /enum-devices /class Display /drivers`, and where the package came from (release, or link to the CI run).
+    validations:
+      required: true
+  - type: textarea
+    id: displays
+    attributes:
+      label: Displays connected
+      description: Each display, its port (HDMI0, HDMI1, USB-C, DSI), resolution and refresh rate, and any adapter in between.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected, what you saw, and how often. For a bugcheck, the stop code. List any registry settings you changed.
+    validations:
+      required: true
+  - type: textarea
+    id: trace
+    attributes:
+      label: Registry trace
+      description: |
+        Export it before the next restart, which clears it, and drag the file in here. Administrator command prompt:
+
+        ```
+        reg export "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7410\0\Device Parameters\maliwddm" "%USERPROFILE%\Desktop\maliwddm-trace.txt" /y
+        ```
+
+        RK3576: `RKCP7402` in place of `RKCP7410`. RK3566: `RKCP6402`.
+        Black screen: [export it from WinRE](https://github.com/gahingwoo/wddm-mali/blob/main/docs/RK3588-OTHER-BOARDS.md#6-if-the-screen-stays-black). If you cannot get it, say so.
+    validations:
+      required: true
