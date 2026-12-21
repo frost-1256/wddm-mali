@@ -147,14 +147,21 @@ void MwVxStop(MW_ADAPTER *A)
 {
     MW_VX *X = &A->Vx;
 
-    if (!X->Soc)
+    /* With both off nothing is ever on. HwLock: when the adapter leaves D0
+     * the HPD thread still runs, and GamOff writes VP_DSP_CTRL, which a
+     * mode set also writes (STANDBY in it). */
+    if (!X->Soc || (!(X->CurSetting & 1) && !(X->GamSetting & 1)))
         return;
+    if (A->Hdmi.Switch)
+        KeWaitForSingleObject(&A->Hdmi.HwLock, Executive, KernelMode, FALSE, NULL);
     KeWaitForSingleObject(&X->Lock, Executive, KernelMode, FALSE, NULL);
     for (ULONG i = 0; i < MW_VX_SOURCES; i++) {
         CurUnbind(A, &X->C[i]);
         GamOff(A, &X->G[i]);
     }
     KeReleaseMutex(&X->Lock, FALSE);
+    if (A->Hdmi.Switch)
+        KeReleaseMutex(&A->Hdmi.HwLock, FALSE);
 }
 
 void MwVxFree(MW_ADAPTER *A)
