@@ -90,6 +90,13 @@ Everything is built in GitHub CI; there is no local Windows toolchain.
 The RK3566 (Mali-G52 2EE, `0xFDE60000`, GSIV 72, 73, 71) gets its clock from
 the firmware; the RK3566 column of [RK3566.md](docs/RK3566.md) has the rest.
 
+## History
+
+Development started on the RK3576 Mali-G52 in October 2026. Mali-G610
+(RK3588) support has been developed in this repository since December
+2026: the first G610 code reached main on 2026-12-15 and the driver ran
+on the G610 from 2026-12-16. G610 support is a work in progress.
+
 ## Acknowledgements
 
 Thanks to [JLC](https://jlc.com/) (嘉立创) for sponsoring the JLCLab (LCKFB)
