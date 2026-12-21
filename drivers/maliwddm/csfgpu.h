@@ -40,6 +40,10 @@ typedef struct _MW_CSF_HOOKS {
      * bit 1 a full L2 and LSC clean and invalidate before every DMA buffer;
      * bit 2 the same after every aperture map and unmap. */
     ULONG FlushMode;
+    /* Every round of the worker, under the core's lock (never during a
+     * reset or the MCU's boot), PASSIVE_LEVEL; may be NULL. The RK3588's
+     * clock governor (r88dvfs.c) rate-limits itself. */
+    void (*Tick)(void *Owner, ULONG64 BusyTime);
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,
@@ -67,6 +71,9 @@ void MwCsfDpc(MW_CSF *C);
  * 0 for a buffer with no GPU work. Queued for the worker, in order. */
 NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Cmds, ULONG Count);
 ULONG MwCsfBusy(MW_CSF *C);
+/* The time work was queued or running since the start, in 100 ns units
+ * (interrupt time); any IRQL up to DISPATCH_LEVEL. */
+ULONG64 MwCsfBusyTime(MW_CSF *C);
 
 /* The write probe (MW_CSF_OP_PROBE): Pte, RecPa and the job that stores
  * Value at Va; returns when it ran (Done) or after 500 ms, the GPU's caches

@@ -419,6 +419,7 @@ static VOID ClkLogWork(PVOID IoObject, PVOID Context, PIO_WORKITEM Item)
         MwLog(a, L"GpuTempHotEvents", (ULONG)a->ThermMonHotEvents);
     }
     TdrLogNew(a);
+    MwR88DvfsTrace(a);
     InterlockedExchange(&a->ClkLogQueued, 0);
 }
 
@@ -1112,6 +1113,8 @@ static void R88GpuClock(MW_ADAPTER *A)
     MwLog(A, L"GpuClkR88ModeCon", mode);
     MwLog(A, L"GpuClkR88GpllHz", (ULONG)pll[0]);
     MwLog(A, L"GpuClkR88CpllHz", (ULONG)pll[1]);
+    A->R88GpllHz = (ULONG)pll[0];
+    A->R88CpllHz = (ULONG)pll[1];
     MwLog(A, L"GpuClkR88FwHz", R88GpuHz(grf, cur, pll));
     want = MwSetting(A, L"GpuClkR88", 750);
     if (want > R88_GPU_TRIAL_MHZ)
@@ -1261,6 +1264,8 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
 #endif
     PublishIdentity(a);
     GpuRailInit(a);
+    /* GpuDvfs (r88dvfs.c): after the TSADC is mapped, with the MCU up. */
+    MwR88DvfsStart(a);
     {
         /* A stored GpuClk wins; with none and GpuClkHigh on (by default
          * where the firmware set the rail to 775 mV), 702 MHz, under the
@@ -1298,6 +1303,7 @@ static void StopGpu(MW_ADAPTER *A)
 {
     /* Before the registers are unmapped: the worker and the MCU stop. */
     CsfDetach(A);
+    MwR88DvfsStop(A);
     MkGpuStop(&A->Gpu);
     MkMmuFree(&A->Gpu);
     if (A->Gpu.Regs != NULL) {
@@ -1403,6 +1409,7 @@ static NTSTATUS APIENTRY MwRemoveDevice(IN_CONST_PVOID Context)
     if (!a->Stopped) {
         MwVdecStop(a);
         CsfDetach(a);
+        MwR88DvfsStop(a);
         MwCommandStop(a);
         MwHpdStop(a);
         MwBacklightStop(a);
@@ -1439,6 +1446,8 @@ static NTSTATUS APIENTRY MwSetPowerState(IN_CONST_PVOID Context, IN_ULONG Uid,
     else if (Uid != DISPLAY_ADAPTER_HW_ID)
         MwBacklightPower(a, State == PowerDeviceD0);
     else if (a != NULL) {
+        /* No clock switch while the adapter is out of D0 (r88dvfs.c). */
+        MwR88DvfsPower(a, State == PowerDeviceD0);
         MwScanPower(a, State == PowerDeviceD0);
         MwLog(a, L"AdapterPowerState", (ULONG)State);
     }
@@ -1460,6 +1469,10 @@ static VOID APIENTRY MwUnload(VOID)
 static NTSTATUS APIENTRY MwQueryInterface(IN_CONST_PVOID Context, IN_PQUERY_INTERFACE Qi)
 {
     NTSTATUS st = MwBacklightQueryInterface((MW_ADAPTER *)Context, Qi);
+
+    /* Windows' passive cooling of the RK3588's GPU, GpuDvfs on (r88dvfs.c). */
+    if (!NT_SUCCESS(st))
+        st = MwR88DvfsQueryInterface((MW_ADAPTER *)Context, Qi);
     /* Which interface was asked for and refused (P1: a 2.0 boot logged
      * Fail_QueryInterface 0xc00000bb, of an unknown interface). */
     if (!NT_SUCCESS(st) && Qi != NULL && Qi->InterfaceType != NULL) {
@@ -1778,11 +1791,14 @@ ULONG MwGpuClkHzNow(MW_ADAPTER *A)
     PUCHAR reg = A->CruClkVa;
     ULONG v;
 
-    /* The RK3588: the rate R88GpuClock set (read back from the CRU then),
-     * or GPLL's after the thermal monitor dropped it; nothing else changes
-     * the GPU clock while Windows runs. */
-    if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588)
+    /* The RK3588: with GpuDvfs, the step r88dvfs.c last read back; else
+     * the rate R88GpuClock set (read back from the CRU then), or GPLL's
+     * after the thermal monitor dropped it. */
+    if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588) {
+        if (A->Dvfs.On || A->Dvfs.CurHz != 0)
+            return A->Dvfs.CurHz;
         return A->R88HotDrops != 0 && A->R88HotHz != 0 ? A->R88HotHz : A->R88Hz;
+    }
     if (!MwSocHas(A, MK_SOC_CAP_RK3576_GPUCLK))
         return 0;
     if (reg == NULL) {
@@ -1831,8 +1847,11 @@ static NTSTATUS MwQueryPerfData(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *I
         d.Voltage = A->RailUv / 1000u;
         if (!MwSocHas(A, MK_SOC_CAP_RK3576_GPUCLK)) {
             /* The firmware's clock, not known here: mainline's highest
-             * operating point as the most it can be. */
+             * operating point as the most it can be. The RK3588 with
+             * GpuDvfs: its top step. */
             d.MaxFrequency = d.MaxFrequencyOC = MkSocMaxHz(A->Gpu.Soc);
+            if (MwR88DvfsTopHz(A) != 0)
+                d.MaxFrequency = d.MaxFrequencyOC = MwR88DvfsTopHz(A);
             d.Voltage = 0;
         }
         return PerfOut(Info, &d, sizeof(d), MW_PD_NODE_SIZE);

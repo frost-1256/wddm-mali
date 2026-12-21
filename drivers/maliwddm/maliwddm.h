@@ -20,6 +20,7 @@
 #include "hdmi_calc.h"
 #include "thermal_calc.h"
 #include "gpuclk_calc.h"
+#include "r88dvfs_calc.h"
 #include "rk_usbc_port.h"
 #include "perfdata_calc.h"
 #include "scale.h"
@@ -112,6 +113,32 @@ typedef struct _MW_MEM_SLOT {
 } MW_MEM_SLOT;
 
 typedef struct _MW_ADAPTER MW_ADAPTER;
+
+/* GpuDvfs on the RK3588 (r88dvfs.c, r88dvfs_calc.h). The worker's Tick
+ * owns everything but the fields marked otherwise. */
+typedef struct _MW_R88DVFS {
+    volatile LONG On;           /* the clock is this module's (GpuDvfs 1 or 2) */
+    ULONG Mode;                 /* MW_DV_MODE_* */
+    ULONG OffReason;            /* why not on (r88dvfs.c, GpuDvfsOff) */
+    PUCHAR Cru;                 /* CLKSEL_CON158's page */
+    unsigned long Pll[8];       /* Hz by mux value: GPLL, CPLL */
+    MW_DV_STEP Steps[MW_DV_MAX_STEPS];
+    ULONG N, Cur;
+    volatile ULONG CurHz;       /* read by the performance queries */
+    ULONG64 LastTick, LastBusy, LastTherm, LastTrace;
+    ULONG Governor;             /* the load's step at the last sample */
+    ULONG BusyPct;              /* busy share of the last sample */
+    MW_DV_THERM Therm;
+    BOOLEAN Guarded;            /* the TSADC runs */
+    ULONG Switches, Ups, Downs, Foreign, ReadbackErrors, LastReadback;
+    BOOLEAN TraceDirty;
+    /* Any thread, any time after AddDevice. */
+    volatile LONG CoolPctPlus1; /* Windows' passive cooling, + 1; 0 never asked */
+    volatile LONG CoolCalls, ActiveCalls;
+    volatile LONG CoolingGiven;
+    volatile LONG Stable;       /* DxgkDdiSetStablePowerState */
+    volatile LONG NotD0;        /* the adapter is leaving D0: no switch */
+} MW_R88DVFS;
 
 /* A DDI's CPU time (MW_ESCAPE_PERF): updated with interlocked operations,
  * since several DDIs, and the same one on several contexts, run at once. */
@@ -783,6 +810,8 @@ struct _MW_ADAPTER {
     volatile LONG R88High;      /* 1 while above 600 MHz */
     volatile LONG R88HotDrops;
     ULONG R88Hz, R88HotHz;      /* the rate set at start; after an 85 C drop */
+    ULONG R88GpllHz, R88CpllHz; /* as R88GpuClock read them from the CRU */
+    MW_R88DVFS Dvfs;            /* GpuDvfs, the clock at run time (r88dvfs.c) */
     /* RK3588 thermal monitor (ThermMonDpc): no clock to step, only state. */
     volatile BOOLEAN ThermMonOn;
     volatile LONG ThermMonMilliC, ThermMonMaxMilliC;
@@ -1122,6 +1151,15 @@ ULONG MwUmdVideoZeroCopy(MW_ADAPTER *A);  /* adapter.c: UmdVideoZeroCopy, per So
 /* adapter.c: the GPU's temperature (hotter TSADC channel, 0 = no reading)
  * and clock (Hz, 0 = not known) now; pcw.c: the "RK3576 GPU" counters. */
 int MwGpuTempMilliC(MW_ADAPTER *A, long *MilliC);
+/* r88dvfs.c: the RK3588's GPU clock at run time (GpuDvfs). */
+void MwR88DvfsStart(MW_ADAPTER *A);
+void MwR88DvfsStop(MW_ADAPTER *A);
+void MwR88DvfsTick(void *Owner, ULONG64 BusyTime);
+void MwR88DvfsPower(MW_ADAPTER *A, BOOLEAN D0);
+void MwR88DvfsStable(MW_ADAPTER *A, BOOLEAN Enabled);
+void MwR88DvfsTrace(MW_ADAPTER *A);
+NTSTATUS MwR88DvfsQueryInterface(MW_ADAPTER *A, PQUERY_INTERFACE Qi);
+ULONG MwR88DvfsTopHz(MW_ADAPTER *A);
 ULONG MwGpuClkHzNow(MW_ADAPTER *A);
 void MwPcwInit(void);
 void MwPcwExit(void);

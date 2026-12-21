@@ -74,6 +74,12 @@ struct _MW_CSF {
     MW_CSF_IN In[IN_DEPTH];
     ULONG InHead, InCount;
     volatile LONG Busy;                 /* DMA buffers submitted and not done */
+    /* Busy time for the clock governor (r88dvfs.c), under InLock: from the
+     * submission that made Busy 1 to the round that saw it 0 again
+     * (panthor_devfreq.c's busy and idle accounting, at this driver's
+     * grain: queued work counts as busy). Interrupt time, 100 ns. */
+    BOOLEAN BusyOn;
+    ULONG64 BusySince, BusyTotal;
     MW_CSF_IN WorkIn;                   /* the worker's copy of the one it takes */
     ULONG InRefused, BadCommands, Completions;
     volatile ULONG LastCompleted;
@@ -600,6 +606,30 @@ void MwCsfDpc(MW_CSF *c)
 /* The worker                                                        */
 /* ---------------------------------------------------------------- */
 
+/* Under InLock: the busy interval, if one is open, ends now. */
+static void BusyClose(MW_CSF *c)
+{
+    if (c->BusyOn) {
+        c->BusyTotal += KeQueryInterruptTime() - c->BusySince;
+        c->BusyOn = FALSE;
+    }
+}
+
+ULONG64 MwCsfBusyTime(MW_CSF *c)
+{
+    KIRQL irql;
+    ULONG64 t;
+
+    if (c == NULL)
+        return 0;
+    KeAcquireSpinLock(&c->InLock, &irql);
+    t = c->BusyTotal;
+    if (c->BusyOn)
+        t += KeQueryInterruptTime() - c->BusySince;
+    KeReleaseSpinLock(&c->InLock, irql);
+    return t;
+}
+
 /* The oldest DMA buffer SubmitCommand queued, copied out. */
 static BOOLEAN TakeIn(MW_CSF *c, MW_CSF_IN *Out)
 {
@@ -669,6 +699,18 @@ static void Work(MW_CSF *c)
     /* Under the lock: a reset (which zeroes Busy) is either before or after. */
     if (popped)
         InterlockedAdd(&c->Busy, -(LONG)popped);
+    if (c->BusyOn && c->Busy == 0) {
+        KIRQL irql;
+
+        KeAcquireSpinLock(&c->InLock, &irql);
+        if (c->Busy == 0)
+            BusyClose(c);
+        KeReleaseSpinLock(&c->InLock, irql);
+    }
+    /* The clock governor's round (r88dvfs.c): under the core's lock, so
+     * never across a reset, a recovery or the MCU's boot. */
+    if (c->Hooks.Tick != NULL)
+        c->Hooks.Tick(c->Hooks.Owner, MwCsfBusyTime(c));
     OsUnlock(c);
     if (done) {
         c->Completions++;
@@ -1080,6 +1122,10 @@ NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, const void *Cmds, ULONG Count)
         return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     }
     KeAcquireSpinLock(&c->InLock, &irql);
+    if (!c->BusyOn) {
+        c->BusyOn = TRUE;
+        c->BusySince = KeQueryInterruptTime();
+    }
     e = &c->In[(c->InHead + c->InCount) % IN_DEPTH];
     e->Fence = Fence;
     e->Count = Count;
@@ -1139,6 +1185,7 @@ ULONG MwCsfReset(MW_CSF *c)
     c->InCount = 0;
     c->InHead = 0;
     InterlockedExchange(&c->Busy, 0);
+    BusyClose(c);
     KeReleaseSpinLock(&c->InLock, irql);
     r = csf_wddm_reset(&c->W);
     gen = c->W.reset_gen;
