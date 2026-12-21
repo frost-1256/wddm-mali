@@ -34,7 +34,10 @@ static VOID PortCallback(PVOID Context, PVOID Code, PVOID Arg)
     MW_ADAPTER *A = (MW_ADAPTER *)Context;
     MW_DP *D = &A->Hdmi.Dp;
     LARGE_INTEGER t;
+    ULONG_PTR c = (ULONG_PTR)Code;
 
+    /* Counted here, written by the poll thread (Usbc_Cb1..4). */
+    InterlockedIncrement(&D->PortCb[c >= 1 && c <= 4 ? c : 0]);
     if (Code == RK_USBC_PORT_STATE_CHANGED) {
         TakeState(D, (const RK_USBC_PORT_STATE *)Arg);
     } else if (Code == RK_USBC_PORT_PHY_PREPARE) {
@@ -72,7 +75,9 @@ void MwUsbcPortOpen(MW_ADAPTER *A)
         return;
     KeInitializeSpinLock(&D->PortLock);
     RtlInitUnicodeString(&name, RK_USBC_PORT_CALLBACK_NAME);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    /* OBJ_PERMANENT (rk_usbc_port.h): else the name is gone when
+     * ExCreateCallback returns, and each side has an object of its own. */
+    InitializeObjectAttributes(&oa, &name, RK_USBC_PORT_OBJ_ATTRIBUTES, NULL, NULL);
     st = ExCreateCallback(&D->PortObj, &oa, TRUE, TRUE);
     MwLog(A, L"Usbc_Open", (ULONG)st);
     if (!NT_SUCCESS(st)) {
@@ -80,6 +85,7 @@ void MwUsbcPortOpen(MW_ADAPTER *A)
         return;
     }
     D->PortReg = ExRegisterCallback(D->PortObj, PortCallback, A);
+    MwLog(A, L"Usbc_Reg", D->PortReg != NULL);
     /* rkusbcpd may have started first. */
     RtlZeroMemory(&s, sizeof(s));
     s.Size = sizeof(s);
@@ -111,7 +117,8 @@ void MwUsbcPortClose(MW_ADAPTER *A)
  * (lanes, caps, EDID), at most every poll after an event and every 5 polls
  * otherwise. Trace: Usbc_State (attached | DP << 4 | lanes << 8 | HPD <<
  * 12 | flipped << 16), Usbc_Gen, Usbc_PhyGen, Usbc_Starts, Usbc_StartOk,
- * Usbc_PhyPrepares, Usbc_PhyBusy.
+ * Usbc_PhyPrepares, Usbc_PhyBusy; Usbc_Cb1..4 (callbacks received per
+ * code, Usbc_Cb0 any other) whenever one changes.
  */
 ULONG MwUsbcPortPoll(MW_ADAPTER *A)
 {
@@ -120,9 +127,18 @@ ULONG MwUsbcPortPoll(MW_ADAPTER *A)
     RK_USBC_PORT_STATE s;
     BOOLEAN pending, ok, phyNew;
     KIRQL irql;
+    static const PCWSTR CbName[5] = { L"Usbc_Cb0", L"Usbc_Cb1", L"Usbc_Cb2", L"Usbc_Cb3", L"Usbc_Cb4" };
+    ULONG i;
 
     if (D->PortObj == NULL)
         return MW_USBC_NONE;
+    for (i = 0; i < 5; i++) {
+        LONG n = D->PortCb[i];
+        if (n != D->PortCbLogged[i]) {
+            D->PortCbLogged[i] = n;
+            MwLog(A, CbName[i], (ULONG)n);
+        }
+    }
     pending = InterlockedExchange(&D->PortPending, 0) != 0;
     KeAcquireSpinLock(&D->PortLock, &irql);
     s = D->Port;

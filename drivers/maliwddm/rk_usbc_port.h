@@ -5,7 +5,11 @@
  * drivers/include/rk_usbc_port.h (rkusbcpd); keep the two identical.
  *
  * Both sides open it with ExCreateCallback(Create TRUE, AllowMultiple
- * TRUE). rkusbcpd calls ExNotifyCallback(Obj, Code, Arg2) from its worker
+ * TRUE) and RK_USBC_PORT_OBJ_ATTRIBUTES. OBJ_PERMANENT is what makes it
+ * one object: ExCreateCallback closes its handle before it returns, and a
+ * temporary object leaves the namespace with its last handle, so without
+ * it the name is gone at once and the other side creates an object of its
+ * own (STATUS_SUCCESS on both, nothing ever arrives). rkusbcpd calls ExNotifyCallback(Obj, Code, Arg2) from its worker
  * thread at PASSIVE_LEVEL; a display driver registers with
  * ExRegisterCallback and calls ExNotifyCallback only with
  * RK_USBC_PORT_QUERY. Arg1 is the code:
@@ -39,6 +43,7 @@
 
 #define RK_USBC_PORT_CALLBACK_NAME  L"\\Callback\\RkUsbcPort0"
 #define RK_USBC_PORT_VERSION        1
+#define RK_USBC_PORT_OBJ_ATTRIBUTES (OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | OBJ_PERMANENT)
 
 #define RK_USBC_PORT_STATE_CHANGED  ((PVOID)(ULONG_PTR)1)
 #define RK_USBC_PORT_PHY_PREPARE    ((PVOID)(ULONG_PTR)2)
