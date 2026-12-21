@@ -1,8 +1,9 @@
 /*
  * codecs.cpp - vdectest for HEVC Main, VP9 profile 0 and AV1 Main (and
- * HEVC Main 10, VP9 profile 2 into P010 where the adapter offers them): the
- * stream through ID3D11VideoDevice the way FFmpeg's d3d11va hands it over,
- * each shown frame copied to a staging texture and checked.
+ * HEVC Main 10, VP9 profile 2 and 10-bit AV1 into P010 where the adapter
+ * offers them): the stream through ID3D11VideoDevice the way FFmpeg's
+ * d3d11va hands it over, each shown frame copied to a staging texture and
+ * checked.
  *
  * The streams are parsed by vdpu383test's parsers (woa-rk3576
  * tools/vdpu383test, copied here), which produce the DXVA parameters
@@ -547,8 +548,13 @@ codec_run(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11VideoDevice *vdev, 
       t->slots = AV1_MAX_SLOTS;
       av1_init(p, NULL, NULL);
       prc = av1_run(p, data, len, opt->max_pictures, NULL, NULL);
-      if (!prc && p->max_bit_depth > 8) {
-         printf("AV1: %u-bit stream; this decoder takes 8 bit only\n", p->max_bit_depth);
+      if (!prc && p->max_bit_depth == 10) {
+         /* 10 bit: the same profile with P010, as FFmpeg picks it (the
+          * RK3588's AV1 decoder; elsewhere CheckVideoDecoderFormat says no) */
+         t->name = "AV1 Main 10 bit";
+         t->format = DXGI_FORMAT_P010;
+      } else if (!prc && p->max_bit_depth > 8) {
+         printf("AV1: %u-bit stream; this decoder takes 8 and 10 bit only\n", p->max_bit_depth);
          av1_free(p);
          free(p);
          rc = 3;

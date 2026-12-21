@@ -18,6 +18,7 @@
 #define V383_IOCTL_STANDALONE 1
 #include "../../video/vdpu383/vdpu383_ioctl.h"
 #include "../../video/vdec_kmd.h"
+#include "../../video/vdpu383/lib/vpu981_av1.h"
 
 /* A process with a D3D device of its own on the adapter (the escape's
  * context for vdec_set_escape). */
@@ -46,6 +47,8 @@ void fk_get(fk_counters *c);
 /* The decoder the fake says it runs (VDPU383_INFO.ip): 383 (default) or
  * 381 (the RK3588's VDPU381; its address check, v38x_check_addrs). */
 void fk_set_ip(unsigned ip);
+/* The RK3588's AV1 decoder behind VDEC_KMD_VERSION_VPU981 (default off). */
+void fk_set_av1d(int on);
 /* Each decode sleeps this long (to test queued decodes). */
 void fk_set_run_delay_us(unsigned us);
 /* any live buffer of the process (for the tests that name it from elsewhere) */

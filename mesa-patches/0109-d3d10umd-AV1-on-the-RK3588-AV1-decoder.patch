@@ -1,0 +1,207 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] d3d10umd: AV1 on the RK3588's AV1 decoder, 8 and 10 bit
+
+On the RK3588, video/vdec.c decodes AV1 on the separate AV1 decoder
+(vdpu383.sys's \Device\VPU981) with video/vdpu383/lib/vpu981_av1.c and
+vpu981_av1_cdf.c, copied from woa-rockchip. The AV1 profile is offered
+only when vdec_codec_available() says that decoder answers, so firmware
+or a driver without it leaves the profile out instead of failing
+CreateVideoDecoder.
+
+That decoder writes P010 itself. With UmdVideo10Bit (patch 0108's bit)
+AV1 Main also takes DXGI_FORMAT_P010: a second entry of the same GUID,
+picked by the output format (FindProfile); the profile is listed once.
+Its pictures (VDEC_FMT_P010) are copied into the P010 texture as NV12
+ones are, without the NV15 unpack.
+
+RK3576: nothing changes (vdec_codec_available is the old answer there,
+and nothing 10-bit is offered on the VDPU383).
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/d3d10umd/Video.cpp b/src/gallium/frontends/d3d10umd/Video.cpp
+index 6ffcf33..634d9e1 100644
+--- a/src/gallium/frontends/d3d10umd/Video.cpp
++++ b/src/gallium/frontends/d3d10umd/Video.cpp
+@@ -2,7 +2,8 @@
+  * Video.cpp --
+  *    D3D11 video decode: the D3D11.1 video DDI, H.264, HEVC Main, VP9
+  *    profile 0 and AV1 Main (8 bit) on the RK3576 VDPU383; on the RK3588's
+- *    VDPU381 also HEVC Main 10 and VP9 profile 2 into P010 (UmdVideo10Bit).
++ *    VDPU381 also HEVC Main 10 and VP9 profile 2 into P010 (UmdVideo10Bit),
++ *    and AV1 Main on its AV1 decoder, 8 bit and (UmdVideo10Bit) 10 bit.
+  *
+  * What a player does (FFmpeg's d3d11va, mpv, Media Foundation's
+  * decoders, Chromium's D3D11VideoDecoder) and where it lands here:
+@@ -100,7 +101,8 @@ ProcessIs(const char *const *names, unsigned count)
+  *   bit 21      UmdVideoAsync: queued decodes (video/vdec.c).
+  *   bit 22      UmdVideo10Bit: HEVC Main 10 and VP9 profile 2 with P010
+  *               output, when the decoder is the RK3588's VDPU381
+- *               (vdec_ten_bit_possible); the KMD sets it on the RK3588 only.
++ *               (vdec_ten_bit_possible), and AV1 Main with P010 output
++ *               where its AV1 decoder is; the KMD sets it on the RK3588 only.
+  * A UMD from before these bits sees a value above 3 and offers nothing.
+  */
+ #define VIDEO_CODECS_ALL 0xFu
+@@ -179,9 +181,13 @@ static const GUID NoEncrypt =
+  * pictures as NV15 (4 samples in 5 bytes): video/vdec.c decodes them into
+  * surfaces of its own and each picture is unpacked into the application's
+  * P010 texture on the CPU (CopyToTarget; no zero copy). The RK3576's
+- * VDPU383 writes another 10-bit layout, so nothing 10-bit is listed there;
+- * AV1 takes NV12 only (a player asks for P010 for a 10-bit stream, is told
+- * no, and decodes it in software).
++ * VDPU383 writes another 10-bit layout, so nothing 10-bit is listed there,
++ * and its AV1 takes NV12 only (a player asks for P010 for a 10-bit stream,
++ * is told no, and decodes it in software). The RK3588's AV1 decoder
++ * (vdec_codec_available) writes P010 itself: AV1 Main takes P010 there
++ * too, with UmdVideo10Bit, each picture copied into the texture as an
++ * NV12 one is. One GUID, two entries: the profile is listed once, the
++ * output format picks the entry (FindProfile).
+  *
+  * ConfigBitstreamRaw: 2 (short slices) for H.264, 1 for the others, which
+  * is what Chromium's D3D11VideoDecoder asks for and FFmpeg takes.
+@@ -202,6 +208,7 @@ static const VideoProfile Profiles[] = {
+    { &ProfileAv1Profile0, VDEC_CODEC_AV1, 1, "AV1 Main", DXGI_FORMAT_NV12, false },
+    { &ProfileHevcMain10, VDEC_CODEC_HEVC, 1, "HEVC Main 10", DXGI_FORMAT_P010, true },
+    { &ProfileVp9Profile2, VDEC_CODEC_VP9, 1, "VP9 profile 2", DXGI_FORMAT_P010, true },
++   { &ProfileAv1Profile0, VDEC_CODEC_AV1, 1, "AV1 Main 10 bit", DXGI_FORMAT_P010, true },
+ };
+ 
+ /* The VDPU383's limit as this UMD offers it, for every codec (vendor:
+@@ -213,10 +220,11 @@ static bool
+ CodecOffered(vdec_codec codec)
+ {
+    unsigned mask = g_video_codecs ? g_video_codecs : VIDEO_CODECS_ALL;
+-   return (mask >> codec) & 1;
++   return ((mask >> codec) & 1) && vdec_codec_available(codec);
+ }
+ 
+-/* 10-bit profiles: UmdVideo10Bit, and the decoder is the VDPU381. */
++/* 10-bit profiles: UmdVideo10Bit, and the decoder is the VDPU381 (AV1:
++ * CodecOffered also asks for the AV1 decoder). */
+ static bool
+ TenBitOffered(void)
+ {
+@@ -235,22 +243,25 @@ ProfilesOffered(const Device *pDevice)
+    return pDevice->video >= 2 && vdec_available();
+ }
+ 
+-/* The profile of a GUID, NULL when it is not one offered here. */
++/* The profile of a GUID with this output format (DXGI_FORMAT_UNKNOWN: the
++ * first offered of the GUID), NULL when it is not one offered here. */
+ static const VideoProfile *
+-FindProfile(const GUID *guid)
++FindProfile(const GUID *guid, DXGI_FORMAT format)
+ {
+    for (unsigned i = 0; i < ARRAYSIZE(Profiles); i++)
+-      if (IsEqualGUID(*guid, *Profiles[i].guid))
+-         return ProfileUsable(&Profiles[i]) ? &Profiles[i] : NULL;
++      if (IsEqualGUID(*guid, *Profiles[i].guid) && ProfileUsable(&Profiles[i]) &&
++          (format == DXGI_FORMAT_UNKNOWN || format == Profiles[i].format))
++         return &Profiles[i];
+    return NULL;
+ }
+ 
+-/* The Index-th profile offered. */
++/* The Index-th profile offered, each GUID once (the first of its entries). */
+ static const VideoProfile *
+ NthProfile(UINT index)
+ {
+    for (unsigned i = 0; i < ARRAYSIZE(Profiles); i++)
+-      if (ProfileUsable(&Profiles[i]) && index-- == 0)
++      if (ProfileUsable(&Profiles[i]) && FindProfile(Profiles[i].guid, DXGI_FORMAT_UNKNOWN) == &Profiles[i] &&
++          index-- == 0)
+          return &Profiles[i];
+    return NULL;
+ }
+@@ -372,7 +383,7 @@ DescSupported(Device *pDevice, const GUID *guid, DXGI_FORMAT format)
+ {
+    const VideoProfile *p;
+ 
+-   if (!ProfilesOffered(pDevice) || !(p = FindProfile(guid)) || format != p->format)
++   if (!ProfilesOffered(pDevice) || !(p = FindProfile(guid, format)))
+       return NULL;
+    return p;
+ }
+@@ -396,7 +407,7 @@ static VOID APIENTRY
+ VideoGetVideoDecoderConfig(D3D10DDI_HDEVICE hDevice, const D3D11_1DDI_VIDEO_DECODER_DESC *pDesc,
+                            UINT Index, D3D11_1DDI_VIDEO_DECODER_CONFIG *pConfig)
+ {
+-   const VideoProfile *p = FindProfile(&pDesc->Guid);
++   const VideoProfile *p = FindProfile(&pDesc->Guid, pDesc->OutputFormat);
+    (void)hDevice;
+    (void)Index;
+    memset(pConfig, 0, sizeof *pConfig);
+@@ -498,7 +509,8 @@ VideoCreateVideoDecoder(D3D10DDI_HDEVICE hDevice, const D3D11_1DDIARG_CREATEVIDE
+    }
+    DebugPrintf("video: %s decoder %ux%u created (AV1 stream form %u, VP9 options 0x%x, zero copy %s)\n",
+                p->name, d->width, d->height, opt.av1_synth, opt.vp9_options,
+-               p->ten_bit ? "never (10 bit: NV15 unpacked into P010)" :
++               p->ten_bit ? (p->codec == VDEC_CODEC_AV1 ? "never (10 bit: P010 copied)"
++                                                        : "never (10 bit: NV15 unpacked into P010)") :
+                !g_video_zero_copy ? "off (UmdVideoZeroCopy 0)" :
+                vdec_zero_copy_possible() ? "possible" : "not with this vdpu383.sys");
+    return S_OK;
+@@ -715,7 +727,8 @@ VideoVideoDecoderSubmitBuffers(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HDECODE hDec
+ /* The decoded picture into the application's texture: luma rows, then the
+  * interleaved chroma rows below them (Resource.cpp's NV12). A 10-bit
+  * picture (NV15) is unpacked into P010 first, here on the CPU
+- * (vdec_picture_to_p010; a shader later), and written the same way. */
++ * (vdec_picture_to_p010; a shader later), and written the same way; a
++ * P010 one (the RK3588's AV1 decoder) is written as it is. */
+ static bool
+ CopyToTarget(Device *pDevice, VideoDecoder *d, VideoOutputView *v, const vdec_picture *pic)
+ {
+@@ -724,7 +737,8 @@ CopyToTarget(Device *pDevice, VideoDecoder *d, VideoOutputView *v, const vdec_pi
+    struct pipe_box box;
+    unsigned w, h;
+ 
+-   if (!r || !r->resource || !r->nv12 || r->p010 != (pic->format == VDEC_FMT_NV15))
++   if (!r || !r->resource || !r->nv12 ||
++       r->p010 != (pic->format == VDEC_FMT_NV15 || pic->format == VDEC_FMT_P010))
+       return false;
+    if (pic->format == VDEC_FMT_NV15) {
+       size_t need;
+@@ -749,7 +763,9 @@ CopyToTarget(Device *pDevice, VideoDecoder *d, VideoOutputView *v, const vdec_pi
+       VideoNv12WritePlanes(pipe, r, v->slice, d->p010, d->p010 + (size_t)w * 2 * h, w * 2, w, h);
+       return true;
+    }
+-   w = MIN2(r->resource->width0, pic->stride);
++   /* NV12 and P010: rows of pic->stride bytes, w texels of the texture's
++    * R8 or R16 */
++   w = MIN2(r->resource->width0, pic->format == VDEC_FMT_P010 ? pic->stride / 2 : pic->stride);
+    h = MIN2(r->nv12_luma_height, pic->luma_rows);
+    VideoNv12BeforeWrite(pipe, r, v->slice);
+    u_box_3d(0, 0, v->slice, w, h, 1, &box);
+@@ -961,7 +977,7 @@ VideoVideoDecoderEndFrame(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HDECODE hDecode)
+          ok = CopyToTarget(pDevice, d, d->target, &pic);
+          if (!ok)
+             snprintf(err, sizeof err, "the output view is not an %s texture (or no memory to unpack into)",
+-                     pic.format == VDEC_FMT_NV15 ? "P010" : "NV12");
++                     pic.format != VDEC_FMT_NV12 ? "P010" : "NV12");
+       }
+    }
+ 
+@@ -999,7 +1015,8 @@ VideoCreateVideoDecoderOutputView(D3D10DDI_HDEVICE, const D3D11_1DDIARG_CREATEVI
+    Resource *r = CastResource(p->hDrvResource);
+ 
+    memset(v, 0, sizeof *v);
+-   const VideoProfile *prof = FindProfile(&p->DecodeProfile);
++   const VideoProfile *prof = r && r->nv12 ? FindProfile(&p->DecodeProfile, r->p010 ? DXGI_FORMAT_P010
++                                                                                 : DXGI_FORMAT_NV12) : NULL;
+    if (!r || !r->nv12 || !prof || r->p010 != prof->ten_bit ||
+        p->FirstArraySlice >= r->resource->array_size)
+       return E_INVALIDARG;
+diff --git a/src/gallium/frontends/d3d10umd/meson.build b/src/gallium/frontends/d3d10umd/meson.build
+index 9083326..23acd4c 100644
+--- a/src/gallium/frontends/d3d10umd/meson.build
++++ b/src/gallium/frontends/d3d10umd/meson.build
+@@ -42,6 +42,8 @@ libd3d10umd = static_library(
+     'video/vdpu383/lib/vdpu381_h264.c',
+     'video/vdpu383/lib/vdpu381_hevc.c',
+     'video/vdpu383/lib/vdpu381_vp9.c',
++    'video/vdpu383/lib/vpu981_av1.c',
++    'video/vdpu383/lib/vpu981_av1_cdf.c',
+   ),
+   c_args : _c_args_d3d10umd,
+   cpp_args : _c_args_d3d10umd,

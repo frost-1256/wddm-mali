@@ -34,7 +34,13 @@ board test are in [docs/VIDEO-DECODE.md](../docs/VIDEO-DECODE.md).
   for the VDPU381 (`lib/vdpu381_hevc.*`, `lib/vdpu381_vp9.*`), the shared
   HEVC RPS table writer and `vdpu383_ioctl.h` (interface 6) are from
   woa-rockchip d873c83; their 10-bit (Main 10, profile 2) versions and
-  `lib/v38x_nv15.h` (MPP's NV15 pitch, NV15 to P010) from 6554919. Keep the files
+  `lib/v38x_nv15.h` (MPP's NV15 pitch, NV15 to P010) from 6554919. The
+  RK3588 AV1 decoder's builder (`lib/vpu981_av1*`, ported from mainline's
+  rockchip_vpu981_hw_av1_dec.c, reference rows rounded up to 128 bits as
+  MPP: `v981_av1_ref_row_bytes()`), `vdpu383_ioctl.h` (interface 7, ip 981,
+  `\\.\VPU981`) and `vdpu383_check.h` (its register and address check)
+  are from woa-rockchip 2744c52 (every file of `vdpu383/` equals that
+  tree); vdec.c sends AV1 there on the RK3588. Keep the files
   identical to that tree; sha256 at the copy:
 
 ```
@@ -61,8 +67,13 @@ e0e62f53651b80e9009b41df1e83958067f84cd3b0ded9ef6afaf00d3d698568  lib/vdpu383_vp
 10eca42edffed73a2869bbbf57f1732d353742ba9a341829d8313d0f1eebc007  lib/vdpu383_av1.c
 81d91d1a583f3a8f336f9d81051fc49c27141b4e8e26f3f590a7e99e5d633681  lib/vdpu383_av1.h
 a4294a22a13b5fa5eadbd1ab5ec8452a7a89e6937bf318a72d7f1abb0a9976d2  lib/vdpu383_av1_cdf.c
-a93543bca20cfd1baab0fa685897490e229a8dc4c97a98b5eab19d95144bd2cb  vdpu383_ioctl.h
-3e68e74493499429fa0624e4f0530cecc303219a1b96feb147be044703ce5ccf  vdpu383_check.h
+aaba6915fd2a82b607cdffce7f3dae9f73c206239e325e6a07558f8bed1e44f0  lib/vpu981_av1.c
+75d1d62a05112b19a667bd55c0fbe533da1e5dbf58cf37415f79aeeadfcdca4d  lib/vpu981_av1.h
+eb608a3d7a834bded9899e55bd69cf18a35eb9392a2fa0d5e7dde82d0e01fecb  lib/vpu981_av1_cdf.c
+b9e25833c2fd27dca7b3b8eeeab9bac5bb0f0c9c13e8262e6b3055f3e91a2c41  lib/vpu981_av1_cdf.h
+f5046dd88aa77f67d742c84ffcb1656650c8aae9ad789df129afcae338be8d6f  lib/vpu981_av1_regs.h
+27ba85c115ecf370f5ce19b2ce93d75e631792f46d918cdf7e0501f8bfe9c25d  vdpu383_ioctl.h
+143a115bfd8b2faae297711512e9572948964ef483ce5cb6ec72781dfc93957a  vdpu383_check.h
 fa934aab5719c7271eab227328871a62f1f8f735fb50560fc46d5cdb4c362760  vdpu383_import.h
 ```
 
@@ -81,6 +92,8 @@ states it):
 | `lib/vdpu383_av1.c` (registers, global record, buffer handling) | ported from MPP hal_av1d_vdpu383.c, hal_av1d_com.c, codec/dec/av1 | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only |
 | `lib/vdpu383_av1_cdf.c` (default CDFs) | MPP hal_av1d_com.c | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only |
 | `lib/vdpu381_vp9.c` (compressed header reader, registers) | ported from MPP vp9d_codec.c and hal_vp9d_vdpu381.c | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only. The delta record follows MPP's hal_vp9d_com.c (Apache-2.0 only), written fresh |
+| `lib/vpu981_av1.c`, `lib/vpu981_av1_regs.h`, `lib/vpu981_av1_cdf.h` (RK3588 AV1 decoder) | ported from mainline Linux drivers/media/platform/verisilicon, Collabora | GPL-2.0-only |
+| `lib/vpu981_av1_cdf.c` (default CDF tables) | mainline Linux rockchip_av1_entropymode.c, Alliance for Open Media | BSD-2-Clause |
 | the rest of `lib/`, `vdpu383_ioctl.h`, `vdpu383_check.h` | written for woa-rockchip | GPL-2.0-only |
 
 ## The parsers and test streams
@@ -100,6 +113,7 @@ yuv420p`) with the md5 vdectest prints as `output md5`:
 | `testsrc-176x144-p0.ivf` | `157fbee0...` | `-c:v libvpx-vp9 -b:v 200k -g 12 -auto-alt-ref 1 -lag-in-frames 8 -f ivf`, 12 frames | `58a90238270c1b1cd87f8aabab4563e2` |
 | `testsrc-176x144-main10.hevc` | `1cf81820...` | as the Main stream with `-pix_fmt yuv420p10le -profile:v main10` (FFmpeg 6.1.1), 12 frames | `4f690395fb43153844f8d92f61d46aa6` (yuv420p10le) |
 | `testsrc-176x144-p2.ivf` | `6c28734c...` | as the profile 0 stream with `-pix_fmt yuv420p10le -profile:v 2`, 12 frames | `1e56b1f80912db63a7b730aad203c092` (yuv420p10le) |
+| `testsrc-352x288-10bit.av1.ivf` | `f0db4a03...` | `-pix_fmt yuv420p10le -c:v libaom-av1 -cpu-used 8 -crf 35 -g 12 -tile-columns 1 -tile-rows 0 -row-mt 0 -f ivf` at 352x288, 12 frames shown (13 decoded, 2 tiles); the RK3588 AV1 decoder's 10-bit case | `58f0273c2a90cc22238b45d3628b7554` (yuv420p10le, libdav1d and libaom) |
 | `testsrc-352x288-2tiles.av1.ivf` | `21022137...` | `-c:v libaom-av1 -cpu-used 6 -b:v 300k -g 12 -tile-columns 1 -tile-rows 0 -row-mt 0 -f ivf` at 352x288, 12 frames shown (13 decoded, 4 hidden, 3 shown again, 2 tiles) | `b67b6b2e6f33e3ff19a88ee653571362` |
 
 All made with `-f lavfi -i testsrc=size=WxH:rate=25 -frames:v N -pix_fmt yuv420p`.
@@ -108,9 +122,9 @@ All made with `-f lavfi -i testsrc=size=WxH:rate=25 -frames:v N -pix_fmt yuv420p
 
 `tests/vdec-host/reglog.md5` holds, per test stream, the md5 of the
 register log vdpu383test writes with `tests/vdec-host/vdpu383test-reglog.patch`
-applied (woa-rockchip a16bd9a):
+applied (woa-rockchip 6e8299c; every line of the file checked against it):
 
-    vdpu383test --null decode tests/data/STREAM --dxva-only [--av1-synth 1] --reglog log.txt
+    vdpu383test --null decode tests/data/STREAM --dxva-only [--av1-synth 1] [--ip 381|981] --reglog log.txt
 
 The log is each register file with its addresses as buffer and offset
 (`strm`, `aux`, `rcb`, `colmv0`, `colmv1`, `sN` the surface of DXVA index

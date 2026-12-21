@@ -2,7 +2,7 @@
  * vdec.h - the user-mode driver's video decoder backend: DXVA pictures
  * (H.264, HEVC Main, VP9 profile 0, AV1 Main 8 bit) decoded by the RK3576
  * VDPU383; on the RK3588's VDPU381 also HEVC Main 10 and VP9 profile 2
- * (vdec_options.ten_bit).
+ * (vdec_options.ten_bit), and AV1 Main, 8 and 10 bit, on its AV1 decoder.
  *
  * Milestone V3a (docs/VIDEO-DECODE.md): the decoder is driven through
  * vdpu383.sys (woa-rk3576, drivers/video/vdpu383) for the process that
@@ -83,13 +83,17 @@ typedef struct vdec_options {
      * only (vdec_ten_bit_possible). The decoder writes NV15 (four samples
      * in five bytes, vdpu383/lib/v38x_nv15.h) into surfaces of its own at
      * MPP's row pitch (v381_nv15_hor_stride); never zero copy. Pictures
-     * come out as VDEC_FMT_NV15, for vdec_picture_to_p010. */
+     * come out as VDEC_FMT_NV15, for vdec_picture_to_p010. AV1 10 bit on
+     * the RK3588's AV1 decoder (vdec_codec_available): that decoder writes
+     * P010 itself, pictures come out as VDEC_FMT_P010 (in surfaces of the
+     * decoder's own, as its 8-bit ones are). */
     unsigned ten_bit;
 } vdec_options;
 
 /* vdec_picture.format */
 #define VDEC_FMT_NV12 0         /* 8 bit: luma bytes, then interleaved Cb Cr bytes */
 #define VDEC_FMT_NV15 1         /* 10 bit: the same planes, rows of 10-bit samples packed 4 in 5 bytes */
+#define VDEC_FMT_P010 2         /* 10 bit: the same planes, 16-bit little-endian words, the sample in the upper ten bits */
 
 typedef struct vdec vdec;
 typedef struct vdec vdec_h264;          /* the name of milestone V3a */
@@ -100,7 +104,7 @@ typedef struct vdec_picture {
     unsigned stride;            /* bytes per row, both planes */
     unsigned luma_rows;         /* rows of luma before the chroma starts */
     unsigned width, height;     /* the picture (H.264: macroblocks * 16; HEVC, VP9, AV1: as coded) */
-    unsigned format;            /* VDEC_FMT_*; NV15 is never in_target */
+    unsigned format;            /* VDEC_FMT_*; NV15 and P010 are never in_target */
 } vdec_picture;
 
 /* How the decoder is reached (vdec_stats.path; vdec.c, "transport") */
@@ -127,7 +131,7 @@ typedef struct vdec_stats {
     unsigned path;              /* VDEC_PATH_* */
     unsigned kmd_calls;         /* escapes to maliwddm made by this process */
     unsigned session_runs;      /* vdpu383.sys's decodes through sessions (all processes), 0 if unknown */
-    unsigned ip;                /* the decoder: 383 (RK3576 VDPU383) or 381 (RK3588 VDPU381) */
+    unsigned ip;                /* the decoder: 383 (RK3576 VDPU383) or 381 (RK3588 VDPU381; AV1 there on its AV1 decoder) */
     unsigned async;             /* pictures queued to the worker thread (D3D10UMD_VDEC_ASYNC) */
 } vdec_stats;
 
@@ -155,8 +159,9 @@ typedef struct vdec_target {
 int vdec_available(void);
 
 /* 1 when 10-bit decoders (vdec_options.ten_bit) can be made: the decoder
- * is the RK3588's VDPU381. The RK3576's VDPU383 writes 10 bit in another
- * layout, which this backend does not handle: 0 there. */
+ * is the RK3588's VDPU381 (HEVC, VP9; AV1 when vdec_codec_available says
+ * its AV1 decoder is there too). The RK3576's VDPU383 writes 10 bit in
+ * another layout, which this backend does not handle: 0 there. */
 int vdec_ten_bit_possible(void);
 
 /*
@@ -169,6 +174,11 @@ int vdec_ten_bit_possible(void);
  */
 int vdec_picture_to_p010(const vdec_picture *pic, uint8_t *dst, unsigned dst_stride, unsigned dst_rows,
                          unsigned width, unsigned height);
+
+/* 1 when a decoder of this codec can be made: vdec_available(), and on the
+ * RK3588 for AV1 its separate AV1 decoder answering (\\.\VPU981, ip 981;
+ * the KMD path asks through VDEC_KMD_VERSION_VPU981). */
+int vdec_codec_available(vdec_codec codec);
 
 /*
  * The escape to maliwddm for VDEC_PATH_KMD (vdec_kmd.h): data is a

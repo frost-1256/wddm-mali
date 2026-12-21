@@ -59,6 +59,27 @@ V383_INLINE int v381_is_addr_reg(unsigned r)
     return (r >= 128 && r <= 199);
 }
 
+/* The RK3588 AV1 decoder's (ip 981, lib/vpu981_av1.h): the registers a
+ * decode may write, in the index space of VDPU383_RUN_IN.regs (index 383
+ * is hardware register 394), and which of them hold addresses. The
+ * fields mainline's rockchip_vpu981_regs.h names are 1..59, 184..188,
+ * 257..266, 298, 314, 318..320, 322, 329..332 and 394; 60..183 and
+ * 325..328 are buffer addresses (low words at the odd numbers, their high
+ * words below them, which must stay 0: every address is a 32-bit IO
+ * address) and are checked as addresses whatever they are. Register 0 is
+ * the ID, read only; register 1 starts the decoder, and the driver
+ * writes it last itself. Anything else is refused. */
+V383_INLINE int v981_reg_writable(unsigned r)
+{
+    return (r >= 1 && r <= 188) || (r >= 257 && r <= 266) || r == 298 || r == 314 ||
+           (r >= 318 && r <= 320) || r == 322 || (r >= 325 && r <= 329) || r == 331 || r == 332 || r == 383;
+}
+
+V383_INLINE int v981_is_addr_reg(unsigned r)
+{
+    return (r >= 60 && r <= 183) || (r >= 325 && r <= 328);
+}
+
 typedef unsigned (*V383_ADDR_LOOKUP)(void *ctx, unsigned addr);
 
 /* Every address register the run writes, through lookup (V383_ADDR_*; 0 is
@@ -82,17 +103,36 @@ V383_INLINE unsigned v383_check_addrs(const unsigned *regs, const unsigned *mask
 }
 
 /*
- * The same for a decoder of either kind (ip 383 or 381). The VDPU381's
+ * The same for a decoder of any kind (ip 383, 381 or 981). The VDPU381's
  * function block is 320 registers: a write past it would land in the
  * cache and IOMMU registers, so it is refused (VDPU383_RUN_BAD_ADDRESS,
  * the register in *bad_reg), as is a write of register 10 (it starts the
- * decoder; the driver does that itself).
+ * decoder; the driver does that itself). The AV1 decoder (981): only the
+ * registers of v981_reg_writable(), every address register checked.
  */
 V383_INLINE unsigned v38x_check_addrs(unsigned ip, const unsigned *regs, const unsigned *mask,
                                       V383_ADDR_LOOKUP lookup, void *ctx, unsigned *bad_reg)
 {
     unsigned r, chk;
 
+    if (ip == 981) {
+        for (r = 0; r < V383_NUM_REGS; r++) {
+            if (!(mask[r / 32] & (1u << (r % 32))))
+                continue;
+            if (!v981_reg_writable(r)) {
+                *bad_reg = r;
+                return VDPU383_RUN_BAD_ADDRESS;
+            }
+            if (!v981_is_addr_reg(r) || regs[r] == 0)
+                continue;
+            chk = lookup(ctx, regs[r]);
+            if (chk != V383_ADDR_OK) {
+                *bad_reg = r;
+                return chk == V383_ADDR_DEAD ? VDPU383_RUN_REVOKED : VDPU383_RUN_BAD_ADDRESS;
+            }
+        }
+        return VDPU383_RUN_OK;
+    }
     if (ip != 381)
         return v383_check_addrs(regs, mask, lookup, ctx, bad_reg);
     for (r = 0; r < V383_NUM_REGS; r++) {

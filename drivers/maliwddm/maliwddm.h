@@ -455,8 +455,10 @@ typedef struct _MW_HDMI {
 typedef struct _MW_DEVICE {
     MW_ADAPTER *Adapter;
     /* The video decoder's session for this device (vdecproxy.c), opened at
-     * its first MW_ESCAPE_VDEC_CALL; under the adapter's VdecSessGate. */
+     * its first MW_ESCAPE_VDEC_CALL; under the adapter's VdecSessGate.
+     * Vdec981: the RK3588 AV1 decoder's (VDEC_KMD_VERSION_VPU981). */
     struct _MW_VDEC_SESSION *Vdec;
+    struct _MW_VDEC_SESSION *Vdec981;
 } MW_DEVICE;
 
 typedef struct _MW_CONTEXT {

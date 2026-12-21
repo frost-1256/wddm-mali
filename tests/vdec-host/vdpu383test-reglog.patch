@@ -1,7 +1,7 @@
 --- a/tools/vdpu383test/main.c
 +++ b/tools/vdpu383test/main.c
-@@ -449,6 +449,87 @@ typedef struct Dec {
-     unsigned av1_synth, av1_synth_hdr;
+@@ -477,6 +477,88 @@
+     unsigned pic_w, pic_h, out_size, p010, av1_layout_obu, fake_cdf, tsb_mismatch, er_mismatch;
  } Dec;
  
 +
@@ -30,7 +30,7 @@
 +static void reglog(Dec *d, const char *codec, const V383_RegFile *rf, const DevBuf *aux, unsigned aux_len)
 +{
 +    unsigned r, i;
-+    uint32_t sa = rf->regs[128], sl = rf->regs[d->ip == 381 ? 16 : 66];
++    uint32_t sa = rf->regs[d->ip == 981 ? 169 : 128], sl = rf->regs[d->ip == 981 ? 6 : d->ip == 381 ? 16 : 66];
 +
 +    if (!g_reglog)
 +        return;
@@ -41,7 +41,8 @@
 +
 +        if (!(rf->write_mask[r / 32] & (1u << (r % 32))))
 +            continue;
-+        addr = d->ip == 381 ? (r >= 128 && r <= 199) :
++        addr = d->ip == 981 ? (r >= 60 && r <= 183) || (r >= 325 && r <= 328) :
++               d->ip == 381 ? (r >= 128 && r <= 199) :
 +               (r >= 128 && r <= 134) || (r >= 140 && r <= 160 && !(r & 1)) || (r >= 168 && r <= 185) ||
 +               r == 192 || (r >= 194 && r <= 210) || (r >= 216 && r <= 232);
 +        if (addr && a) {
@@ -88,7 +89,7 @@
  static unsigned popcount(unsigned v)
  {
      unsigned n = 0;
-@@ -647,6 +728,7 @@ static int decode_cb(void *ctx, const H264Picture *pic)
+@@ -675,6 +757,7 @@
          fprintf(stderr, "picture %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -96,7 +97,7 @@
      if (d->dxva_only && v383_h264_parse_pps_id(pic->stream, (unsigned)pic->stream_len) != (int)pic->pps_id)
          fprintf(stderr, "picture %u: pps id from the slice header disagrees with the parser\n", pic->decode_index);
  
-@@ -893,6 +975,7 @@ static int decode_cb_hevc(void *ctx, const HevcPicture *pic)
+@@ -921,6 +1004,7 @@
          fprintf(stderr, "picture %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -104,7 +105,7 @@
      if (d->dxva_only && v383_hevc_parse_pps_id(&pic->pp, pic->stream, (unsigned)pic->stream_len) !=
                              (int)pic->extra.pps_id)
          fprintf(stderr, "picture %u: pps id from the slice header disagrees with the parser\n", pic->decode_index);
-@@ -1145,6 +1228,7 @@ static int decode_cb_vp9(void *ctx, const Vp9Picture *pic)
+@@ -1173,6 +1257,7 @@
          fprintf(stderr, "frame %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -112,7 +113,7 @@
      if (check_vp9_addrs(d, &rf, why, sizeof(why))) {
          d->addr_bad++;
          printf("    frame %u: %s\n", pic->decode_index, why);
-@@ -1480,6 +1564,7 @@ static int decode_cb_av1(void *ctx, const Av1Picture *pic)
+@@ -1511,6 +1596,7 @@
          fprintf(stderr, "frame %u: register builder failed (%d)\n", pic->decode_index, rc);
          return -1;
      }
@@ -120,7 +121,15 @@
      if (check_av1_addrs(d, &rf, why, sizeof(why))) {
          d->addr_bad++;
          printf("    frame %u: %s\n", pic->decode_index, why);
-@@ -1600,6 +1685,13 @@ static int cmd_decode(int argc, char **argv)
+@@ -1747,6 +1833,7 @@
+         fprintf(stderr, "frame %u: register builder failed (%d)\n", pic->decode_index, rc);
+         return -1;
+     }
++    reglog(d, "av1", &rf, &d->vp9aux, v981_av1_aux_size(d->width, d->height, d->bit_depth));
+     if (v38x_check_addrs(981, rf.regs, rf.write_mask, tool_lookup_981, d, &bad) != VDPU383_RUN_OK) {
+         d->addr_bad++;
+         printf("    frame %u: register %u = 0x%08x is in no buffer, or may not be written\n", pic->decode_index,
+@@ -1879,6 +1966,13 @@
          else if (!strcmp(argv[i], "--link-vendor")) d.link_vendor = 1;
          else if (!strcmp(argv[i], "--ip") && i + 1 < argc) d.ip = (unsigned)atoi(argv[++i]);
          else if (!strcmp(argv[i], "--null") || !strcmp(argv[i], "--session")) ;
@@ -134,7 +143,7 @@
          else if (!strcmp(argv[i], "--hevc")) codec = 2;
          else if (!strcmp(argv[i], "--h264")) codec = 1;
          else if (!strcmp(argv[i], "--av1-synth") && i + 1 < argc) {
-@@ -1751,6 +1843,8 @@ static int cmd_decode(int argc, char **argv)
+@@ -2039,6 +2133,8 @@
      free(data);
      free(d.ref);
      free(d.frame);
