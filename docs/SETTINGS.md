@@ -120,8 +120,8 @@ Read at adapter start. Details in [G610-M4.md](G610-M4.md).
 | `CsfGpu` | 1 | 0: the GPU stays off. The desktop is still copied to the screen; nothing renders. |
 | `CsfHangTest` | 0 | 1: allows `m5test csf hang`, the TDR test. Read at each request. |
 | `IgnorePmu` | 0 | 1: start the GPU even when the PMU says PD_GPU is off. |
-| `GpuClkR88` | 750 | The GPU clock in MHz set before the MCU boots, at most 750 (CPLL / 2); up to 600 a GPLL division. 0 leaves the firmware's clock (and `GpuDvfs` off). With `GpuDvfs` it is the top step. |
-| `GpuDvfs` | 0 | 0: the clock stays at `GpuClkR88` (one drop to 594 MHz at 85 C). 1: load governor, steps 198/297/396/594/750 MHz up to `GpuClkR88`, under the temperature cap (one step down a second at 85 C, up below 83 C) and Windows' passive cooling. 2: the same caps, no load governor. [G610-M4.md](G610-M4.md#clock-at-run-time-gpudvfs) |
+| `GpuClkR88` | 750 | The GPU clock in MHz set before the MCU boots, at most 750 (CPLL / 2); up to 600 a GPLL division. 0 leaves the firmware's clock (and `GpuDvfs` off). With `GpuDvfs` it is the top step. Not set and no GPU temperature readable (the firmware did not start the TSADC): the firmware's clock stays (`GpuClkR88NoTemp` 1). A value set here applies even then. If the temperature stops reading later, the clock drops to 198 MHz (`GpuClkR88SensorLost` 1). |
+| `GpuDvfs` | 0 | 0: the clock stays at `GpuClkR88` (one drop to 594 MHz at 85 C). 1: load governor, steps 198/297/396/594/750 MHz up to `GpuClkR88`, under the temperature cap (one step down a second at 85 C, up below 83 C) and Windows' passive cooling. 2: the same caps, no load governor. Without a GPU temperature both stay off (`GpuDvfsOff` 10); a sensor that stops reading drops the clock to 198 MHz. [G610-M4.md](G610-M4.md#clock-at-run-time-gpudvfs) |
 
 ## Parameters (service key)
 

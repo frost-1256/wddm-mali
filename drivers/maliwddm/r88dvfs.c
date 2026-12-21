@@ -49,6 +49,7 @@
 #define DV_OFF_MAP          7u
 #define DV_OFF_FOREIGN      8u      /* the clock changed under this module */
 #define DV_OFF_READBACK     9u      /* a write did not read back */
+#define DV_OFF_NO_TEMP      10u     /* no GPU temperature: no governor (r88dvfs_calc.h) */
 
 /* {ecbe47a8-c498-4bb9-bd70-e867e0940d22}, wdmguid.h */
 static const GUID DvCoolingGuid = { 0xecbe47a8, 0xc498, 0x4bb9, { 0xbd, 0x70, 0xe8, 0x67, 0xe0, 0x94, 0x0d, 0x22 } };
@@ -63,7 +64,7 @@ static ULONG DvSel(MW_R88DVFS *D)
  * also leave the clock unguarded. */
 static void DvGiveBack(MW_ADAPTER *A)
 {
-    if (A->R88Cru != NULL && A->R88HotDrops == 0)
+    if (A->R88Cru != NULL && A->R88HotHz != 0 && A->R88HotDrops == 0)
         InterlockedExchange(&A->R88High, 1);
 }
 
@@ -111,6 +112,14 @@ void MwR88DvfsStart(MW_ADAPTER *A)
     if (!A->GpuUp || A->Csf == NULL) {
         D->OffReason = DV_OFF_NO_GPU;
         goto off;
+    }
+    {
+        long mc = 0;
+
+        if (A->TsadcVa == NULL || !MwGpuTempMilliC(A, &mc)) {
+            D->OffReason = DV_OFF_NO_TEMP;
+            goto off;
+        }
     }
     pa.QuadPart = DV_CRU_PA;
     D->Cru = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);

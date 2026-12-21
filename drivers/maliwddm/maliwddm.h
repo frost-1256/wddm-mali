@@ -811,6 +811,8 @@ struct _MW_ADAPTER {
     volatile LONG R88HotDrops;
     ULONG R88Hz, R88HotHz;      /* the rate set at start; after an 85 C drop */
     ULONG R88GpllHz, R88CpllHz; /* as R88GpuClock read them from the CRU */
+    MW_DV_SENSOR R88Sensor;     /* the GPU's TSADC reading at run time (ThermMonDpc) */
+    volatile LONG R88SensorLost; /* it stopped: the clock went to the lowest step */
     MW_R88DVFS Dvfs;            /* GpuDvfs, the clock at run time (r88dvfs.c) */
     /* RK3588 thermal monitor (ThermMonDpc): no clock to step, only state. */
     volatile BOOLEAN ThermMonOn;

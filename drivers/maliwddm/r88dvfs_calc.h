@@ -37,6 +37,14 @@
  *     clock above mainline's 675 mV points without a temperature guard.
  * Stable power (DxgkDdiSetStablePowerState) pins the highest step at or
  * below 600 MHz instead of following the load; the caps still apply.
+ *
+ * No temperature, no clock (a hard rule, whatever GpuDvfs says): firmware
+ * that does not start the TSADC (upstream edk2-rk3588 leaves the GPU at
+ * 300 MHz on its PVTPLL) gives no way to throttle, so the start leaves the
+ * firmware's clock unless GpuClkR88 is set explicitly (MwR88StartMhz), and
+ * the governor stays off. A sensor that read once and then stops reading
+ * (MW_DV_INVALID_LIMIT samples in a row) drops the clock to the lowest
+ * step at once (MwDvSensorStep, and MwDvThermStep's cap goes to 0).
  */
 #pragma once
 
@@ -57,6 +65,9 @@
 #define MW_DV_INVALID_LIMIT     3u
 #define MW_DV_UNGUARDED_HZ      600000000ul
 #define MW_DV_FW_RAIL_UV        750000ul    /* TaishanPi 4M: BUCK1 = vdd_gpu_s0 */
+
+#define MW_DV_SETTING_ABSENT    0xFFFFFFFFul
+#define MW_DV_START_DEFAULT_MHZ 750ul       /* GpuClkR88's default */
 
 /* GpuDvfs. */
 #define MW_DV_MODE_OFF          0u          /* the fixed clock, as before */
@@ -198,9 +209,12 @@ MW_DV_INLINE int MwDvThermStep(MW_DV_THERM *T, unsigned N, int Valid, long Milli
     if (!Valid) {
         if (T->Invalid < MW_DV_INVALID_LIMIT)
             T->Invalid++;
-        if (T->Invalid < MW_DV_INVALID_LIMIT)
+        if (T->Invalid < MW_DV_INVALID_LIMIT || T->Cap == 0)
             return 0;
-        hot = 1;
+        /* The sensor is gone: the lowest step at once, not a step a second. */
+        T->Downs += T->Cap;
+        T->Cap = 0;
+        return -1;
     } else {
         T->Invalid = 0;
         T->LastMilliC = MilliC;
@@ -258,4 +272,45 @@ MW_DV_INLINE unsigned MwDvChoose(const MW_DV_STEP *S, unsigned N, unsigned Mode,
     if (cap > N - 1u)
         cap = N - 1u;
     return want < cap ? want : cap;
+}
+
+/* GpuClkR88 at start. Setting: the value as read, MW_DV_SETTING_ABSENT
+ * when there is none. TempValid: the GPU's TSADC channel gave a
+ * temperature before the MCU boots. Returns the MHz to set, 0 for "leave
+ * the firmware's clock"; *NoTemp says the rule held the default back. */
+MW_DV_INLINE unsigned long MwR88StartMhz(unsigned long Setting, int TempValid, int *NoTemp)
+{
+    *NoTemp = 0;
+    if (Setting != MW_DV_SETTING_ABSENT)
+        return Setting;             /* the user's, even without a sensor */
+    if (!TempValid) {
+        *NoTemp = 1;
+        return 0;
+    }
+    return MW_DV_START_DEFAULT_MHZ;
+}
+
+/* The sensor at run time, for the fixed clock (GpuDvfs 0): once it has
+ * read, MW_DV_INVALID_LIMIT unreadable samples in a row ask for the lowest
+ * step, once. A sensor that never read asks nothing (the start rule
+ * already kept the firmware's clock, or the user set one). */
+typedef struct {
+    int Seen;                   /* a valid reading so far */
+    unsigned Invalid;           /* in a row */
+    int Dropped;
+} MW_DV_SENSOR;
+
+MW_DV_INLINE int MwDvSensorStep(MW_DV_SENSOR *S, int Valid)
+{
+    if (Valid) {
+        S->Seen = 1;
+        S->Invalid = 0;
+        return 0;
+    }
+    if (!S->Seen || S->Dropped)
+        return 0;
+    if (++S->Invalid < MW_DV_INVALID_LIMIT)
+        return 0;
+    S->Dropped = 1;
+    return 1;
 }

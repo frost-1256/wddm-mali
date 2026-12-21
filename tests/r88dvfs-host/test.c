@@ -146,9 +146,9 @@ static void thermal(void)
     CHECK(t.Cap == 0, "very hot: the bottom, not below");
     MwDvThermInit(&t, n);
     CHECK(MwDvThermStep(&t, n, 0, 0) == 0 && MwDvThermStep(&t, n, 0, 0) == 0, "two bad readings: nothing yet");
-    CHECK(MwDvThermStep(&t, n, 0, 0) == -1, "the third counts as hot");
-    CHECK(MwDvThermStep(&t, n, 0, 0) == -1, "and every one after");
-    CHECK(MwDvThermStep(&t, n, 1, 60000) == 1 && t.Invalid == 0, "a good reading clears it");
+    CHECK(MwDvThermStep(&t, n, 0, 0) == -1 && t.Cap == 0, "the third: the lowest step at once");
+    CHECK(MwDvThermStep(&t, n, 0, 0) == 0 && t.Cap == 0, "and it stays there");
+    CHECK(MwDvThermStep(&t, n, 1, 60000) == 1 && t.Invalid == 0 && t.Cap == 1, "a good cool reading: one step up");
     CHECK(MwDvThermStep(&t, 0, 1, 100000) == 0, "no steps");
 }
 
@@ -178,8 +178,34 @@ static void caps(void)
     CHECK(MwDvChoose(s, 0, MW_DV_MODE_ONDEMAND, 0, 0, 0, 0, 1) == 0, "no steps");
 }
 
+/* No temperature, no clock (the RK3588's hard rule). */
+static void notemp(void)
+{
+    MW_DV_SENSOR se = { 0, 0, 0 };
+    int nt = -1;
+
+    CHECK(MwR88StartMhz(MW_DV_SETTING_ABSENT, 1, &nt) == 750 && nt == 0, "a sensor, no setting: 750");
+    CHECK(MwR88StartMhz(MW_DV_SETTING_ABSENT, 0, &nt) == 0 && nt == 1, "no sensor, no setting: the firmware's clock");
+    CHECK(MwR88StartMhz(594, 0, &nt) == 594 && nt == 0, "no sensor, GpuClkR88 594 set: the user's");
+    CHECK(MwR88StartMhz(750, 0, &nt) == 750 && nt == 0, "no sensor, GpuClkR88 750 set: the user's");
+    CHECK(MwR88StartMhz(0, 1, &nt) == 0 && nt == 0, "GpuClkR88 0: the firmware's, by the setting");
+    CHECK(MwR88StartMhz(500, 1, &nt) == 500, "a set value with a sensor");
+
+    for (int i = 0; i < 10; i++)
+        CHECK(MwDvSensorStep(&se, 0) == 0, "a sensor that never read asks nothing (%d)", i);
+    CHECK(MwDvSensorStep(&se, 1) == 0 && se.Seen, "it reads");
+    CHECK(MwDvSensorStep(&se, 0) == 0 && MwDvSensorStep(&se, 0) == 0, "two bad: not yet");
+    CHECK(MwDvSensorStep(&se, 1) == 0 && se.Invalid == 0, "a good one starts over");
+    CHECK(MwDvSensorStep(&se, 0) == 0 && MwDvSensorStep(&se, 0) == 0, "two bad again");
+    CHECK(MwDvSensorStep(&se, 0) == 1, "the third in a row: drop to the lowest step");
+    CHECK(MwDvSensorStep(&se, 0) == 0, "once only");
+    CHECK(MwDvSensorStep(&se, 1) == 0 && MwDvSensorStep(&se, 0) == 0 && MwDvSensorStep(&se, 0) == 0 &&
+          MwDvSensorStep(&se, 0) == 0, "after the drop, never again this start");
+}
+
 int main(void)
 {
+    notemp();
     volts();
     steps();
     switches();
