@@ -1475,11 +1475,12 @@ NTSTATUS MwHpdEnumVidPnCofuncModality(MW_ADAPTER *A, const DXGKARG_ENUMVIDPNCOFU
                 upd.ContentTransformation.RotationSupport.Identity = 1;
                 /* HdmiExtend: rotation is the adapter's (A->RotDeg), so
                  * source 0's alone; source 1 is offered identity. */
-                if (scaled)
-                    ;                                           /* the clone's second display: upright */
-                else if (A->Hdmi.R88 && A->Hdmi.Dsi && A->Hdmi.Extend
+                /* The clone's second display shows the desktop upright
+                 * whatever its path says (the copy turns it); offering every
+                 * rotation lets Windows rotate the duplicated desktop. */
+                if (scaled || (A->Hdmi.R88 && A->Hdmi.Dsi && A->Hdmi.Extend
                         ? path->VidPnTargetId == MW_DUAL_PANEL  /* RK3588: the panel, on any source */
-                        : !(A->Hdmi.Extend && path->VidPnSourceId != 0)) {
+                        : !(A->Hdmi.Extend && path->VidPnSourceId != 0))) {
                     upd.ContentTransformation.RotationSupport.Rotate90 = 1;
                     upd.ContentTransformation.RotationSupport.Rotate180 = 1;
                     upd.ContentTransformation.RotationSupport.Rotate270 = 1;
@@ -2041,8 +2042,13 @@ static NTSTATUS DualIsSupported(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, DX
         if (paths < ARRAYSIZE(p)) {
             p[paths].Src = (mwh_u8)min(path->VidPnSourceId, 0xFFu);
             p[paths].Tgt = (mwh_u8)min(path->VidPnTargetId, 0xFFu);
-            p[paths].RotIdentity = MwDualRotAccepted(path->VidPnTargetId, RotIdentity(path->ContentTransformation.Rotation),
-                                                     A->Hdmi.R88 && A->Hdmi.Dsi) ? 1 : 0;
+            /* HdmiDuplicate: the clone's second display shows the desktop
+             * upright whatever rotation Windows gives its path (the copy
+             * turns it), so any is accepted there. */
+            p[paths].RotIdentity = (MwDualRotAccepted(path->VidPnTargetId, RotIdentity(path->ContentTransformation.Rotation),
+                                                      A->Hdmi.R88 && A->Hdmi.Dsi) ||
+                                    (cs != MW_CLONE_NONE && path->VidPnSourceId == cs &&
+                                     path->VidPnTargetId != MW_DUAL_PANEL)) ? 1 : 0;
         }
         paths++;
         if (reason == 0 && path->VidPnSourceId < nsrc && path->VidPnTargetId < H->Children)
@@ -2623,7 +2629,7 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
                     use[n].T = m[t];
                     p[n].Src = (mwh_u8)min(use[n].Src, 0xFFu);
                     p[n].Tgt = (mwh_u8)min(use[n].Tgt, 0xFFu);
-                    p[n].RotIdentity = RotIdentity(path->ContentTransformation.Rotation) ? 1 : 0;
+                    p[n].RotIdentity = (scaled || RotIdentity(path->ContentTransformation.Rotation)) ? 1 : 0;   /* the clone's: upright anyway */
                     n++;
                 }
             }
