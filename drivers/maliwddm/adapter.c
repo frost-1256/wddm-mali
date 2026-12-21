@@ -1226,6 +1226,7 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
     MwLog(a, L"WddmVersion", MwWddmVersion);
     MwLog(a, L"DdiInterface", MwDdiInterface);
     MwLog(a, L"WddmProbe", MwWddmProbe);
+    MwLog(a, L"WddmRk3588", MwWddmRk3588 ? 1 : 0);
     MwLog(a, L"WddmProbeResult", MwWddmProbeResult);
     MwLog(a, L"WddmFallbackReason", MwWddmFallbackReason);
     MwLog(a, L"Wddm2Shape", MwWddmProbe != 0 ? MwWddm2Shape : 0xFFFFFFFF);

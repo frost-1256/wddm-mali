@@ -28,6 +28,21 @@
  * 2.0, the run G configuration. WddmProbe 0x1300 forces 1.3. */
 #define MW2_WDDM_DEFAULT    MW2_WDDM_2_0
 
+/* The default where GPU0 is an RK3588's (RKCP7410, the TaishanPi 4M), which
+ * DriverEntry tells from the ACPI enumeration (version.c). Task Manager on
+ * 26100 and later shows the G610's temperature only when dxgkrnl asks the
+ * performance caps (QAI 26), which it does at 2.4 and up (docs/PERFDATA.md
+ * section 3). 2.4 has not confirmed on a 4M yet, so this stays 2.0 until
+ * `WddmProbe 0x2400` has (one-shot, it costs one boot if refused); then
+ * this line is the switch, for the RK3588 alone. */
+#define MW2_WDDM_2_4            0x2400u
+#define MW2_WDDM_DEFAULT_RK3588 MW2_WDDM_2_0
+
+static __inline unsigned Mw2DefaultFor(int Rk3588)
+{
+    return Rk3588 ? MW2_WDDM_DEFAULT_RK3588 : MW2_WDDM_DEFAULT;
+}
+
 #define MW2_RESULT_NONE         0   /* 1.3 is the version wanted (WddmProbe 0x1300, or a 1.3 default) */
 #define MW2_RESULT_ACTIVE       1   /* a 2.x version in effect, WddmProbe's or the default */
 #define MW2_RESULT_FELL_BACK    2   /* the last boot with it never confirmed: 1.3 */
