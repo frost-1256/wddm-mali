@@ -51,6 +51,12 @@ All docs: [docs/](docs/README.md).
 
 ## Milestones
 
+2026-12-22: the Mali-G610 on the TaishanPi 4M (work in progress)
+
+![TaishanPi 4M: GpuTest FurMark at 1024x640, 1112 points in 60 s, next to Task Manager's GPU page](docs/imgs/tspi4m-2026-12-22-furmark.webp)
+
+![TaishanPi 4M: the WebGL Aquarium in Edge at 60 fps, 500 fish, next to Task Manager's GPU page](docs/imgs/tspi4m-2026-12-22-edge-webgl.webp)
+
 2026-11-27: Microsoft Edge hardware accelerated on the Mali-G52 (WDDM 2.0), TaishanPi 3M
 
 ![edge://gpu on the TaishanPi 3M: compositing, WebGL and video decode hardware accelerated, ANGLE on the Mali-G52](docs/imgs/tspi3m-2026-11-27-edge-gpu.webp)
