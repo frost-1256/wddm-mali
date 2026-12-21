@@ -107,7 +107,8 @@ The package is `rk3576-drivers-arm64-<version>.zip` from
 [woa-rockchip](https://github.com/gahingwoo/woa-rockchip/releases). The name
 says rk3576, but it is the one package for all three SoCs. Run
 `install.cmd /online <board>`; the board ids are `tspi4m`, `tspi3m`, `cm5io`,
-`rock4d` and `tspi1m`. Another RK3588 board: follow
+`rock4d` and `tspi1m`. Another RK3588 board, the Orange
+Pi 5 Pro included: follow
 [RK3588-OTHER-BOARDS.md](docs/RK3588-OTHER-BOARDS.md) instead.
 
 On the RK3588, 0.8.0 has no HDMI hot-plug, second display or video decode;
@@ -121,15 +122,17 @@ Everything is built in GitHub CI; there is no local Windows toolchain.
 
 ## Other RK3588 boards
 
-We test only on the TaishanPi 4M, but the driver is not tied to it: one user
-reports it running on an Orange Pi 5 Pro. The firmware has to power the GPU and describe it in ACPI
-as `RKCP7410`, as [our edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588)
-does for the 4M. [RK3588-OTHER-BOARDS.md](docs/RK3588-OTHER-BOARDS.md)
+We test only on the TaishanPi 4M, but the driver is not tied to it. On the
+Orange Pi 5 Pro it runs on Windows 11 25H2, reported by the contributor who
+added that board to
+[our edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588). On any other board
+the firmware has to power the GPU and describe it in ACPI as `RKCP7410`, as it
+does for these two. [RK3588-OTHER-BOARDS.md](docs/RK3588-OTHER-BOARDS.md)
 ([简体中文](docs/RK3588-OTHER-BOARDS.zh-CN.md)) has the steps: firmware,
 install, checks, and the way back from a black screen. If something breaks
 on your board, open an
-[issue](https://github.com/gahingwoo/wddm-mali/issues/new/choose). If it works, a short board report helps too. Pull
-requests are welcome and are merged with you as the author:
+[issue](https://github.com/gahingwoo/wddm-mali/issues/new/choose).
+If it works, a short board report helps too. Pull requests are welcome and are merged with you as the author:
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Hardware

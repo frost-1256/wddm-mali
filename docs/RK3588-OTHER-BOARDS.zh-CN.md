@@ -2,7 +2,7 @@
 
 [English](RK3588-OTHER-BOARDS.md) | 简体中文
 
-写给手上有 RK3588 或 RK3588S 板子（Orange Pi 5、ROCK 5B、NanoPC-T6 等）、会编译 EDK2 的人。RK3588 支持仍在开发中。我们只在 TaishanPi 4M（Windows 11 26H2）上测试；有一位用户反馈驱动在 Orange Pi 5 Pro 上能运行。动手前先备份，并确认自己能重新刷固件。
+写给手上有 RK3588 或 RK3588S 板子（Orange Pi 5、ROCK 5B、NanoPC-T6 等）、会编译 EDK2 的人。RK3588 支持仍在开发中。我们只在 TaishanPi 4M（Windows 11 26H2）上测试；Orange Pi 5 Pro 的固件由一位贡献者加入，他反馈在 Windows 11 25H2 上能正常使用。动手前先备份，并确认自己能重新刷固件。
 
 ## 1. 固件要提供什么
 
@@ -14,11 +14,11 @@
 | 视频解码（可选） | `\_SB.VDEC`（`RKCP0381`）和 `\_SB.AV1D`（`RKCP0981`），设置项 "Video decoder (experimental)" | 视频由 CPU 解码 |
 | NPU（可选） | `\_SB.NPU0`（`RKCP3588`），设置项 "NPU (experimental)" | 没有 NPU。本驱动不用它，用它的是 [woa-rockchip-npu](https://github.com/gahingwoo/woa-rockchip-npu) |
 
-这些 [gahingwoo/edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588) 里都有，但只为 TaishanPi 4M 打开。上游的 PR [#306](https://github.com/edk2-porting/edk2-rk3588/pull/306)（GPU）和 [#305](https://github.com/edk2-porting/edk2-rk3588/pull/305)（NPU）到 2026-12-22 还没有合并，里面也没有视频解码和 TSADC 的代码。固件没有 TSADC 代码时，请把 `GpuClkR88` 设为 0（第 3 步）。
+这些 [gahingwoo/edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588) 里都有，TaishanPi 4M 上全部打开，Orange Pi 5 Pro 上只打开了 GPU。上游的 PR [#306](https://github.com/edk2-porting/edk2-rk3588/pull/306)（GPU）和 [#305](https://github.com/edk2-porting/edk2-rk3588/pull/305)（NPU）到 2026-12-22 还没有合并，里面也没有视频解码和 TSADC 的代码。固件没有 TSADC 代码时，请把 `GpuClkR88` 设为 0（第 3 步）。
 
 ## 2. 为你的板子打开
 
-你的板子要在 edk2-rk3588 的 `configs/` 里有对应的文件。不要刷别的板子的镜像，电压可能不同。那里没有的板子（例如 Orange Pi 5 Pro）要先自己移植。
+你的板子要在 edk2-rk3588 的 `configs/` 里有对应的文件。不要刷别的板子的镜像，电压可能不同。那里没有的板子要先自己移植。Orange Pi 5 Pro（`orangepi-5pro`）的 GPU 已经打开，编译后直接到第 3 步。
 
 ```
 git clone --recursive https://github.com/gahingwoo/edk2-rk3588.git

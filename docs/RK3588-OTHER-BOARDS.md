@@ -4,9 +4,9 @@ English | [简体中文](RK3588-OTHER-BOARDS.zh-CN.md)
 
 For owners of an RK3588 or RK3588S board (Orange Pi 5, ROCK 5B, NanoPC-T6
 and so on) who can build EDK2. RK3588 support is a work in progress. We
-test it only on the TaishanPi 4M (Windows 11 26H2); one user has reported
-the driver running on an Orange Pi 5 Pro. Keep a backup and a way to
-reflash the firmware.
+test it only on the TaishanPi 4M (Windows 11 26H2). The Orange Pi 5 Pro was
+added to the firmware by a contributor, who reports it working on Windows 11
+25H2. Keep a backup and a way to reflash the firmware.
 
 ## 1. What the firmware must provide
 
@@ -19,7 +19,8 @@ reflash the firmware.
 | NPU (optional) | `\_SB.NPU0` (`RKCP3588`), setup option "NPU (experimental)" | No NPU. This driver does not use it; [woa-rockchip-npu](https://github.com/gahingwoo/woa-rockchip-npu) does |
 
 [gahingwoo/edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588) has all of
-it, switched on for the TaishanPi 4M only. Upstream pull requests
+it, switched on for the TaishanPi 4M; the GPU is on for the Orange Pi 5 Pro
+too. Upstream pull requests
 [#306](https://github.com/edk2-porting/edk2-rk3588/pull/306) (GPU) and
 [#305](https://github.com/edk2-porting/edk2-rk3588/pull/305) (NPU) were still
 open on 2026-12-22. They have neither the video decoder nor the TSADC code.
@@ -28,8 +29,9 @@ On firmware without the TSADC code, set `GpuClkR88` to 0 (step 3).
 ## 2. Turn it on for your board
 
 Your board needs a file in `configs/` of edk2-rk3588. Do not flash an image
-made for another board: the voltages can differ. A board with no file there,
-such as the Orange Pi 5 Pro, needs its own port first.
+made for another board: the voltages can differ. A board with no file there
+needs its own port first. The Orange Pi 5 Pro (`orangepi-5pro`) has its GPU
+switched on already: build it and go to step 3.
 
 ```
 git clone --recursive https://github.com/gahingwoo/edk2-rk3588.git
