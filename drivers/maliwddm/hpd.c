@@ -584,6 +584,7 @@ static void Periodic(MW_ADAPTER *A)
         if (H->Clone) {
             MwLog(A, L"Dup_Copies", (ULONG)H->CloneCopies);
             MwLog(A, L"Dup_Skips", (ULONG)H->CloneSkips);
+            MwLog(A, L"Dup_Vsyncs", H->CloneVsyncs);
         }
         MwR68Readback(A, L"PerRb");
         MwLog(A, L"Per_N", ++H->PerN);
@@ -2937,7 +2938,8 @@ static void DualSnapshot(MW_ADAPTER *A)
  * framebuffer without a flip reach the second display at the next flip.
  * Trace: Dup_Setting, Dup_Commit (the clone's second target, 0xFF none),
  * Dup_Size (desktop W << 16 | H), Dup_Win (the window's DSP_INFO),
- * Dup_Copies and Dup_Skips (with Per_*), R88_CloneWin. */
+ * Dup_Copies, Dup_Skips and Dup_Vsyncs (vsyncs reported on the second
+ * display's target, command.c SyncVsync; with Per_*), R88_CloneWin. */
 
 /* The source a clone of the panel and one more display is on in Vp;
  * MW_CLONE_NONE when there is none or HdmiDuplicate is off. */

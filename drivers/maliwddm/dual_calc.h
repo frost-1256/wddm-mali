@@ -444,6 +444,27 @@ MW_HC_INLINE unsigned MwDualVsyncTarget(int Active, unsigned Target, unsigned Ta
     return (Active && Target < Targets) ? Target : MW_DUAL_NONE;
 }
 
+/* ---- the clone's second vsync ----
+ *
+ * HdmiDuplicate: source 0 drives two targets, the panel (Src0Tgt) and the
+ * clone's second display (CloneTgt). A display controller in clone mode
+ * raises a vsync on every CRTC, each reported with its own target, and
+ * dxgkrnl may complete the source's flip from the vsync of the path it
+ * holds primary, which need not be the panel's. With the panel's alone a
+ * flip of the clone's source never retired (board 2026-12-21: Per_Flips 1,
+ * then a TDR with the GPU idle, six times, 0x116). So each emulated vsync
+ * of source 0 is reported on the clone's second target too, from one
+ * reading of Clone and CloneTgt. MW_DUAL_NONE: none (no clone, a target
+ * the adapter does not have, the panel's own, or one an extra source is
+ * reporting on: S2Active, S2Tgt). */
+MW_HC_INLINE unsigned MwCloneVsyncTarget(int Clone, unsigned CloneTgt, unsigned Src0Tgt, int S2Active,
+                                         unsigned S2Tgt, unsigned Targets)
+{
+    if (!Clone || CloneTgt >= Targets || CloneTgt == Src0Tgt || (S2Active && S2Tgt == CloneTgt))
+        return MW_DUAL_NONE;
+    return CloneTgt;
+}
+
 /* ---- which source a primary belongs to ---- */
 
 typedef struct _MW_DUAL_SRCSIZE {

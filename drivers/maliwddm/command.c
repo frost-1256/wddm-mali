@@ -1278,6 +1278,17 @@ static BOOLEAN SyncVsync(PVOID Context)
         n.CrtcVsync.PhysicalAddress = a->CopyThread != NULL ? a->ShownAddr : a->ScanAddr;
         MwRing(MW_RING_VSYNC, n.CrtcVsync.VidPnTargetId, (ULONG64)n.CrtcVsync.PhysicalAddress.QuadPart);
         a->Dxgk.DxgkCbNotifyInterrupt(a->Dxgk.DeviceHandle, &n);
+        /* HdmiDuplicate: the same vsync, the same flip, on the clone's
+         * second target, as two CRTCs would raise it (dual_calc.h
+         * MwCloneVsyncTarget). CloneTgt is set before Clone goes TRUE. */
+        tgt = MwCloneVsyncTarget(a->Hdmi.Clone, a->Hdmi.CloneTgt, n.CrtcVsync.VidPnTargetId, a->Hdmi.S2.Active,
+                                 a->Hdmi.S2.Target, a->Hdmi.Children);
+        if (tgt != MW_DUAL_NONE) {
+            n.CrtcVsync.VidPnTargetId = tgt;
+            MwRing(MW_RING_VSYNC, tgt, (ULONG64)n.CrtcVsync.PhysicalAddress.QuadPart);
+            a->Dxgk.DxgkCbNotifyInterrupt(a->Dxgk.DeviceHandle, &n);
+            a->Hdmi.CloneVsyncs++;
+        }
     }
     /* And source 1's target, from the same emulated tick (hpd.c). */
     /* Target read once, then checked (dual_calc.h MwDualVsyncTarget):

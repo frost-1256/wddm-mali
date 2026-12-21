@@ -111,9 +111,13 @@ without a flip reach it at the next flip. The source has two targets at
 two refresh rates; a primary of it describes the rate dxgkrnl created its
 shared primary with, not the panel's (otherwise dxgkrnl never lets the
 source flip: both screens black, `Per_PrimCreates` and `Per_VisOff`
-climbing). Trace: `Dup_Setting`,
+climbing). Each emulated vsync of the source is reported on both targets,
+as two CRTCs would raise it: with the panel's alone the source's flips
+never retired (a TDR with the GPU idle every few seconds, then 0x116).
+Trace: `Dup_Setting`,
 `Dup_Commit` (the second display's target, 0xFF none), `Dup_Size`,
-`Dup_Win`, `Dup_Copies`, `Dup_Skips`, `R88_CloneWin`, `Dup_Ref` (Hz x 100:
+`Dup_Win`, `Dup_Copies`, `Dup_Skips`, `Dup_Vsyncs` (vsyncs on the second
+display's target), `R88_CloneWin`, `Dup_Ref` (Hz x 100:
 second display << 16 | panel), `Dup_Primary` (path importance, second
 display << 8 | panel; 1 primary), `Per_SharedRef`, `Per_LastDescRef`,
 `Per_DescRefFix`. Board test:

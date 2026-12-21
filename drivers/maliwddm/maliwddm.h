@@ -405,6 +405,7 @@ typedef struct _MW_HDMI {
     MW_TIMING CloneT;
     MW_R88_SCL CloneScl;
     volatile LONG CloneCopies, CloneSkips;
+    ULONG CloneVsyncs;          /* vsyncs reported on CloneTgt (command.c SyncVsync) */
     ULONG LastRotOffer;         /* Dual_RotOffer, logged when it changes */
     PUCHAR R88Ctl[2], R88Phy[2], R88PhyGrf[2], R88VopGrf;
     struct {

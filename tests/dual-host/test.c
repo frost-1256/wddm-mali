@@ -412,6 +412,22 @@ static void test_vsync_target(void)
     CHECK(MwDualVsyncTarget(1, 2, 3) == 2, "three targets: DP's");
 }
 
+static void test_clone_vsync(void)
+{
+    CHECK(MwCloneVsyncTarget(1, MW_DUAL_HDMI, MW_DUAL_PANEL, 0, MW_DUAL_NONE, 2) == MW_DUAL_HDMI,
+          "clone of the panel and HDMI: HDMI's vsync too");
+    CHECK(MwCloneVsyncTarget(1, 2, MW_DUAL_PANEL, 0, MW_DUAL_NONE, 3) == 2, "clone with DP: DP's");
+    CHECK(MwCloneVsyncTarget(0, MW_DUAL_HDMI, MW_DUAL_PANEL, 0, MW_DUAL_NONE, 2) == MW_DUAL_NONE, "no clone: none");
+    CHECK(MwCloneVsyncTarget(1, MW_DUAL_PANEL, MW_DUAL_PANEL, 0, MW_DUAL_NONE, 2) == MW_DUAL_NONE,
+          "the panel's own target: not twice");
+    CHECK(MwCloneVsyncTarget(1, 2, MW_DUAL_PANEL, 0, MW_DUAL_NONE, 2) == MW_DUAL_NONE,
+          "a target the adapter does not have: none");
+    CHECK(MwCloneVsyncTarget(1, MW_DUAL_NONE, MW_DUAL_PANEL, 0, MW_DUAL_NONE, 3) == MW_DUAL_NONE,
+          "MW_DUAL_NONE: none");
+    CHECK(MwCloneVsyncTarget(1, MW_DUAL_HDMI, MW_DUAL_PANEL, 1, MW_DUAL_HDMI, 2) == MW_DUAL_NONE,
+          "source 1 reports on it already: not twice");
+}
+
 static void test_bind_order(void)
 {
     mwh_u8 t[3], o[3];
@@ -507,6 +523,7 @@ int main(void)
     test_clone();
     test_source_of();
     test_vsync_target();
+    test_clone_vsync();
     test_bind_order();
     test_source_of_id();
     test_desc_ref();
