@@ -94,6 +94,7 @@ void MwR88DvfsStart(MW_ADAPTER *A)
     D->N = 0;
     D->Cur = 0;
     D->CurHz = 0;
+    D->TracedSwitches = 0;
     D->Switches = D->Ups = D->Downs = D->Foreign = D->ReadbackErrors = 0;
     D->Stable = 0;
     D->NotD0 = 0;
@@ -282,8 +283,9 @@ void MwR88DvfsTick(void *Owner, ULONG64 BusyTime)
         MwTdrLogQueue(A);
         return;
     }
-    if ((D->TraceDirty || D->Switches != 0) && now - D->LastTrace >= 5000ull * DV_MS) {
+    if (MwDvTraceDue(D->TraceDirty, D->Switches, D->TracedSwitches, (now - D->LastTrace) / DV_MS)) {
         D->LastTrace = now;
+        D->TracedSwitches = D->Switches;
         MwTdrLogQueue(A);
     }
 }

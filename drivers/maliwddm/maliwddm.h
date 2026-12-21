@@ -133,6 +133,7 @@ typedef struct _MW_R88DVFS {
     BOOLEAN Guarded;            /* the TSADC runs */
     ULONG Switches, Ups, Downs, Foreign, ReadbackErrors, LastReadback;
     BOOLEAN TraceDirty;
+    ULONG TracedSwitches;       /* Switches at the last trace asked for */
     /* Any thread, any time after AddDevice. */
     volatile LONG CoolPctPlus1; /* Windows' passive cooling, + 1; 0 never asked */
     volatile LONG CoolCalls, ActiveCalls;

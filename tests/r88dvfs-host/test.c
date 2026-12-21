@@ -203,8 +203,17 @@ static void notemp(void)
           MwDvSensorStep(&se, 0) == 0, "after the drop, never again this start");
 }
 
+static void trace(void)
+{
+    CHECK(!MwDvTraceDue(0, 0, 0, 60000), "nothing happened: no trace");
+    CHECK(!MwDvTraceDue(0, 7, 7, 60000), "no switch since the last trace: none, however long ago");
+    CHECK(!MwDvTraceDue(0, 8, 7, 5000) && MwDvTraceDue(0, 8, 7, 30000), "switches alone: every 30 s");
+    CHECK(!MwDvTraceDue(1, 7, 7, 4999) && MwDvTraceDue(1, 7, 7, 5000), "a cap that moved: after 5 s");
+}
+
 int main(void)
 {
+    trace();
     notemp();
     volts();
     steps();
