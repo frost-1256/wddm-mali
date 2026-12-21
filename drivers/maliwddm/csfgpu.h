@@ -40,6 +40,11 @@ typedef struct _MW_CSF_HOOKS {
      * bit 1 a full L2 and LSC clean and invalidate before every DMA buffer;
      * bit 2 the same after every aperture map and unmap. */
     ULONG FlushMode;
+    /* The setting CsfIsolate (docs/SETTINGS.md): 1, a fault or a hang ends
+     * the group, and only the device whose job was running starts its
+     * contexts again (its own ResetGen); ResetEngine keeps the firmware
+     * (MwCsfResetEngine). 0: every reset is everyone's, as before. */
+    ULONG Isolate;
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,
@@ -64,8 +69,9 @@ BOOLEAN MwCsfIsr(MW_CSF *C);
 void MwCsfDpc(MW_CSF *C);
 
 /* One DMA buffer: Cmds are MW_CSF_COMMANDs (maliwddm_abi.h), Count of them,
- * 0 for a buffer with no GPU work. Queued for the worker, in order. */
-NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Cmds, ULONG Count);
+ * 0 for a buffer with no GPU work. Queued for the worker, in order. Owner is
+ * the WDDM device it came from (NULL for paging): the escape's Owner. */
+NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Owner, const void *Cmds, ULONG Count);
 ULONG MwCsfBusy(MW_CSF *C);
 
 /* The write probe (MW_CSF_OP_PROBE): Pte, RecPa and the job that stores
@@ -89,6 +95,14 @@ void MwCsfUnmap(MW_CSF *C, ULONG64 Va);
 /* A TDR: what is queued and running is dropped, the GPU brought back
  * (group, or MCU). Returns the reset generation. */
 ULONG MwCsfReset(MW_CSF *C);
+
+/* CsfIsolate's DxgkDdiResetEngine: the group is ended and made again, the
+ * firmware kept, everything queued dropped (dxgkrnl resubmits). Success and
+ * *AbortedFence (0: none known) or a failure status when the firmware did
+ * not let the group go: the caller fails the DDI, and dxgkrnl resets the
+ * adapter (DxgkDdiResetFromTimeout, MwCsfReset). PASSIVE_LEVEL. */
+NTSTATUS MwCsfResetEngine(MW_CSF *C, ULONG *AbortedFence);
+BOOLEAN MwCsfIsolate(const MW_CSF *C);
 
 /* MW_ESCAPE_CSF (maliwddm_abi.h): Data is the escape's private data, Size
  * its length; Owner the WDDM device it came from. */

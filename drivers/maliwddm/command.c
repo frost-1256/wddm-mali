@@ -1857,7 +1857,8 @@ static BOOLEAN SyncCsfSubmitted(PVOID Context)
 static NTSTATUS CsfSubmit(MW_ADAPTER *A, const MW_SUBMISSION *Sub)
 {
     MW_SYNC sync;
-    NTSTATUS st = MwCsfSubmit(A->Csf, Sub->FenceId, Sub->Commands, Sub->Count / 2);
+    NTSTATUS st = MwCsfSubmit(A->Csf, Sub->FenceId, Sub->Ctx != NULL ? (const void *)Sub->Ctx->Device : NULL,
+                              Sub->Commands, Sub->Count / 2);
 
     if (NT_SUCCESS(st)) {
         sync.A = A;
@@ -1933,6 +1934,8 @@ void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H)
     /* CsfRecover (default 1): csfgpu.h. StartDevice, PASSIVE_LEVEL. */
     H->Recover = MwSetting(A, L"CsfRecover", 1) != 0;
     H->FlushMode = MwSetting(A, L"CsfFlushMode", 1);
+    /* CsfIsolate (default 0): csfgpu.h, docs/SETTINGS.md. */
+    H->Isolate = MwSetting(A, L"CsfIsolate", 0) != 0;
 }
 
 NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMITCOMMAND *Arg)
@@ -2247,6 +2250,51 @@ static void CsfReset(MW_ADAPTER *A)
     (void)MwCsfReset(A->Csf);
 }
 
+/* CsfIsolate's engine reset (Microsoft Learn: DxgkDdiResetEngine, "TDR
+ * changes in Windows 8"). The group is ended and made again with the
+ * firmware kept; only the device whose job was running starts its
+ * contexts again (csf_wddm.c). LastAbortedFenceId is the packet that was in
+ * execution: one queue, each job waits for the one before, so the oldest
+ * not done; dxgkrnl puts its device in error and resubmits the packets
+ * after it with new fences. It must lie between the last completed and the
+ * last submitted fence (else bugcheck 0x119), and becomes the node's last
+ * completed one. A firmware that does not let the group go fails the DDI:
+ * dxgkrnl then resets the adapter (ResetFromTimeout, the MCU again). */
+static BOOLEAN SyncCsfEngineDone(PVOID Context)
+{
+    MW_SYNC *s = (MW_SYNC *)Context;
+
+    s->A->LastCompletedFence = s->New->FenceId;
+    return TRUE;
+}
+
+static NTSTATUS CsfResetEngine(MW_ADAPTER *A, DXGKARG_RESETENGINE *Arg)
+{
+    MW_SUBMISSION one;
+    MW_SYNC sync;
+    ULONG aborted = 0;
+    NTSTATUS st;
+
+    (void)Synchronize(A, SyncCsfReset, A);
+    A->Gpu.Resets++;
+    st = MwCsfResetEngine(A->Csf, &aborted);
+    if (!NT_SUCCESS(st)) {
+        MwTdrLogQueue(A);
+        return st;
+    }
+    if (aborted == 0 || !FenceBefore(A->LastCompletedFence, aborted) ||
+        FenceBefore(A->LastSubmittedFence, aborted))
+        aborted = A->LastCompletedFence;
+    Arg->LastAbortedFenceId = aborted;
+    one.FenceId = aborted;
+    sync.A = A;
+    sync.New = &one;
+    sync.Status = STATUS_SUCCESS;
+    (void)Synchronize(A, SyncCsfEngineDone, &sync);
+    MwTdrLogQueue(A);
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS APIENTRY MwResetFromTimeout(IN_CONST_HANDLE hAdapter)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
@@ -2356,6 +2404,8 @@ NTSTATUS APIENTRY MwResetEngine(IN_CONST_HANDLE hAdapter, DXGKARG_RESETENGINE *A
         return STATUS_SUCCESS;
     }
     a->TdrNode = Arg->NodeOrdinal;
+    if (a->Csf != NULL && MwCsfIsolate(a->Csf))
+        return CsfResetEngine(a, Arg);
     if (a->Csf != NULL)
         CsfReset(a);
     else

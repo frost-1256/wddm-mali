@@ -937,16 +937,29 @@ static int render_probe(D3DKMT_HANDLE adapter)
  * csf hang: a job that never finishes goes on the GPU's queue (the setting
  * CsfHangTest 1 in Device Parameters allows it); the next thing the desktop
  * draws waits behind it until dxgkrnl's TDR (TdrDelay, 2 s) resets the
- * group, and ResetGen goes up by one. */
-static int csf(D3DKMT_HANDLE adapter, int hang)
+ * group, and ResetGen goes up by one.
+ * csf hangdev: the same from a device of m5test's own. With CsfIsolate 1
+ * only that device's ResetGen goes up; the adapter's (everyone else's)
+ * stays, and the desktop keeps its work. */
+static int csf(D3DKMT_HANDLE adapter, int hang, int own)
 {
     MW_ESCAPE_CSF_DATA d = {0};
-    unsigned gen;
+    D3DKMT_CREATEDEVICE dev = {0};
+    D3DKMT_HANDLE h = 0;
+    unsigned gen, adapter_gen = 0;
     NTSTATUS st;
 
+    if (own) {
+        dev.hAdapter = adapter;
+        if ((st = pCreateDevice(&dev)) < 0)
+            return fail("CreateDevice", st);
+        h = dev.hDevice;
+    }
     d.Code = MW_ESCAPE_CSF;
     d.Op = MW_CSF_OP_INFO;
-    st = escape(adapter, 0, &d, sizeof(d));
+    if (own && escape(adapter, 0, &d, sizeof(d)) >= 0)
+        adapter_gen = d.ResetGen;
+    st = escape(adapter, h, &d, sizeof(d));
     if (st < 0)
         return fail("CSF escape (a job-manager Mali, the GPU off, or an older KMD)", st);
     printf("csf: GPU_ID 0x%08x, state 0x%x (1 up, 2 hung), %u resets so far\n", d.GpuId, d.State, d.ResetGen);
@@ -956,7 +969,7 @@ static int csf(D3DKMT_HANDLE adapter, int hang)
     memset(&d, 0, sizeof(d));
     d.Code = MW_ESCAPE_CSF;
     d.Op = MW_CSF_OP_HANG;
-    st = escape(adapter, 0, &d, sizeof(d));
+    st = escape(adapter, h, &d, sizeof(d));
     if (st < 0)
         return fail("CSF hang test (CsfHangTest must be 1 in Device Parameters)", st);
     printf("csf: hang test job queued (result %d); move a window: the screen stops for about 2 s\n", d.Result);
@@ -967,9 +980,22 @@ static int csf(D3DKMT_HANDLE adapter, int hang)
         memset(&d, 0, sizeof(d));
         d.Code = MW_ESCAPE_CSF;
         d.Op = MW_CSF_OP_INFO;
-        if (escape(adapter, 0, &d, sizeof(d)) >= 0 && d.ResetGen != gen) {
+        if (escape(adapter, h, &d, sizeof(d)) >= 0 && d.ResetGen != gen) {
             printf("csf: reset %u about %d ms later, state 0x%x -> %s\n", d.ResetGen, (i + 1) * 100, d.State,
                    (d.State & 1) ? "PASS" : "FAIL (the GPU did not come back)");
+            if (own) {
+                MW_ESCAPE_CSF_DATA a = {0};
+                D3DKMT_DESTROYDEVICE dd = {0};
+
+                a.Code = MW_ESCAPE_CSF;
+                a.Op = MW_CSF_OP_INFO;
+                (void)escape(adapter, 0, &a, sizeof(a));
+                printf("csf: the adapter's ResetGen %u -> %u: %s\n", adapter_gen, a.ResetGen,
+                       a.ResetGen == adapter_gen ? "only this device was reset (CsfIsolate 1)"
+                                                 : "everyone was reset (CsfIsolate 0, or a full reset)");
+                dd.hDevice = h;
+                (void)pDestroyDevice(&dd);
+            }
             return (d.State & 1) ? 0 : 2;
         }
     }
@@ -1137,7 +1163,8 @@ int main(int argc, char **argv)
     if (argc >= 3 && strcmp(argv[1], "csf") == 0 && strcmp(argv[2], "probe") == 0)
         return csf_probe(adapter);
     if (argc >= 2 && strcmp(argv[1], "csf") == 0)
-        return csf(adapter, argc >= 3 && strcmp(argv[2], "hang") == 0);
+        return csf(adapter, argc >= 3 && (strcmp(argv[2], "hang") == 0 || strcmp(argv[2], "hangdev") == 0),
+                   argc >= 3 && strcmp(argv[2], "hangdev") == 0);
     /* stats: the counters alone, no job (on a CSF Mali the default run's
      * job-manager job does not apply); also writes the T_* registry trace. */
     if (argc >= 2 && strcmp(argv[1], "stats") == 0) {

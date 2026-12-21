@@ -38,6 +38,7 @@ VOID MwDcCleanInvalidate(PVOID Va, SIZE_T Length);
 
 typedef struct {
     ULONG Fence, Count;
+    const void *Owner;                  /* the WDDM device, NULL for paging */
     MW_CSF_COMMAND Cmds[MW_MAX_CSF_COMMANDS];
 } MW_CSF_IN;
 
@@ -638,11 +639,11 @@ static void Work(MW_CSF *c)
         }
         if ((c->Hooks.FlushMode & 2) && n)
             (void)csf_gpu_flush(&c->Dev);
-        r = csf_wddm_submit(&c->W, in->Fence, cmds, n);
+        r = csf_wddm_submit_owned(&c->W, in->Fence, in->Owner, cmds, n);
         if (r == -MK_EINVAL) {
             /* Render checked them; still, the fence must come in order. */
             c->BadCommands++;
-            r = csf_wddm_submit(&c->W, in->Fence, NULL, 0);
+            r = csf_wddm_submit_owned(&c->W, in->Fence, in->Owner, NULL, 0);
         }
         if (r) {
             /* Cannot happen: Busy keeps the total under the depth. */
@@ -985,8 +986,10 @@ NTSTATUS MwCsfBoot(MW_CSF *c)
     OsLock(c);
     r = csf_wddm_init(&c->W, &c->Dev, &c->Os, c->Fw, c->FwSize);
     c->W.flush_mode = (c->Hooks.FlushMode & 1) ? CSF_WDDM_FLUSH_NO_SKIP : 0;
+    c->W.isolate = c->Hooks.Isolate ? 1 : 0;
     OsUnlock(c);
     Log(c, L"CsfFlushMode", c->Hooks.FlushMode);
+    Log(c, L"CsfIsolate", c->W.isolate);
     Log(c, L"CsfInitResult", (ULONG)r);
     if (r) {
         MwCsfQuiesce(c);
@@ -1068,7 +1071,7 @@ ULONG64 MwCsfShaderPresent(const MW_CSF *c)
     return c != NULL ? c->Dev.info.shader_present : 0;
 }
 
-NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, const void *Cmds, ULONG Count)
+NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, const void *Owner, const void *Cmds, ULONG Count)
 {
     KIRQL irql;
     MW_CSF_IN *e;
@@ -1083,6 +1086,7 @@ NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, const void *Cmds, ULONG Count)
     e = &c->In[(c->InHead + c->InCount) % IN_DEPTH];
     e->Fence = Fence;
     e->Count = Count;
+    e->Owner = Owner;
     if (Count != 0)
         RtlCopyMemory(e->Cmds, Cmds, Count * sizeof(MW_CSF_COMMAND));
     c->InCount++;
@@ -1148,6 +1152,32 @@ ULONG MwCsfReset(MW_CSF *c)
     return gen;
 }
 
+NTSTATUS MwCsfResetEngine(MW_CSF *c, ULONG *AbortedFence)
+{
+    KIRQL irql;
+    u32 aborted = 0;
+    int r;
+
+    OsLock(c);
+    KeAcquireSpinLock(&c->InLock, &irql);
+    c->InCount = 0;
+    c->InHead = 0;
+    InterlockedExchange(&c->Busy, 0);
+    KeReleaseSpinLock(&c->InLock, irql);
+    r = csf_wddm_reset_engine(&c->W, &aborted);
+    OsUnlock(c);
+    *AbortedFence = aborted;
+    Log(c, L"CsfEngineResetResult", (ULONG)r);
+    Log(c, L"CsfEngineResetAborted", aborted);
+    MwCsfPublish(c);
+    return r == 0 ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+}
+
+BOOLEAN MwCsfIsolate(const MW_CSF *c)
+{
+    return c != NULL && c->W.isolate != 0;
+}
+
 NTSTATUS MwCsfEscape(MW_CSF *c, const void *Owner, void *Data, ULONG Size)
 {
     MW_ESCAPE_CSF_DATA *d = (MW_ESCAPE_CSF_DATA *)Data;
@@ -1155,7 +1185,9 @@ NTSTATUS MwCsfEscape(MW_CSF *c, const void *Owner, void *Data, ULONG Size)
     if (Size < sizeof(*d))
         return STATUS_INVALID_PARAMETER;
     d->GpuId = c->Dev.info.gpu_id;
-    d->ResetGen = c->W.reset_gen;
+    /* The device's own generation: with CsfIsolate a reset another device
+     * caused leaves it where it was. */
+    d->ResetGen = csf_wddm_gen(&c->W, Owner);
     d->State = ((c->W.state & CSF_WDDM_UP) ? MW_CSF_STATE_UP : 0) |
                ((c->W.state & CSF_WDDM_HUNG) ? MW_CSF_STATE_HUNG : 0);
     switch (d->Op) {
@@ -1173,6 +1205,8 @@ NTSTATUS MwCsfEscape(MW_CSF *c, const void *Owner, void *Data, ULONG Size)
         /* maliwddm checked CsfHangTest. */
         OsLock(c);
         d->Result = csf_wddm_hang(&c->W);
+        if (d->Result == 0)
+            c->W.hang_owner = Owner;    /* the device the reset blames */
         OsUnlock(c);
         Log(c, L"CsfHangTestResult", (ULONG)d->Result);
         return STATUS_SUCCESS;
@@ -1230,6 +1264,10 @@ static void PublishNow(MW_CSF *c)
     Log(c, L"CsfInRefused", c->InRefused);
     Log(c, L"CsfStale", w->stale);
     Log(c, L"CsfRecoveries", w->recoveries);
+    Log(c, L"CsfResetsEngine", w->resets_engine);
+    Log(c, L"CsfIsolated", w->isolated);
+    Log(c, L"CsfReplayed", w->replayed);
+    Log(c, L"CsfSuspendOomWaits", d->suspend_oom_waits);
     Log(c, L"CsfOomGrown", d->oom_grown);
     Log(c, L"CsfOomRefused", d->oom_refused);
     Log(c, L"CsfWorkMaxMs", c->WorkMaxMs);

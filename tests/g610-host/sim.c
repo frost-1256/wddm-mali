@@ -1304,8 +1304,8 @@ static void cs_run(struct sim *s, u32 g, u32 c)
         return;
     switch (cs->blocked) {
     case SIM_BLOCK_OOM:
-        if (cs_event_pending(s, g, c, EV_OOM))
-            return;
+        if (cs_event_pending(s, g, c, EV_OOM) || (s->held_cs_doorbells & (1u << g)))
+            return;     /* not answered, or the answer's doorbell request not read yet */
         oom_answered(s, g, c);
         if (cs->dead)
             return;
@@ -1548,10 +1548,14 @@ static void csg_process(struct sim *s, u32 g)
 
     mcu_rd(s, CSG_IN_VA(g) + O_CSG_DB_REQ, &db_req);
     mcu_rd(s, CSG_OUT_VA(g) + O_CSGO_DB_ACK, &db_ack);
-    mcu_wr(s, CSG_OUT_VA(g) + O_CSGO_DB_ACK, db_req);
-    for (c = 0; c < SIM_STREAMS; c++)
-        if ((db_req ^ db_ack) & (1u << c))
-            cs_process(s, g, c);
+    if (s->cfg.hold_cs_doorbells && db_req != db_ack) {
+        s->held_cs_doorbells |= 1u << g;
+    } else {
+        mcu_wr(s, CSG_OUT_VA(g) + O_CSGO_DB_ACK, db_req);
+        for (c = 0; c < SIM_STREAMS; c++)
+            if ((db_req ^ db_ack) & (1u << c))
+                cs_process(s, g, c);
+    }
     /* After a START or RESUME, streams with work pending go on. Otherwise
      * the firmware looks at a stream's ring only for its doorbell (the
      * user page, or its CSG_DOORBELL_REQ bit above), not for any doorbell
@@ -1629,6 +1633,14 @@ void sim_poll(struct sim *s)
 {
     if (!s->mcu_booted)
         return;
+    if (s->held_cs_doorbells && !s->cfg.hold_cs_doorbells) {
+        u32 held = s->held_cs_doorbells;
+
+        s->held_cs_doorbells = 0;
+        for (u32 g = 0; g < SIM_GROUPS; g++)
+            if (held & (1u << g))
+                csg_process(s, g);
+    }
     for (u32 g = 0; g < SIM_GROUPS; g++)
         for (u32 c = 0; c < SIM_STREAMS; c++)
             if (s->csg[g].running && s->csg[g].cs[c].state == 1 &&
