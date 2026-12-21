@@ -419,7 +419,6 @@ int csf_wddm_preempt(struct csf_wddm *w)
     struct csf_dev *d = w->d;
     u64 t0;
     u32 l, i, n;
-    int susp[CSF_WDDM_LANES] = {0};
 
     if (!d || !(w->state & CSF_WDDM_UP))
         return 0;
@@ -435,18 +434,22 @@ int csf_wddm_preempt(struct csf_wddm *w)
             continue;
         r = csf_group_suspend(d, g);
         if (r == 0) {
-            susp[l] = 1;
             w->preempt_suspends++;
             continue;
+        }
+        if (r == -MK_EBUSY) {
+            /* Not now (the core's rule): nothing is handed back; the
+             * caller asks again after the next csf_service. */
+            w->preempt_not_now++;
+            lanes_resume(w);
+            return -MK_EBUSY;
         }
         /* Not acknowledged in time: the group is ended, and the fences
          * stay queued for the recovery (CsfRecover) or the TDR. */
         w->preempt_suspend_fails++;
         csf_log(d, "CsfPreemptSuspendFails", w->preempt_suspend_fails);
         csf_group_kill(d, g, CSF_GROUP_STATE_TIMEDOUT, -MK_ETIMEDOUT);
-        for (l = 0; l < w->lanes; l++)
-            if (susp[l])
-                (void)csf_group_resume(d, lgroup(w, l));
+        lanes_resume(w);
         return -MK_ETIMEDOUT;
     }
     /* Room for what is handed back now: the oldest of an earlier

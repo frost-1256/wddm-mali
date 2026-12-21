@@ -31,6 +31,7 @@
 #define FW_MAX          (4u * 1024 * 1024)
 #define MMIO_MIN        0x200000u       /* doorbells and the LATEST_FLUSH_ID page */
 #define IN_DEPTH        CSF_WDDM_DEPTH  /* DMA buffers between SubmitCommand and the worker */
+#define PREEMPT_RETRIES 20              /* worker rounds a suspend may be "not now" (G610Csg 2) */
 
 /* cache.asm: DC CVAC / DC CIVAC by VA, then DSB SY. */
 VOID MwDcClean(PVOID Va, SIZE_T Length);
@@ -79,6 +80,7 @@ struct _MW_CSF {
      * worker's last one served. Under InLock but PreemptServed. */
     ULONG64 InTotal, InTaken, PreemptAt;
     ULONG PreemptSerial, PreemptServed;
+    ULONG PreemptRetries, PreemptAtIdle;
     volatile LONG Busy;                 /* DMA buffers submitted and not done */
     MW_CSF_IN WorkIn;                   /* the worker's copy of the one it takes */
     ULONG InRefused, BadCommands, Completions;
@@ -689,8 +691,20 @@ static void Work(MW_CSF *c)
         recovered = TRUE;
     }
     if (preempt) {
-        (void)csf_wddm_preempt(&c->W);     /* counts what it handed back */
-        c->PreemptServed = serial;
+        int r = csf_wddm_preempt(&c->W);   /* counts what it handed back */
+
+        if (r == -MK_EBUSY && ++c->PreemptRetries < PREEMPT_RETRIES) {
+            preempt = FALSE;            /* again next round, 1 ms on */
+        } else {
+            c->PreemptRetries = 0;
+            c->PreemptServed = serial;
+            /* Nothing handed back, the buffers still queued: the request
+             * is answered once they are done (CsfIdle), as with G610Csg 0. */
+            if (r < 0) {
+                c->PreemptAtIdle++;
+                preempt = FALSE;
+            }
+        }
     }
     popped = before - csf_wddm_busy(&c->W);
     /* Under the lock: a reset (which zeroes Busy) is either before or after. */
@@ -1312,6 +1326,7 @@ static void PublishNow(MW_CSF *c)
         Log(c, L"CsfPreemptSuspendFails", w->preempt_suspend_fails);
         Log(c, L"CsfPreemptResumes", w->preempt_resumes);
         Log(c, L"CsfPreemptMaxUs", w->preempt_max_us);
+        Log(c, L"CsfPreemptAtIdle", c->PreemptAtIdle);
     }
 }
 

@@ -132,6 +132,7 @@ struct csf_wddm {
     u32 npre;
     u32 preempts, preempt_handed_back, preempt_resubmits, preempt_orphans;
     u32 preempt_suspends, preempt_suspend_fails, preempt_resumes, preempt_resume_fails;
+    u32 preempt_not_now;        /* csf_group_suspend said -MK_EBUSY */
     u32 preempt_max_us;         /* the longest csf_wddm_preempt */
     /* CSF_WDDM_FLUSH_*: set by the caller after csf_wddm_init. */
     u32 flush_mode;
@@ -190,10 +191,13 @@ int csf_wddm_submit_ctx(struct csf_wddm *w, u32 fence, u32 prio, const void *ctx
  * suspended first (CSG SUSPEND), so nothing of what is handed back runs
  * until it is submitted again; the caller then reports DMA_PREEMPTED with
  * the last completed fence. Call csf_wddm_poll first, for the fences that
- * are done. Returns the number handed back (0 if nothing was queued), or
- * -MK_ETIMEDOUT when a lane's SUSPEND was not acknowledged: that group is
- * ended (the worker's recovery or dxgkrnl's TDR take it from there), the
- * other lanes resumed, and nothing is handed back. */
+ * are done. Returns the number handed back (0 if nothing was queued).
+ * Negative: nothing is handed back and the submissions stay queued, so
+ * DMA_PREEMPTED must wait until they are done (the M4 answer, at idle):
+ * -MK_EBUSY when a group may not be suspended now (csf_group_suspend; ask
+ * again after a csf_service), -MK_ETIMEDOUT when a lane's SUSPEND was not
+ * acknowledged: that group is ended, for the worker's recovery or
+ * dxgkrnl's TDR. */
 int csf_wddm_preempt(struct csf_wddm *w);
 
 /* The WDDM context is gone: what a preemption handed back of it will not

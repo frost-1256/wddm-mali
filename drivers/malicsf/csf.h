@@ -396,8 +396,10 @@ void csf_group_kill(struct csf_dev *d, struct csf_group *g, u32 state, s32 error
 void csf_sched_kick(struct csf_dev *d);
 /* Off its slot and back (panthor_sched.c: CSG_STATE_SUSPEND, then
  * csg_slot_prog_locked() and CSG_STATE_RESUME on whichever slot is free).
- * Suspend: 0, or -MK_ETIMEDOUT when the firmware did not acknowledge it in
- * time (the group is then still on its slot; the caller ends it). Resume:
+ * Suspend: 0, -MK_EBUSY when the group may not be suspended now (it stays
+ * on its slot; try again after csf_service), or -MK_ETIMEDOUT when the
+ * firmware did not acknowledge it in time (the group is then still on its
+ * slot; the caller ends it). Resume:
  * 0, -MK_EBUSY when no slot is free (it stays suspended), -MK_EIO when the
  * RESUME was not acknowledged (the group is ended). Both are no-ops for a
  * group already in that state. */
