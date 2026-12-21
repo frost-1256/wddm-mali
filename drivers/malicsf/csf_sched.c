@@ -1487,6 +1487,8 @@ static void process_slot(struct csf_dev *d, u32 slot)
         cevts = (in[CS_IN_REQ] ^ cack) & CS_EVT_MASK;
         if (cevts & CS_FATAL) {
             d->cs_fatals++;
+            d->last_cs_fatal = out[CS_OUT_FATAL];
+            d->last_cs_fatal_info = get64(out, CS_OUT_FATAL_INFO);
             /* Bits 7:0 the exception (0x49 CS_INSTR_INVALID), 31:8 its
              * data (for 0x49 the opcode, 0x31 HEAP_OPERATION); the info is
              * the instruction's address. A log value saturates at 32 bits:
@@ -1501,6 +1503,8 @@ static void process_slot(struct csf_dev *d, u32 slot)
             /* The stream goes on to its ERROR_BARRIER; the job's SYNC_ADD64
              * carries the error to its fence. */
             d->cs_faults++;
+            d->last_cs_fault = out[CS_OUT_FAULT];
+            d->last_cs_fault_info = get64(out, CS_OUT_FAULT_INFO);
             g->queues[cs]->faults++;
             csf_log(d, "CsfCsFault", out[CS_OUT_FAULT]);
             csf_log(d, "CsfCsFaultInfo", get64(out, CS_OUT_FAULT_INFO));

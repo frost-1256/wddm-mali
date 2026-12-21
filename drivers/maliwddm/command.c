@@ -2176,12 +2176,40 @@ NTSTATUS APIENTRY MwRestartFromTimeout(IN_CONST_HANDLE hAdapter)
     return STATUS_SUCCESS;
 }
 
+/* After the CSF state in a TDR's secondary dump data: source 0's flip and
+ * vsync state, which a TDR with the GPU idle points at (a flip dxgkrnl
+ * never saw retire), and the preemption requests. Reason: the bugcheck
+ * code dxgkrnl collects for. flips: SetVidPnSourceAddress calls on source
+ * 0; unrep: flips not yet reported done by a vsync; flipms, vsyncms: ms
+ * since the last of each; vis: source visible; tgt: the target source 0's
+ * vsync is reported on; clone: Clone and CloneTgt (HdmiDuplicate); cvs:
+ * vsyncs reported on CloneTgt; copy: CopyBusy and the longest flip copy
+ * in us; preempt: calls, answered, one waiting. */
+static void DescribeDisplay(MW_ADAPTER *a, const DXGKARG_COLLECTDBGINFO *Arg)
+{
+    size_t used = 0;
+    ULONG64 now = MwTick();
+
+    if (!NT_SUCCESS(RtlStringCbLengthA((NTSTRSAFE_PCSTR)Arg->pBuffer, Arg->BufferSize, &used)) ||
+        used + 1 >= Arg->BufferSize)
+        return;
+    (void)RtlStringCbPrintfA((NTSTRSAFE_PSTR)((PCHAR)Arg->pBuffer + used), Arg->BufferSize - used,
+                             " | reason 0x%x flips %u unrep %ld flipms %u vsyncms %u vis %u tgt %u "
+                             "clone %u:%u cvs %u copy %ld %uus preempt %ld/%u pend %u",
+                             Arg->Reason, a->Flips, a->FlipSeq - a->ReportedSeq, MsSince(a, a->FlipTick, now),
+                             MsSince(a, a->LastVsyncTick, now), (ULONG)a->SourceVisible, a->Hdmi.ActiveTarget,
+                             (ULONG)a->Hdmi.Clone, a->Hdmi.CloneTgt, a->Hdmi.CloneVsyncs, a->CopyBusy,
+                             a->PerfHz != 0 ? (ULONG)(a->FlipCopyMaxTicks * 1000000ull / a->PerfHz) : 0,
+                             a->PreemptCalls, a->PreemptAnswered, (ULONG)a->PreemptPending);
+}
+
 NTSTATUS APIENTRY MwCollectDbgInfo(IN_CONST_HANDLE hAdapter, const DXGKARG_COLLECTDBGINFO *Arg)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)hAdapter;
 
     if (a->Csf != NULL && Arg->pBuffer != NULL && Arg->BufferSize > 0) {
         MwCsfDescribe(a->Csf, (PCHAR)Arg->pBuffer, Arg->BufferSize);
+        DescribeDisplay(a, Arg);
         return STATUS_SUCCESS;
     }
     if (Arg->pBuffer != NULL && Arg->BufferSize > 0)

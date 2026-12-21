@@ -1240,8 +1240,11 @@ void MwCsfDescribe(MW_CSF *c, PCHAR Buf, SIZE_T Size)
 {
     (void)RtlStringCbPrintfA(Buf, Size,
                              "maliwddm csf: state 0x%x submitted %u completed %u busy %ld jobs %u done %u "
-                             "failed %u timedout %u csfault %u mmufault %u resets %u/%u irqs %ld",
+                             "failed %u timedout %u csfault %u mmufault %u resets %u/%u irqs %ld "
+                             "hung %u fault 0x%x@0x%llx fatal %u 0x%x@0x%llx",
                              c->W.state, c->W.last_submitted, c->W.last_completed, c->Busy, c->W.jobs,
                              c->Dev.jobs_done, c->Dev.jobs_failed, c->Dev.jobs_timed_out, c->Dev.cs_faults,
-                             c->Dev.mmu_faults, c->W.resets_group, c->W.resets_full, c->Irqs);
+                             c->Dev.mmu_faults, c->W.resets_group, c->W.resets_full, c->Irqs, c->W.hung_seen,
+                             c->Dev.last_cs_fault, (ULONG64)c->Dev.last_cs_fault_info, c->Dev.cs_fatals,
+                             c->Dev.last_cs_fatal, (ULONG64)c->Dev.last_cs_fatal_info);
 }

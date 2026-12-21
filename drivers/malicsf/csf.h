@@ -300,6 +300,11 @@ struct csf_dev {
     u32 jobs_submitted, jobs_done, jobs_failed, jobs_timed_out;
     u32 sync_updates, oom_events, oom_grown, oom_refused, cs_faults, cs_fatals, mmu_faults;
     u32 groups_killed;
+    /* The last CS_FAULT and CS_FATAL: the exception (bits 7:0 the type,
+     * 31:8 its data) and its info (the instruction's address), for a TDR's
+     * dump (maliwddm csfgpu.c MwCsfDescribe); 0 none yet. */
+    u32 last_cs_fault, last_cs_fatal;
+    u64 last_cs_fault_info, last_cs_fatal_info;
     u32 slow_jobs;              /* jobs still running after CSF_SLOW_JOB_US */
     u32 doorbell_retries;       /* jobs the CS had not fetched after CSF_UNFETCHED_US: rung again */
 };
