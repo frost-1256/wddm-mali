@@ -93,8 +93,8 @@ Read at adapter start. Details in [HDMI-HPD.md](HDMI-HPD.md),
 | `HdmiMaxPixels` | 8294400 (3840x2160) | Size of the level 3 framebuffer; larger modes are not offered. 1280x720 to 4096x2304. When that much contiguous memory is not there at start, 2560x1600 (`Hpd_ReserveFellBack`). |
 | `HdmiScrambling` | 1 | Level 3: modes above 340 MHz TMDS (up to 600) with HDMI 2.0 scrambling, for a sink whose EDID has SCDC. 0: nothing above 340 MHz. |
 | `UsbcDp` | 0 | 1, on an HDMI boot with `HdmiHpd` 3: a monitor on USB-C (DisplayPort Alt Mode) as a second display. Needs the firmware option "USB-C DisplayPort (experimental)" too. RK3588: also as a third display next to the panel and HDMI (HdmiExtend). Board-tested on the RK3588 only. RK3588: 2 adds hot-plug with woa-rockchip's `rkusbcpd` (board-tested). [USBC-DP.md](USBC-DP.md). |
-| `HwCursor` | 0 | RK3576 and RK3588: 1 the VOP2 draws the mouse pointer ([CURSOR-GAMMA.md](CURSOR-GAMMA.md)); where it cannot, Windows draws it. Add 2: colour pointers are already premultiplied. Add 4: SetPointerPosition's X/Y is the hot spot. Add 8: pointer rows come bottom first. Not run on a board. |
-| `VopGamma` | 0 | RK3576 and RK3588: 1 gamma ramps (Night light, calibration, DXGI) go to the port's gamma LUT. 3: also on an RK3576 VP0 the firmware set up. Not run on a board. |
+| `HwCursor` | 0 | RK3576 and RK3588: 1 the VOP2 draws the mouse pointer ([CURSOR-GAMMA.md](CURSOR-GAMMA.md)); where it cannot, Windows draws it. Add 2: colour pointers are already premultiplied. Add 4: SetPointerPosition's X/Y is the hot spot. Add 8: pointer rows come bottom first. TaishanPi 4M: runs without errors, the look of the pointer not checked yet; not run on the RK3576. |
+| `VopGamma` | 0 | RK3576 and RK3588: 1 gamma ramps (Night light, calibration, DXGI) go to the port's gamma LUT. 3: also on an RK3576 VP0 the firmware set up. TaishanPi 4M: ramps load and reset without errors, the colours not checked yet; not run on the RK3576. |
 
 ### GPU clock, temperature, scheduling
 
@@ -122,7 +122,7 @@ Read at adapter start. Details in [G610-M4.md](G610-M4.md).
 |---|---|---|
 | `CsfGpu` | 1 | 0: the GPU stays off. The desktop is still copied to the screen; nothing renders. |
 | `CsfHangTest` | 0 | 1: allows `m5test csf hang`, the TDR test. Read at each request. |
-| `CsfIsolate` | 0 | 1: a GPU fault or hang restarts only the contexts of the process whose job was running; other apps and DWM keep their work. The engine reset keeps the firmware and fails over to a full adapter reset if the group does not stop. Not board-tested. |
+| `CsfIsolate` | 0 | 1: a GPU fault or hang restarts only the contexts of the process whose job was running; other apps and DWM keep their work. The engine reset keeps the firmware and fails over to a full adapter reset if the group does not stop. Board-tested on the TaishanPi 4M: FurMark kept running through three GPU hangs caused by another program. |
 | `IgnorePmu` | 0 | 1: start the GPU even when the PMU says PD_GPU is off. |
 | `G610Csg` | 0 | 1: dwm's work runs in a CS group of its own at a higher priority, everything else in the shared one (board-tested, recommended). 2: that, and preemption by suspending CS groups (set `EnablePreemption` 1 too): failed on the board, do not use. |
 | `GpuClkR88` | 750 | The GPU clock in MHz set before the MCU boots, at most 750 (CPLL / 2); up to 600 a GPLL division. 0 leaves the firmware's clock (and `GpuDvfs` off). With `GpuDvfs` it is the top step. Not set and no GPU temperature readable (the firmware did not start the TSADC): the firmware's clock stays (`GpuClkR88NoTemp` 1). A value set here applies even then. If the temperature stops reading later, the clock drops to 198 MHz (`GpuClkR88SensorLost` 1). |
