@@ -127,7 +127,7 @@ UMD environment variables, for tests:
 | AV1 Main, 8 bit | `b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a` | 1 | reference slot bug fixed (section 9), not rerun on the board; 21 streams checked off the board |
 | HEVC Main 10 (RK3588, `UmdVideo10Bit` 1) | `107af0e0-ef1a-4d19-aba8-67a163073d13` | 1 | P010 out; board 2026-12-21: FFmpeg d3d11va 1080p bit exact vs software, about 100 fps; Edge lists it, playback not checked |
 | VP9 profile 2 (RK3588, `UmdVideo10Bit` 1) | `a4c749ef-6ecf-48aa-8448-50a7a1165ff7` | 1 | P010 out; Edge lists it as hardware decode, playback not checked |
-| AV1 Main (RK3588, AV1 decoder; 10 bit with `UmdVideo10Bit` 1) | `b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a` | 1 | NV12 or P010 out, no zero copy; not run on the board through the UMD (vdpu383test on the board: 24 of 24 streams bit exact) |
+| AV1 Main (RK3588, AV1 decoder; 10 bit with `UmdVideo10Bit` 1) | `b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a` | 1 | NV12 or P010 out, no zero copy; board-tested on the TaishanPi 4M: ffmpeg d3d11va bit exact with dav1d at 8 and 10 bit, Edge plays both with D3D11VideoDecoder; vdpu383test 24 of 24 streams bit exact |
 | 10 bit on the RK3576 | | | not offered |
 | V4 video processor and plane views | | | CI on softpipe only; Edge 2026-11-26 showed wrong chroma through the plane views (CHROMIUM-VIDEO.md, C3) |
 
