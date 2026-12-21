@@ -134,6 +134,7 @@ void MwR88DvfsStart(MW_ADAPTER *A)
      * the firmware set covers (r88dvfs_calc.h). */
     D->N = MwDvBuildSteps(D->Pll[0], D->Pll[1], (unsigned long)MwClkRate(sel & 0xFFu, D->Pll),
                           MW_DV_FW_RAIL_UV, D->Steps);
+    MwDvThermInit(&D->Therm, D->N);
     MwLog(A, L"GpuDvfsSteps", D->N);
     for (ULONG i = 0; i < D->N; i++) {
         static const PCWSTR names[MW_DV_MAX_STEPS] = {
@@ -153,7 +154,6 @@ void MwR88DvfsStart(MW_ADAPTER *A)
     D->Cur = (ULONG)cur;
     D->CurHz = (ULONG)D->Steps[cur].Hz;
     D->Governor = D->Cur;
-    MwDvThermInit(&D->Therm, D->N);
     D->Guarded = A->TsadcVa != NULL;
     D->LastTick = D->LastTherm = D->LastTrace = KeQueryInterruptTime();
     D->LastBusy = MwCsfBusyTime(A->Csf);
