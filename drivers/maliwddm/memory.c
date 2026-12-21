@@ -269,9 +269,10 @@ static NTSTATUS NewAllocation(MW_ADAPTER *A, const MW_ALLOCATION_INFO *In, DXGK_
     alloc->Pitch = In->Pitch;
     alloc->Format = (D3DDDIFORMAT)In->Format;
     /* dxgkrnl's shared primary (MwGetStandardAllocationDriverData just
-     * noted its source and rate): the rate it is for. A UMD's private data
-     * never carries MW_ALLOC_SRC_* (the UMD does not set those bits; a
-     * stray one only picks a rate dxgkrnl gave that source). */
+     * noted its source and rate): the rate it is for. A primary the UMD
+     * creates carries its source too (MW_ALLOC_SRC_FLAGS): the rate dxgkrnl
+     * last gave that source's shared primary, which only the clone's
+     * source uses (dual_calc.h MwDescRefPick). */
     if ((In->Flags & MW_ALLOC_PRIMARY) && (In->Flags & MW_ALLOC_SRC_MASK) != 0) {
         ULONG id = ((In->Flags & MW_ALLOC_SRC_MASK) >> MW_ALLOC_SRC_SHIFT) - 1;
         if (id < MW_DUAL_SOURCES_MAX) {

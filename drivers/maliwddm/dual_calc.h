@@ -783,3 +783,40 @@ MW_HC_INLINE int MwRefSame(unsigned long long N1, unsigned long long D1, unsigne
 {
     return D1 != 0 && D2 != 0 && N1 * D2 == N2 * D1;
 }
+
+/* MwDualSourceOfId with the sources' committed refresh rates (Num / Den,
+ * N entries, 0 / 0 not known), for a primary the UMD created without its
+ * source (an older UMD): of several extra sources with the primary's size
+ * the first, when they all have one rate, since that rate is then the
+ * one DescribeAllocation must give whichever of them it is. Board
+ * 2026-12-21, the panel, HDMI and DP at 2560x1440 each in Extend: by size
+ * alone such a primary fell back to source 0, was described at the
+ * panel's rate, and DWM created, turned off and destroyed primaries of
+ * sources 1 and 2 (Per_PrimCreates 1200, Per2_VisOff and Per3_VisOff 590)
+ * until Windows gave up on the topology. *Ambig (may be NULL): set to 1
+ * when more than one extra source has the size. */
+MW_HC_INLINE unsigned MwDualSourceOfIdRef(unsigned IdPlus1, unsigned W, unsigned H, const MW_DUAL_SRCSIZE *S,
+                                          unsigned N, const mwh_u32 *Num, const mwh_u32 *Den, int *Ambig)
+{
+    unsigned first = 0, hits = 0, same = 1;
+
+    if (Ambig != 0)
+        *Ambig = 0;
+    if (IdPlus1 != 0)
+        return MwDualSourceOfId(IdPlus1, W, H, S, N);
+    if (S[0].Active && S[0].W == W && S[0].H == H)
+        return 0;
+    for (unsigned i = 1; i < N && i < MW_DUAL_SOURCES_MAX; i++)
+        if (S[i].Active && S[i].W == W && S[i].H == H) {
+            if (hits == 0)
+                first = i;
+            else if (!MwRefSame(Num[i], Den[i], Num[first], Den[first]))
+                same = 0;
+            hits++;
+        }
+    if (hits > 1 && Ambig != 0)
+        *Ambig = 1;
+    if (hits == 1 || (hits > 1 && same))
+        return first;
+    return 0;
+}

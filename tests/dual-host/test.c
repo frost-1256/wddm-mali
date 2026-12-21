@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../drivers/maliwddm/dual_calc.h"
+#include "../../include/maliwddm_abi.h"
 
 static int fails, checks;
 
@@ -645,6 +646,29 @@ static void test_panel_edid(void)
     CHECK(!MwPanelEdid(e, &p, w, h), "no clock: no EDID");
 }
 
+/* Board 2026-12-21: the panel (800x1280, 60 Hz), DP and HDMI at
+ * 2560x1440 each in Extend. A primary DWM created without its source (an
+ * older UMD) must still be one of sources 1 and 2, not the panel's 0. */
+static void test_source_of_id_ref(void)
+{
+    MW_DUAL_SRCSIZE s[3] = { { 1, 800, 1280 }, { 1, 2560, 1440 }, { 1, 2560, 1440 } };
+    mwh_u32 num[3] = { 60, 241500000u, 241500000u }, den[3] = { 1, 2720u * 1481u, 2720u * 1481u };
+    int amb = 0;
+
+    CHECK(MwDualSourceOfIdRef(0, 2560, 1440, s, 3, num, den, &amb) == 1 && amb == 1,
+          "two of the size at one rate: the first, ambiguous noted");
+    CHECK(MwDualSourceOfIdRef(3, 2560, 1440, s, 3, num, den, &amb) == 2 && amb == 0, "known: that source");
+    CHECK(MwDualSourceOfIdRef(0, 800, 1280, s, 3, num, den, &amb) == 0 && amb == 0, "the panel's size: 0");
+    num[2] = 148500000u, den[2] = 2200u * 1125u;
+    CHECK(MwDualSourceOfIdRef(0, 2560, 1440, s, 3, num, den, &amb) == 0 && amb == 1,
+          "two of the size at two rates: not known, 0 as before");
+    den[1] = den[2] = 0;
+    CHECK(MwDualSourceOfIdRef(0, 2560, 1440, s, 3, num, den, NULL) == 0, "rates not known: 0 as before");
+    s[2].Active = 0;
+    CHECK(MwDualSourceOfIdRef(0, 2560, 1440, s, 3, num, den, &amb) == 1 && amb == 0, "one of the size: that one");
+    CHECK(MW_ALLOC_SRC_FLAGS(2) == 3u << 8 && MW_ALLOC_SRC_FLAGS(15) == 0, "the UMD's source bits");
+}
+
 /* The RK3588 with the panel, HDMI and DP (UsbcDp next to HdmiExtend:
  * three targets, three sources), Win+P "Extend" as the board traced it on
  * 2026-12-21 (Dual_ComRing, oldest first: e9e00606 panel + DP, e9e00607
@@ -753,6 +777,7 @@ int main(void)
     test_desc_ref();
     test_panel_edid();
     test_three_extend();
+    test_source_of_id_ref();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

@@ -2285,7 +2285,7 @@ malikm_primary_create(void *hRTDevice, void *hRTResource, unsigned w, unsigned h
       HRESULT hr;
 
       pi.Version = MW_ABI_VERSION;
-      pi.Flags = MW_ALLOC_NOEXEC | MW_ALLOC_PRIMARY;
+      pi.Flags = MW_ALLOC_NOEXEC | MW_ALLOC_PRIMARY | MW_ALLOC_SRC_FLAGS(vidpn_source);
       pi.Width = w;
       pi.Height = h;
       pi.Pitch = w * 4;
@@ -3340,7 +3340,7 @@ wddm_drm(uint32_t nr, uint8_t *b, uint32_t size)
          D3DDDICB_ALLOCATE al = {0};
          HRESULT hr;
 
-         priv.pi.Flags = MW_ALLOC_NOEXEC | MW_ALLOC_PRIMARY;
+         priv.pi.Flags = MW_ALLOC_NOEXEC | MW_ALLOC_PRIMARY | MW_ALLOC_SRC_FLAGS(shared_next.vidpn_source);
          priv.pi.Width = shared_next.w;
          priv.pi.Height = shared_next.h;
          priv.pi.Pitch = shared_next.pitch;

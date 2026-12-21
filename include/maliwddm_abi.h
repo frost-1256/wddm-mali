@@ -33,10 +33,13 @@ typedef __int32 mw_s32;
 #define MW_ALLOC_CPU            0x8     /* with MW_ALLOC_CACHED: only the CPU reads and writes it
                                          * (dxgkrnl's shadow and staging surfaces), so nothing
                                          * has to be invalidated. Set by maliwddm alone. */
-/* Bits 8..11, set by maliwddm alone on the runtime's shared primary: its
- * VidPnSourceId + 1 (0: not known, as on a primary the UMD creates). */
+/* Bits 8..11 of a primary: its VidPnSourceId + 1, set by maliwddm on the
+ * runtime's shared primary and by the UMD on the primaries it creates
+ * (0: not known, as from an older UMD). Sources of the same size are told
+ * apart by it (hpd.c MwDualSourceOfAlloc). */
 #define MW_ALLOC_SRC_SHIFT      8
 #define MW_ALLOC_SRC_MASK       (0xFu << MW_ALLOC_SRC_SHIFT)
+#define MW_ALLOC_SRC_FLAGS(id)  ((unsigned)(id) < 0xFu ? ((unsigned)(id) + 1u) << MW_ALLOC_SRC_SHIFT : 0u)
 
 typedef struct _MW_ALLOCATION_INFO {
     mw_u32 Version;                     /* MW_ABI_VERSION */

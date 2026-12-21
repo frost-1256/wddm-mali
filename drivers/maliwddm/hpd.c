@@ -2987,7 +2987,10 @@ NTSTATUS MwDualVisibility(MW_ADAPTER *A, ULONG Src, BOOLEAN Visible)
     if (!Visible) {
         s->VisOffs++;
         if (MwHpdFbEnter(A)) {
-            if (s->FbVa != NULL && !A->Hdmi.Hold)
+            /* Only while it has a path: a pathless source's framebuffer
+             * is still its last target's, which may be the clone's now
+             * (HdmiDuplicate: CloneFb), and nothing shows it otherwise. */
+            if (s->Active && s->FbVa != NULL && !A->Hdmi.Hold)
                 RtlZeroMemory(s->FbVa, s->FbSize);
             MwScanXToFb(A, s);
             MwHpdFbLeave(A);
@@ -3009,7 +3012,9 @@ NTSTATUS MwDualVisibility(MW_ADAPTER *A, ULONG Src, BOOLEAN Visible)
 ULONG MwDualSourceOfAlloc(MW_ADAPTER *A, const MW_ALLOCATION *P)
 {
     MW_DUAL_SRCSIZE s[MW_DUAL_SOURCES_MAX];
-    ULONG id;
+    mwh_u32 num[MW_DUAL_SOURCES_MAX], den[MW_DUAL_SOURCES_MAX];
+    ULONG id, src;
+    int ambig = 0;
 
     if (!A->Hdmi.Extend || P == NULL)
         return 0;
@@ -3027,7 +3032,23 @@ ULONG MwDualSourceOfAlloc(MW_ADAPTER *A, const MW_ALLOCATION *P)
     id = (P->Flags & MW_ALLOC_SRC_MASK) >> MW_ALLOC_SRC_SHIFT;
     if (id != 0)
         id = MwSrcIn(A, id - 1) + 1;
-    return MwDualSourceOfId(id, P->Width, P->Height, s, A->Hdmi.Sources3 ? 3u : MW_DUAL_SOURCES);
+    num[0] = A->Hdmi.RefNum;
+    den[0] = A->Hdmi.RefDen;
+    num[1] = A->Hdmi.S2.RefNum;
+    den[1] = A->Hdmi.S2.RefDen;
+    num[2] = A->Hdmi.S3.RefNum;
+    den[2] = A->Hdmi.S3.RefDen;
+    src = MwDualSourceOfIdRef(id, P->Width, P->Height, s, A->Hdmi.Sources3 ? 3u : MW_DUAL_SOURCES, num, den, &ambig);
+    /* Per_SrcOfNoId: lookups (describe, present) of primaries without
+     * their source; Per_SrcOfAmbig: of those, more than one extra source
+     * had their size; Per_SrcOf0..2: the answers. */
+    if (id == 0)
+        InterlockedIncrement(&A->Hdmi.DescNoId);
+    if (ambig)
+        InterlockedIncrement(&A->Hdmi.DescAmbig);
+    if (src < MW_DUAL_SOURCES_MAX)
+        InterlockedIncrement(&A->Hdmi.DescBySrc[src]);
+    return src;
 }
 
 /* One extra source's copy, CopyLock held: the current primary scanned out
@@ -3116,6 +3137,11 @@ static void DualSnapshot(MW_ADAPTER *A)
     MwLog(A, L"Per2_Src0Target", A->PathActive ? H->ActiveTarget : 0xFFu);
     if (H->Sources3)
         DualSnapshotOne(A, &H->S3, L"Per3");
+    MwLog(A, L"Per_SrcOfNoId", (ULONG)H->DescNoId);
+    MwLog(A, L"Per_SrcOfAmbig", (ULONG)H->DescAmbig);
+    MwLog(A, L"Per_SrcOf0", (ULONG)H->DescBySrc[0]);
+    MwLog(A, L"Per_SrcOf1", (ULONG)H->DescBySrc[1]);
+    MwLog(A, L"Per_SrcOf2", (ULONG)H->DescBySrc[2]);
 }
 
 /* ---- HdmiDuplicate: Duplicate with the panel (RK3588) ----

@@ -371,6 +371,7 @@ typedef struct _MW_HDMI {
     ULONG IndConn[4], IndDisc[4];
     ULONG EnumFails;
     ULONG Sup3N, LastSup3W, LastSup3X;  /* Dual_Sup3* */
+    volatile LONG DescNoId, DescAmbig, DescBySrc[3];   /* Per_SrcOf* (MwDualSourceOfAlloc) */
     MW_SRC2 S2;
     /* RK3588 UsbcDp next to HdmiExtend (a DSI boot): source 2, DP's. With
      * Sources3 FALSE it is never used. */
