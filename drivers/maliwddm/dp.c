@@ -821,6 +821,7 @@ NTSTATUS MwDpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitc
     MwLog(A, L"Dp_Step", 7);
     Wr(H->Vop, MW_VP1_BASE + 0x00, r.DspCtrl);
     Wr(H->Vop, MW_VOP_CFG_DONE, MwCfgDone(1));
+    MwVxVpOn(A, 1, r.DspCtrl);          /* VopGamma's LUT and HwCursor's window back (vop2x.c) */
     Wr(H->Vop, MW_VOP_DP0_IF_CTRL, r.IfCtrl);
     MwLog(A, L"Dp_IfCtrl", r.IfCtrl);
     Wr(D->Ctl, MW_DP_GEN_INT, MW_DP_GEN_INT_VFIFO_OVF);
@@ -1302,6 +1303,7 @@ static NTSTATUS R88DpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, UL
     R88IfEn(A, MwR88IfEnDpOn(H->R88IfEn, R88D_VP));
     Wr(H->Vop, MW_VOP_CFG_DONE, MwCfgDone(R88D_VP));
     Ms(20);
+    MwVxVpOn(A, R88D_VP, r.DspCtrl);    /* VopGamma's LUT and HwCursor's window back (vop2x.c) */
     MwLog(A, L"Dp_Vp1Run", R88Vp1Frames(H));
 
     MwLog(A, L"Dp_Step", 5);

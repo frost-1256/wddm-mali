@@ -28,6 +28,7 @@
 #include "rk3568_calc.h"
 #include "rk3588_hdmi_calc.h"
 #include "rk3588_dp_calc.h"
+#include "vop2x_calc.h"
 
 /* The adapter's own power and ACPI target (video.h; dispmprt.h has it in newer WDKs). */
 #ifndef DISPLAY_ADAPTER_HW_ID
@@ -561,6 +562,48 @@ typedef struct {
     ULONG64 SubmitTick, DoneTick;
 } MW_SUB_REC;
 
+/* The VOP2 hardware cursor and gamma LUT (vop2x.c, vop2x_calc.h,
+ * docs/CURSOR-GAMMA.md), behind HwCursor and VopGamma (both 0 by
+ * default). Per driver source (MwSrcIn): its cursor and its ramp. Lock
+ * (after Hdmi.HwLock when both are held) guards all of it. */
+#define MW_VX_SOURCES   3u
+typedef struct _MW_VX_CUR {
+    BOOLEAN Shape;              /* a shape is in Buf, the hardware draws it */
+    BOOLEAN Visible;            /* SetPointerPosition's Visible */
+    BOOLEAN On;                 /* the window is on now */
+    BOOLEAN Pending;            /* a change waits for the hardware (a mode set had it) */
+    LONG X, Y, XHot, YHot;
+    ULONG Buf, Shown;           /* the buffer with the newest shape, the one the window reads */
+    ULONG Vp, Esmart, Prim, Layer; /* bound: port (0xFF none), cursor window, the primary's, the layer */
+    ULONG Ctrl;                 /* REGION0_CTRL without EN */
+    UINT ScrW, ScrH;
+    MW_CUR_PLACE Placed;
+} MW_VX_CUR;
+typedef struct _MW_VX_GAM {
+    BOOLEAN Want;               /* a ramp that is not the identity */
+    BOOLEAN Pending;
+    ULONG Vp;                   /* the port the LUT is on, 0xFF none */
+    ULONG Type;
+    ULONG Lut[MW_GAM_LEN];
+} MW_VX_GAM;
+typedef struct _MW_VX {
+    BOOLEAN Soc;                /* the RK3576's or the RK3588's VOP2 */
+    BOOLEAN BufMapped;          /* MwScanStart entered the buffers */
+    ULONG CurSetting, GamSetting;
+    PUCHAR BufVa;
+    PHYSICAL_ADDRESS BufPa;
+    SIZE_T BufBytes;
+    KMUTEX Lock;
+    MW_VX_CUR C[MW_VX_SOURCES];
+    MW_VX_GAM G[MW_VX_SOURCES];
+    ULONG WinOwner[4];          /* Esmart n: source + 1 using it for a cursor, 0 none */
+    ULONG WinUsed;              /* bit n: Esmart n has been a cursor window */
+    ULONG Base[3];              /* VP_DSP_CTRL the driver last wrote whole (MwVxVpOn) */
+    BOOLEAN BaseKnown[3];
+    ULONG LastNoWin, LastWhy, LastGam, DxgiPoints;
+    ULONG Binds, Moves, Shapes, Refused, Deferred, GamLoads, Ramps, VpOns, Commits;
+} MW_VX;
+
 struct _MW_ADAPTER {
     PDEVICE_OBJECT Pdo;
     DXGKRNL_INTERFACE Dxgk;
@@ -958,6 +1001,9 @@ struct _MW_ADAPTER {
     /* HDMI hot-plug, all of it behind HdmiHpd (hdmi.c, hpd.c). */
     MW_HDMI Hdmi;
 
+    /* HwCursor and VopGamma (vop2x.c). */
+    MW_VX Vx;
+
     /* Zero-copy decode (vdecexport.c): allocations exported to vdpu383.sys.
      * VdecOn while the callback object is registered (UmdVideo and
      * UmdVideoZeroCopy on). VdecLock guards the export list and each
@@ -1244,6 +1290,16 @@ ULONG MwHdmiVpRawStatus(MW_ADAPTER *A);
 /* rk356x.c: the RK3566/RK3568 display hardware (hdmi.c's functions when
  * A->Hdmi.R68). MwR68Settings decides R68 (from MwHpdSettings). */
 BOOLEAN MwR68Settings(MW_ADAPTER *A);
+/* vop2x.c: the VOP2 cursor and gamma LUT */
+void MwVxStart(MW_ADAPTER *A);
+void MwVxStop(MW_ADAPTER *A);
+void MwVxFree(MW_ADAPTER *A);
+void MwVxDriverCaps(MW_ADAPTER *A, DXGK_DRIVERCAPS *Caps);
+NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg);
+NTSTATUS MwVxSetPointerPosition(MW_ADAPTER *A, const DXGKARG_SETPOINTERPOSITION *Arg);
+void MwVxGammaPath(MW_ADAPTER *A, const D3DKMDT_VIDPN_PRESENT_PATH *P);
+void MwVxVpOn(MW_ADAPTER *A, ULONG Vp, ULONG DspCtrl);
+void MwVxCommitted(MW_ADAPTER *A);
 /* RK3588 (hdmi.c): MwR88Settings decides A->Hdmi.R88 from MwHpdSettings
  * (HdmiHpd 1 or more only); MwR88PortWanted and MwR88UsePort let the
  * poll thread move to the other HDMI port while nothing is connected;
