@@ -203,6 +203,20 @@ static void notemp(void)
           MwDvSensorStep(&se, 0) == 0, "after the drop, never again this start");
 }
 
+/* A drop for heat never raises the clock. */
+static void lowers(void)
+{
+    unsigned long pll[8] = { GPLL, CPLL };
+
+    CHECK(MwDvLowers(MwClkVal(1, 2), pll, 594000000ul), "750 to 594 lowers");
+    CHECK(!MwDvLowers(MwClkVal(0, 2), pll, 594000000ul), "594 to 594 does not");
+    CHECK(!MwDvLowers(MwClkVal(0, 6), pll, 594000000ul), "198 to 594 would raise it");
+    CHECK(MwDvLowers(MwClkVal(0, 3), pll, GPLL / 6) && !MwDvLowers(MwClkVal(0, 12), pll, GPLL / 6),
+          "the lowest step from 396, not from 99");
+    CHECK(!MwDvLowers(MwClkVal(1, 2) | 1u << 14, pll, 594000000ul), "the PVTPLL's rate is not known");
+    CHECK(!MwDvLowers(MwClkVal(4, 1), pll, 594000000ul), "nor SPLL's");
+}
+
 static void trace(void)
 {
     CHECK(!MwDvTraceDue(0, 0, 0, 60000), "nothing happened: no trace");
@@ -213,6 +227,7 @@ static void trace(void)
 
 int main(void)
 {
+    lowers();
     trace();
     notemp();
     volts();

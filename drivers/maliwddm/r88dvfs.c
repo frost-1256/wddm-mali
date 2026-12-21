@@ -64,7 +64,10 @@ static ULONG DvSel(MW_R88DVFS *D)
  * also leave the clock unguarded. */
 static void DvGiveBack(MW_ADAPTER *A)
 {
-    if (A->R88Cru != NULL && A->R88HotHz != 0 && A->R88HotDrops == 0)
+    /* Only from above the rate it drops to: a module that stops at 198 MHz
+     * would otherwise have the drop raise the clock at 85 C. */
+    if (A->R88Cru != NULL && A->R88HotHz != 0 && A->R88HotDrops == 0 && A->Dvfs.Cru != NULL &&
+        MwDvLowers(DvSel(&A->Dvfs), A->Dvfs.Pll, A->R88HotHz))
         InterlockedExchange(&A->R88High, 1);
 }
 
@@ -128,13 +131,13 @@ void MwR88DvfsStart(MW_ADAPTER *A)
         D->OffReason = DV_OFF_MAP;
         goto off;
     }
+    RtlZeroMemory(D->Pll, sizeof(D->Pll));
+    D->Pll[0] = A->R88GpllHz;
+    D->Pll[1] = A->R88CpllHz;
     /* The one-shot 85 C drop (ThermMonDpc) is this module's job now; no
      * DPC of it may still be writing. */
     InterlockedExchange(&A->R88High, 0);
     KeFlushQueuedDpcs();
-    RtlZeroMemory(D->Pll, sizeof(D->Pll));
-    D->Pll[0] = A->R88GpllHz;
-    D->Pll[1] = A->R88CpllHz;
     sel = DvSel(D);
     if (sel & DV_PVTPLL_SEL) {
         D->OffReason = DV_OFF_PVTPLL;
