@@ -16,9 +16,11 @@
 
 #include "lib/vdpu383_h264.h"
 
-/* \\.\VDPU383 */
+/* \\.\VDPU383; the RK3588's AV1 decoder (ip 981) is \\.\VPU981 */
 #define VDPU383_DOS_NAME        L"\\DosDevices\\VDPU383"
 #define VDPU383_USER_PATH       L"\\\\.\\VDPU383"
+#define VPU981_DOS_NAME         L"\\DosDevices\\VPU981"
+#define VPU981_USER_PATH        L"\\\\.\\VPU981"
 
 /* 2: buffers are mapped through the decoder's IOMMU (dma is an IO address),
  * VDPU383_RUN_MMU_FAULT, the IOMMU fields at the end of VDPU383_INFO. The
@@ -34,8 +36,14 @@
  * whose register file is another one (lib/vdpu381_h264.h); 0 from an
  * older driver means 383. Nothing else changes.
  * 6: a run without VDPU383_RUN_READBACK says where its time went in the
- * first words of VDPU383_RUN_OUT.regs (VDPU383_TIMING_*). */
-#define VDPU383_INTERFACE_VERSION   6
+ * first words of VDPU383_RUN_OUT.regs (VDPU383_TIMING_*).
+ * 7: ip 981, the RK3588's AV1 decoder (ACPI\RKCP0981, lib/vpu981_av1.h),
+ * opened as \\.\VPU981 (kernel \Device\VPU981), next to the VDPU381's
+ * \\.\VDPU383. Its regs[] are hardware registers 0..382 and, at index
+ * 383, register 394; irq and status of VDPU383_RUN_OUT are its interrupt
+ * register (1); mmu_status[0] and [1] its IOMMU's control and status
+ * words; link[] its registers 0..23; nothing else changes. */
+#define VDPU383_INTERFACE_VERSION   7
 
 #ifndef CTL_CODE
 #define CTL_CODE(t, f, m, a) (((t) << 16) | ((a) << 14) | ((f) << 2) | (m))
@@ -108,7 +116,7 @@ typedef struct VDPU383_INFO {
     unsigned int domain_switches;       /* IOMMU directory changes between sessions */
     unsigned int user_access;           /* Device Parameters UserAccess in force */
     /* version 5 */
-    unsigned int ip;                    /* 383: RK3576 VDPU383; 381: RK3588 VDPU381 (0: 383) */
+    unsigned int ip;                    /* 383: RK3576 VDPU383; 381: RK3588 VDPU381; 981: RK3588 AV1 (0: 383) */
     unsigned int reserved3[1];
 } VDPU383_INFO;
 

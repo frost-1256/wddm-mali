@@ -67,9 +67,13 @@ vdpu383.sys (`ACPI\RKCP0383\0\Device Parameters`): `UserAccess` 0, 1 or
 
 Firmware: enable "Video decoder (experimental)" (`ACPI\RKCP0381`, driven
 by vdpu383.sys, which reports `VDPU383_INFO.ip` 381). H.264, HEVC Main
-and VP9 profile 0 (no AV1, another block on the RK3588; VP9 from 32x32,
-smaller decoders are refused so the player decodes in software): the KMD
-limits `UmdVideoCodecs` to those three there. Defaults on the RK3588:
+and VP9 profile 0 (VP9 from 32x32, smaller decoders are refused so the
+player decodes in software). AV1: the RK3588's separate AV1 decoder,
+`ACPI\RKCP0981` under the same firmware option, vdpu383.sys ip 981
+(woa-rockchip 2744c52 or newer); vdec.c sends AV1 there through a second
+KMD session (`VDEC_KMD_VERSION_VPU981`, `\Device\VPU981`), no zero copy
+yet. The profile is offered only when that decoder answers; `UmdVideoAv1`
+0 takes it out of `UmdVideoCodecs`. Defaults on the RK3588:
 `UmdVideo` 2, `UmdReportFL11` 1, `UmdVideoZeroCopy` 1, `UmdVideoAsync` 1. With
 `UmdReportFL11` 1, `UmdVideo` 2 reaches the Chromium GPU process (Mesa
 patch 0105; before it Edge needed 3 on the RK3588). `UmdVideo` 3
@@ -123,7 +127,8 @@ UMD environment variables, for tests:
 | AV1 Main, 8 bit | `b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a` | 1 | reference slot bug fixed (section 9), not rerun on the board; 21 streams checked off the board |
 | HEVC Main 10 (RK3588, `UmdVideo10Bit` 1) | `107af0e0-ef1a-4d19-aba8-67a163073d13` | 1 | P010 out; board 2026-12-21: FFmpeg d3d11va 1080p bit exact vs software, about 100 fps; Edge lists it, playback not checked |
 | VP9 profile 2 (RK3588, `UmdVideo10Bit` 1) | `a4c749ef-6ecf-48aa-8448-50a7a1165ff7` | 1 | P010 out; Edge lists it as hardware decode, playback not checked |
-| 10 bit on the RK3576, AV1 10 bit | | | not offered |
+| AV1 Main (RK3588, AV1 decoder; 10 bit with `UmdVideo10Bit` 1) | `b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a` | 1 | NV12 or P010 out, no zero copy; not run on the board through the UMD (vdpu383test on the board: 24 of 24 streams bit exact) |
+| 10 bit on the RK3576 | | | not offered |
 | V4 video processor and plane views | | | CI on softpipe only; Edge 2026-11-26 showed wrong chroma through the plane views (CHROMIUM-VIDEO.md, C3) |
 
 The board results are from FFmpeg on the JLCLab (LCKFB) TaishanPi 3M, 2026-11-25.
@@ -142,7 +147,9 @@ row pitch (`v381_nv15_hor_stride`), and each picture is unpacked into the
 application's P010 texture on the CPU (`vdec_picture_to_p010`, Mesa patch
 0108). No zero copy. P010 textures have R16/R16G16 plane views and are
 video processor input. Elsewhere `CheckVideoDecoderFormat` refuses P010,
-so players decode 10-bit streams in software. Default stays 0.
+so players decode 10-bit streams in software. Default stays 0. AV1 on the
+RK3588's AV1 decoder needs no unpack: that decoder writes P010 into the
+decoder's own surfaces and each picture is copied (Mesa patch 0109).
 
 ## 4. Tests and CI
 

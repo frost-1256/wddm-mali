@@ -27,6 +27,7 @@
 
 typedef struct fk_buf {
     int used, import, dead;
+    unsigned dev;                       /* 0, or 981: the AV1 decoder's session */
     unsigned pid, handle;
     uint32_t dma, size;
     uint8_t *cpu;
@@ -48,6 +49,7 @@ static uint64_t next_token = 0x9000;
 static fk_counters cnt;
 
 static unsigned cur_pid;                /* the session a lookup is for */
+static unsigned cur_dev;
 
 /* vdpu383.sys V383AddrCheck for a session: its own buffers and imports */
 static unsigned lookup(void *ctx, unsigned addr)
@@ -56,7 +58,8 @@ static unsigned lookup(void *ctx, unsigned addr)
     (void)ctx;
     for (i = 0; i < FK_BUFS; i++) {
         const fk_buf *b = &bufs[i];
-        if (b->used && b->pid == cur_pid && addr >= b->dma && (uint64_t)addr < (uint64_t)b->dma + b->size)
+        if (b->used && b->pid == cur_pid && b->dev == cur_dev && addr >= b->dma &&
+            (uint64_t)addr < (uint64_t)b->dma + b->size)
             return b->dead ? V383_ADDR_DEAD : V383_ADDR_OK;
     }
     return V383_ADDR_BAD;
@@ -78,7 +81,7 @@ static fk_buf *find(unsigned pid, unsigned handle)
 {
     unsigned i;
     for (i = 0; i < FK_BUFS; i++)
-        if (bufs[i].used && bufs[i].pid == pid && bufs[i].handle == handle)
+        if (bufs[i].used && bufs[i].pid == pid && bufs[i].dev == cur_dev && bufs[i].handle == handle)
             return &bufs[i];
     return NULL;
 }
@@ -115,20 +118,32 @@ void fk_set_ip(unsigned ip)
     fk_ip = ip == 381 ? 381 : 383;
 }
 
+/* The RK3588's AV1 decoder (\Device\VPU981) behind VDEC_KMD_VERSION_VPU981. */
+static int fk_av1d;
+
+void fk_set_av1d(int on)
+{
+    fk_av1d = on;
+}
+
 /* One call of a vdpu383.sys session (driver.c) for process pid. */
-static long session_call(unsigned pid, VDEC_KMD_CALL *c)
+static long session_call(unsigned pid, unsigned dev, VDEC_KMD_CALL *c)
 {
     void *d = c->Data;
+    unsigned ip = dev == 981 ? 981u : fk_ip;
 
     cur_pid = pid;
+    cur_dev = dev;
     c->Returned = 0;
+    if (dev == 981 && !fk_av1d)
+        return ST_NOT_FOUND;            /* ZwCreateFile: no \Device\VPU981 */
     switch (c->Ioctl) {
     case IOCTL_VDPU383_GET_INFO: {
         VDPU383_INFO *o = (VDPU383_INFO *)d;
         memset(o, 0, sizeof(*o));
         o->interface_version = VDPU383_INTERFACE_VERSION;
         o->iommu = 1;
-        o->ip = fk_ip;
+        o->ip = ip;
         o->runs = cnt.runs;
         o->session_runs = cnt.runs;
         o->sessions = cnt.sessions;
@@ -149,6 +164,7 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
             return ST_NO_MEMORY;
         }
         b->pid = pid;
+        b->dev = dev;
         b->handle = ++next_handle;
         b->dma = next_dma;
         b->size = size;
@@ -178,6 +194,8 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
         VDPU383_IMPORT_OUT *o = (VDPU383_IMPORT_OUT *)d;
         fk_export_rec *x = find_export(in.token);
         fk_buf *b;
+        if (dev == 981)
+            return ST_NOT_SUPPORTED;    /* the UMD imports into the VDPU381's session only */
         /* maliwddm VdecCallback: no such export, another process's token,
          * imported already by another import, too few pages */
         if (!x || x->pid != pid)
@@ -223,12 +241,12 @@ static long session_call(unsigned pid, VDEC_KMD_CALL *c)
         v383_session_sanitize_run(in);
         if (fk_delay_us)
             usleep(fk_delay_us);
-        r = v38x_check_addrs(fk_ip, in->regs, in->write_mask, lookup, NULL, &bad);
+        r = v38x_check_addrs(ip, in->regs, in->write_mask, lookup, NULL, &bad);
         free(in);
         memset(o, 0, sizeof(*o));
         o->result = r;
         o->bad_reg = bad;
-        o->status = r == VDPU383_RUN_OK ? (fk_ip == 381 ? 0x0004u : V383_STA_FRAME_RDY) : 0;
+        o->status = r == VDPU383_RUN_OK ? (ip == 981 ? V981_INT_RDY : ip == 381 ? 0x0004u : V383_STA_FRAME_RDY) : 0;
         o->elapsed_us = r == VDPU383_RUN_OK ? 2200 : 0;
         /* interface 6: the driver's timing words */
         o->regs[VDPU383_TIMING_SETUP_US] = 20;
@@ -308,7 +326,7 @@ static long fk_escape_locked(void *ctx, int with_device, void *data, unsigned si
         sessions_of[p->pid] = 1;
         cnt.sessions++;
     }
-    st = session_call(p->pid, c);
+    st = session_call(p->pid, c->Version == VDEC_KMD_VERSION_VPU981 ? 981u : 0u, c);
     cnt.calls++;
     out->Status = (int)st;
     out->Returned = st == ST_SUCCESS && c->Returned <= c->OutSize ? c->Returned : 0;

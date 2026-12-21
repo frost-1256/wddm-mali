@@ -1653,16 +1653,18 @@ ULONG MwUmdVideo(MW_ADAPTER *A)
 }
 
 /* UmdVideoCodecs as the UMD gets it (MW_UMD_VIDEO_CODECS, 0 = all four):
- * on the VDPU381 at most H.264, HEVC Main and VP9, whatever is set. */
+ * on the RK3588 at most H.264, HEVC Main and VP9 (the VDPU381), and AV1
+ * (its separate AV1 decoder, vdpu383.sys's \Device\VPU981) unless
+ * UmdVideoAv1 is 0. The UMD offers AV1 only when that device answers
+ * (vdec_codec_available), so firmware without it costs nothing. */
 static ULONG UmdVideoCodecs(MW_ADAPTER *A)
 {
     ULONG c = MwSetting(A, L"UmdVideoCodecs", 0) & 0xFF;
 
-    /* The VDPU381 decodes H.264, HEVC Main and VP9 profile 0 (bits 0-2);
-     * AV1 is another block of the RK3588. A setting naming only AV1
-     * leaves H.264, as 0 would mean all four to the UMD. */
+    /* A setting that leaves nothing gives H.264, as 0 would mean all four
+     * to the UMD. */
     if (MwSocHas(A, MK_SOC_CAP_VDPU381)) {
-        c = (c ? c : 0xF) & 0x7;
+        c = (c ? c : 0xF) & (MwSetting(A, L"UmdVideoAv1", 1) ? 0xF : 0x7);
         if (!c)
             c = 1;
     }
@@ -1703,8 +1705,9 @@ static NTSTATUS UmdAdapterInfo(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *In
                    (MwUmdVideoZeroCopy(A) ? 0 : MW_UMD_VIDEO_NO_ZERO_COPY) |
                    (MwSetting(A, L"UmdVideoAsync", MwSocHas(A, MK_SOC_CAP_VDPU381) ? 1 : 0) == 1 ?
                     MW_UMD_VIDEO_ASYNC : 0) |
-                   /* 10 bit: the VDPU381's NV15 only; the RK3576's VDPU383
-                    * writes another layout the UMD does not unpack */
+                   /* 10 bit: the VDPU381's NV15 and the AV1 decoder's P010;
+                    * the RK3576's VDPU383 writes another layout the UMD
+                    * does not unpack */
                    (MwSocHas(A, MK_SOC_CAP_VDPU381) && MwSetting(A, L"UmdVideo10Bit", 0) == 1 ?
                     MW_UMD_VIDEO_10BIT : 0);
     u.DecodeNode = MW_UMD_NO_NODE;      /* no decode engine yet (U5) */

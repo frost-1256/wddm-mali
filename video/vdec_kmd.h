@@ -24,6 +24,11 @@
 #define MW_ESCAPE_VDEC_CALL     10
 
 #define VDEC_KMD_VERSION        1
+/* The same call to the RK3588's AV1 decoder (vdpu383.sys's \Device\VPU981,
+ * ip 981) instead of \Device\VDPU383: a second session of the device. A
+ * KMD that does not know it refuses the escape (VDEC_KMD_E_VERSION), and
+ * the UMD then offers no AV1 on the RK3588. */
+#define VDEC_KMD_VERSION_VPU981 2
 #define VDEC_KMD_MAGIC          0x33384456u     /* "VD83" */
 
 /* Ioctl 0: no call, maliwddm's counters (VDEC_KMD_COUNTERS in Data); the
@@ -89,7 +94,7 @@ V383_INLINE int vdec_kmd_check(VDEC_KMD_CALL *c, unsigned size, int have_device)
 
     if (size < sizeof(*c) || c->Code != MW_ESCAPE_VDEC_CALL)
         return VDEC_KMD_E_SIZE;
-    if (c->Version != VDEC_KMD_VERSION)
+    if (c->Version != VDEC_KMD_VERSION && c->Version != VDEC_KMD_VERSION_VPU981)
         return VDEC_KMD_E_VERSION;
     if (c->Ioctl == VDEC_KMD_PROBE)
         return VDEC_KMD_OK;

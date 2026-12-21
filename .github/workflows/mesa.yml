@@ -522,14 +522,17 @@ jobs:
             Remove-Item $log -ErrorAction SilentlyContinue
             $env:D3D10UMD_VDEC_REGLOG = $log
             # UmdVideo 2, with UmdAv1Synth in bit 16 when the line asks for it,
-            # UmdVideo10Bit in bit 22 for the 10-bit streams (HEVC Main 10 and
-            # VP9 profile 2 into P010, Mesa patch 0108).
+            # UmdVideo10Bit in bit 22 for the 10-bit streams (HEVC Main 10,
+            # VP9 profile 2 and AV1 10 bit into P010, Mesa patches 0108, 0109).
             $env:D3D10UMD_UMDVIDEO = if ($line -match '--av1-synth 1') { '65538' } elseif ($line -match '--ten-bit') { '4194306' } else { '2' }
-            # --ip 381: the RK3588's VDPU381 builders (the fake says so)
+            # --ip 381: the RK3588's VDPU381 builders (the fake says so);
+            # --ip 981: the same SoC with its AV1 decoder, which takes AV1
             if ($line -match '--ip 381') { $env:D3D10UMD_VDEC_FAKE_IP = '381' }
+            if ($line -match '--ip 981') { $env:D3D10UMD_VDEC_FAKE_IP = '381'; $env:D3D10UMD_VDEC_FAKE_AV1D = '1' }
             $c = Run-Exe $tag 'vdectest.exe' "`"$dll`" `"$((Resolve-Path tests\data\$($f[0])).Path)`" --fake"
             Remove-Item Env:D3D10UMD_VDEC_REGLOG
             Remove-Item Env:D3D10UMD_VDEC_FAKE_IP -ErrorAction SilentlyContinue
+            Remove-Item Env:D3D10UMD_VDEC_FAKE_AV1D -ErrorAction SilentlyContinue
             $md5 = if (Test-Path $log) { (Get-FileHash -Algorithm MD5 $log).Hash.ToLower() } else { 'none' }
             Write-Host "===== ${tag}: $($f[0]) $($f[3..9] -join ' '): register log md5 $md5, vdpu383test's $($f[2])"
             $codecRuns += [pscustomobject]@{ Tag = $tag; Stream = $f[0]; Frames = $f[1]; Want = $f[2]; Got = $md5; Exit = $c }
@@ -540,6 +543,11 @@ jobs:
           $p10_383 = Run-Exe 'probe10bit383' 'vdectest.exe' "`"$dll`" --probe"
           $env:D3D10UMD_VDEC_FAKE_IP = '381'
           $p10_381 = Run-Exe 'probe10bit381' 'vdectest.exe' "`"$dll`" --probe"
+          # 0109: with the RK3588's AV1 decoder there, AV1 Main too, listed
+          # once, NV12 and P010
+          $env:D3D10UMD_VDEC_FAKE_AV1D = '1'
+          $p10_981 = Run-Exe 'probe10bit981' 'vdectest.exe' "`"$dll`" --probe"
+          Remove-Item Env:D3D10UMD_VDEC_FAKE_AV1D
           Remove-Item Env:D3D10UMD_VDEC_FAKE_IP
           $env:D3D10UMD_UMDVIDEO = '2'
           # What Chromium's D3D11VideoDecoder would get from this device:
@@ -568,7 +576,7 @@ jobs:
           Remove-Item -Recurse -Force C:\mali\log
 
           $t = @{}
-          foreach ($k in 'off', 'noprofiles', 'vp', 'otherprocess', 'decode', 'decode381', 'decodeasync', 'srvasync', 'nodevice', 'srv', 'srvlate', 'srvzc0', 'srvcopy', 'srvcopylate', 'chrtex', 'probe10bit383', 'probe10bit381') { $t[$k] = (Get-Content "vdec-$k.txt" -ErrorAction SilentlyContinue) -join "`n" }
+          foreach ($k in 'off', 'noprofiles', 'vp', 'otherprocess', 'decode', 'decode381', 'decodeasync', 'srvasync', 'nodevice', 'srv', 'srvlate', 'srvzc0', 'srvcopy', 'srvcopylate', 'chrtex', 'probe10bit383', 'probe10bit381', 'probe10bit981') { $t[$k] = (Get-Content "vdec-$k.txt" -ErrorAction SilentlyContinue) -join "`n" }
           if ($off -eq 'hang' -or $off -eq 0) { throw "UmdVideo 0: a video device was created ($off)" }
           if ($t['off'] -match 'ID3D11VideoDevice: yes') { throw 'UmdVideo 0 offered a video device' }
           if ($noprof -ne 3 -or $t['noprofiles'] -notmatch 'ID3D11VideoDevice: yes' -or $t['noprofiles'] -notmatch 'decoder profiles: 0') { throw "UmdVideo 1: expected a video device with no profiles ($noprof)" }
@@ -594,9 +602,13 @@ jobs:
           $o = $t['probe10bit383']
           if ($p10_383 -ne 0 -or $o -notmatch 'decoder profiles: 4' -or $o -match 'P010 yes') { throw "UmdVideo10Bit on the VDPU383: expected the 4 8-bit profiles and no P010 ($p10_383)" }
           $o = $t['probe10bit381']
-          if ($p10_381 -ne 0 -or $o -notmatch 'decoder profiles: 6' -or $o -notmatch 'HEVC Main 10 NV12 no P010 yes' -or
+          # (no AV1 decoder: no AV1 profile, 0109)
+          if ($p10_381 -ne 0 -or $o -notmatch 'decoder profiles: 5' -or $o -match 'AV1 Main NV12' -or $o -notmatch 'HEVC Main 10 NV12 no P010 yes' -or
               $o -notmatch 'VP9 profile 2 NV12 no P010 yes' -or $o -notmatch 'HEVC Main NV12 yes P010 no' -or
               $o -notmatch 'P010 format support: 0x00000000 0x[0-9a-f]*[1-9a-f][0-9a-f]* decoder-output') { throw "UmdVideo10Bit on the VDPU381: expected HEVC Main 10 and VP9 profile 2 with P010 ($p10_381)" }
+          $o = $t['probe10bit981']
+          if ($p10_981 -ne 0 -or $o -notmatch 'decoder profiles: 6' -or $o -notmatch 'AV1 Main NV12 yes P010 yes' -or
+              $o -notmatch 'HEVC Main 10 NV12 no P010 yes') { throw "UmdVideo10Bit with the RK3588 AV1 decoder: expected AV1 Main once, NV12 and P010 ($p10_981)" }
           if ($codecRuns.Count -lt 4) { throw "expected 4 HEVC/VP9/AV1 runs from reglog.md5, got $($codecRuns.Count)" }
           foreach ($r in $codecRuns) {
             $out = (Get-Content "vdec-$($r.Tag).txt" -ErrorAction SilentlyContinue) -join "`n"
@@ -616,6 +628,7 @@ jobs:
             tests/data/testsrc-352x288-2tiles.av1.ivf
             tests/data/testsrc-176x144-main10.hevc
             tests/data/testsrc-176x144-p2.ivf
+            tests/data/testsrc-352x288-10bit.av1.ivf
             vdec-*.txt
             vdec-*.err
 

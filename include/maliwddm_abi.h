@@ -344,7 +344,9 @@ typedef struct _MW_UMD_ADAPTER_INFO {
 #define MW_UMD_VIDEO_ASYNC          (1u << 21)
 /* UmdVideo10Bit 1 (default 0; the RK3588 only, never set elsewhere): HEVC
  * Main 10 and VP9 profile 2 with P010 output on the VDPU381, the NV15
- * pictures unpacked into P010 by the UMD (video/vdec.c, Mesa patch 0108). */
+ * pictures unpacked into P010 by the UMD (video/vdec.c, Mesa patch 0108);
+ * AV1 Main with P010 output on the AV1 decoder, which writes P010 itself
+ * (Mesa patch 0109). */
 #define MW_UMD_VIDEO_10BIT          (1u << 22)
 
 /* MW_UMD_ADAPTER_INFO.Redirect. The files C:\mali\redirect and

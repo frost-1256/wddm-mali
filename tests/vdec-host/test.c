@@ -10,7 +10,7 @@
  * (vdpu383test-reglog.patch, README.md). `make run`.
  *
  *   vdec-host STREAM [--frames N] [--reglog-md5 MD5] [--av1-synth 0|1] [--log FILE] [--zero-copy]
- *             [--import-fail N] [--tex-rows-align N] [--kmd [--revoke-at N]] [--ip 381 [--ten-bit]]
+ *             [--import-fail N] [--tex-rows-align N] [--kmd [--revoke-at N]] [--ip 381|981 [--ten-bit]]
  *
  * --ten-bit (with --ip 381): a 10-bit decoder (vdec_options.ten_bit) for an
  * HEVC Main 10 or VP9 profile 2 stream. Every picture must come out as NV15
@@ -18,6 +18,10 @@
  * gives targets that must all be refused), and is checked through
  * vdec_picture_to_p010: the fake's pattern as P010 words. The RK3576's
  * VDPU383 (every run without --ip 381) must refuse 10-bit decoders.
+ * With --ip 981, an AV1 Main 10-bit stream: the AV1 decoder writes P010
+ * itself, so every picture must come out as VDEC_FMT_P010 at its rows
+ * (the picture's width 16-aligned, two bytes a sample, 64-aligned), the
+ * fake's pattern in its words.
  *
  * --zero-copy: every picture but every fourth is given a target, a slice of
  * one "texture array" of this test's (zero copy, vdec_set_target), laid out
@@ -185,7 +189,11 @@ static int decoded(unsigned slot, unsigned status, int rc, const vdec_picture *o
     CHECK(slot < MAX_SLOTS);
     CHECK(out->stride >= out->width && out->stride % 64 == 0);
     CHECK(out->luma_rows >= out->height);
-    if (ten_bit) {
+    if (ten_bit && g_codec == VDEC_CODEC_AV1) {
+        /* P010 in the AV1 decoder's own surface */
+        CHECK(out->format == VDEC_FMT_P010 && !out->in_target && out->data != NULL);
+        CHECK(out->stride == align_to(align_to(max_w, 16) * 2, 64));
+    } else if (ten_bit) {
         /* NV15 in the decoder's own surface, MPP's pitch: HEVC from the
          * picture's width aligned to 64, VP9 from the decoder's */
         CHECK(out->format == VDEC_FMT_NV15 && !out->in_target && out->data != NULL);
@@ -226,6 +234,23 @@ static void check_output(int slot, unsigned w, unsigned h)
         CHECK(k.runs >= pictures - (revoke_at ? 0u : 0u));
     }
     p = &last_pic[slot];
+    if (ten_bit && p->format == VDEC_FMT_P010) {
+        /* the frontend copies these rows as they are */
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+                bad += ((const uint16_t *)(const void *)(p->data + (size_t)y * p->stride))[x] !=
+                       (uint16_t)(vdec_fake_10(vdec_fake_luma(status_of[slot])) << 6);
+        for (y = 0; y < (h + 1) / 2; y++)
+            for (x = 0; x < (w + 1) / 2 * 2; x++)
+                bad += ((const uint16_t *)(const void *)(p->data + (size_t)(p->luma_rows + y) * p->stride))[x] !=
+                       (uint16_t)(vdec_fake_10((x & 1) ? vdec_fake_chroma_v((unsigned)slot)
+                                                       : vdec_fake_chroma((unsigned)slot)) << 6);
+        /* not NV15: nothing to unpack */
+        CHECK(vdec_picture_to_p010(p, (uint8_t *)(uintptr_t)p->data, p->stride, p->luma_rows, 2, 2) == -1);
+        CHECK(bad == 0);
+        outputs++;
+        return;
+    }
     if (ten_bit) {
         /* what the frontend does with a 10-bit picture: unpacked into the
          * application's P010 texture, here one with 32 rows and 64 bytes
@@ -511,7 +536,7 @@ static void kmd_attacks(void)
     CHECK(escape(&proc_a, 0, IOCTL_VDPU383_RUN, &in, sizeof(in), sizeof(VDPU383_RUN_OUT), &c) == (long)0xC000000D);
     memset(&c, 0, sizeof(c));
     c.Code = MW_ESCAPE_VDEC_CALL;
-    c.Version = 2;
+    c.Version = 3;            /* 1 and 2 (VDEC_KMD_VERSION_VPU981) are known */
     c.Ioctl = IOCTL_VDPU383_GET_INFO;
     c.OutSize = sizeof(VDPU383_INFO);
     CHECK(fk_escape(&proc_a, 1, &c, sizeof(c)) == (long)0xC000000D);
@@ -715,10 +740,14 @@ int main(int argc, char **argv)
         fk_set_run_delay_us(300);       /* so that pictures do queue up */
     }
     /* --ip 381: the RK3588's VDPU381, from the fake (without --kmd) or the
-     * fake driver's VDPU383_INFO.ip (with it) */
-    if (ip == 381)
+     * fake driver's VDPU383_INFO.ip (with it). --ip 981: the same, with
+     * its AV1 decoder there (\\.\VPU981), which takes the AV1 decoders */
+    if (ip == 381 || ip == 981)
         setenv("D3D10UMD_VDEC_FAKE_IP", "381", 1);
-    fk_set_ip(ip);
+    if (ip == 981)
+        setenv("D3D10UMD_VDEC_FAKE_AV1D", "1", 1);
+    fk_set_ip(ip == 981 ? 381 : ip);
+    fk_set_av1d(ip == 981);
     if (import_fail) {
         char v[16];
         snprintf(v, sizeof v, "%u", import_fail);
@@ -734,8 +763,9 @@ int main(int argc, char **argv)
             hevc_probe(data, n) ? VDEC_CODEC_HEVC : VDEC_CODEC_H264;
     g_codec = codec;
     opts.ten_bit = (unsigned)ten_bit;
-    /* 10-bit decoders: the VDPU381 only, HEVC and VP9 only */
-    CHECK(vdec_ten_bit_possible() == (ip == 381));
+    /* 10-bit decoders: the RK3588 only, HEVC and VP9 on the VDPU381, AV1
+     * when its AV1 decoder is there (--ip 981) */
+    CHECK(vdec_ten_bit_possible() == (ip == 381 || ip == 981));
     {
         static const vdec_codec cs[] = { VDEC_CODEC_H264, VDEC_CODEC_HEVC, VDEC_CODEC_VP9, VDEC_CODEC_AV1 };
         vdec_options o = opts;
@@ -745,7 +775,8 @@ int main(int argc, char **argv)
         o.ten_bit = 1;
         for (k = 0; k < 4; k++) {
             vdec *x = vdec_create(cs[k], 176, 144, &o, e, sizeof(e));
-            CHECK((x != NULL) == (ip == 381 && (cs[k] == VDEC_CODEC_HEVC || cs[k] == VDEC_CODEC_VP9)));
+            CHECK((x != NULL) == ((ip == 381 || ip == 981) && (cs[k] == VDEC_CODEC_HEVC || cs[k] == VDEC_CODEC_VP9 ||
+                                                               (cs[k] == VDEC_CODEC_AV1 && ip == 981))));
             if (!x)
                 printf("10-bit %u decoder refused (%s)\n", (unsigned)cs[k], e);
             vdec_destroy(x);
@@ -804,9 +835,15 @@ int main(int argc, char **argv)
         printf("async: %u pictures queued\n", st.async);
     CHECK(st.async == (async_mode && (codec == VDEC_CODEC_H264 || codec == VDEC_CODEC_HEVC) ? zc_in : 0u));
     /* the decoder the backend found, and on the VDPU381 no codec but H.264 */
-    CHECK(st.ip == ip);
+    CHECK(st.ip == (ip == 981 ? 381u : ip));
+    if (ip == 981) {
+        CHECK(vdec_codec_available(VDEC_CODEC_AV1) && vdec_codec_available(VDEC_CODEC_H264));
+        printf("RK3588 AV1 decoder: AV1 offered\n");
+    }
     if (ip == 381) {
-        /* no AV1 on the VDPU381, and no VP9 below 32x32 (V381_VP9_MIN_SIZE) */
+        /* no AV1 on the VDPU381 without the AV1 decoder, and no VP9 below
+         * 32x32 (V381_VP9_MIN_SIZE) */
+        CHECK(!vdec_codec_available(VDEC_CODEC_AV1));
         char e[160] = "";
         vdec *x = vdec_create(VDEC_CODEC_AV1, 176, 144, NULL, e, sizeof(e));
         CHECK(x == NULL);
