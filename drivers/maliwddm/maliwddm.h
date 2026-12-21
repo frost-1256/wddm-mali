@@ -454,6 +454,9 @@ typedef struct _MW_HDMI {
 
 typedef struct _MW_DEVICE {
     MW_ADAPTER *Adapter;
+    /* Made by dwm.exe: on a CSF Mali with G610Csg 1 or 2 its contexts'
+     * work goes to the high-priority group (csfgpu.h, docs/G610-M4.md). */
+    BOOLEAN HighPriority;
     /* The video decoder's session for this device (vdecproxy.c), opened at
      * its first MW_ESCAPE_VDEC_CALL; under the adapter's VdecSessGate. */
     struct _MW_VDEC_SESSION *Vdec;
@@ -641,6 +644,10 @@ struct _MW_ADAPTER {
      * behind csfgpu.h runs the GPU, not Gpu above (whose VA allocator alone
      * is used). NULL on a job-manager Mali, and while the GPU is off. */
     MW_CSF *Csf;
+    /* G610Csg (docs/G610-M4.md, StartDevice): 0 one CSG for everyone, 1 a
+     * second at a higher priority for dwm's contexts, 2 that and
+     * preemption by CSG suspend. */
+    ULONG CsfCsg;
 
     /* Submissions, shared with the ISR (DxgkCbSynchronizeExecution). */
     MW_SUBMISSION Queue[MW_QUEUE_DEPTH];

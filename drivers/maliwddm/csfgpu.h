@@ -40,6 +40,10 @@ typedef struct _MW_CSF_HOOKS {
      * bit 1 a full L2 and LSC clean and invalidate before every DMA buffer;
      * bit 2 the same after every aperture map and unmap. */
     ULONG FlushMode;
+    /* The setting G610Csg: 0 one CSG for every context (M4); 1 a second
+     * one at a higher CSG priority for the high-priority contexts (dwm);
+     * 2 that, and preemption by CSG SUSPEND. */
+    ULONG Csg;
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,
@@ -64,8 +68,9 @@ BOOLEAN MwCsfIsr(MW_CSF *C);
 void MwCsfDpc(MW_CSF *C);
 
 /* One DMA buffer: Cmds are MW_CSF_COMMANDs (maliwddm_abi.h), Count of them,
- * 0 for a buffer with no GPU work. Queued for the worker, in order. */
-NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Cmds, ULONG Count);
+ * 0 for a buffer with no GPU work. Queued for the worker, in order. Prio 1:
+ * from a high-priority context (dwm), for the high CSG with G610Csg. */
+NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, ULONG Prio, const void *Cmds, ULONG Count);
 ULONG MwCsfBusy(MW_CSF *C);
 
 /* The write probe (MW_CSF_OP_PROBE): Pte, RecPa and the job that stores

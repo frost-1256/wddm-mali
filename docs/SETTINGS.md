@@ -120,6 +120,7 @@ Read at adapter start. Details in [G610-M4.md](G610-M4.md).
 | `CsfGpu` | 1 | 0: the GPU stays off. The desktop is still copied to the screen; nothing renders. |
 | `CsfHangTest` | 0 | 1: allows `m5test csf hang`, the TDR test. Read at each request. |
 | `IgnorePmu` | 0 | 1: start the GPU even when the PMU says PD_GPU is off. |
+| `G610Csg` | 0 | 1: dwm's work runs in a CS group of its own at a higher priority, everything else in the shared one. Not board-tested. |
 
 ## Parameters (service key)
 

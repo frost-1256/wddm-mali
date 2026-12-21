@@ -26,21 +26,38 @@ struct csf_vm *csf_wddm_vm(struct csf_wddm *w)
     return w->file_open && w->vm_id ? csf_vm_get(&w->f, w->vm_id) : NULL;
 }
 
-static struct csf_group *wgroup(struct csf_wddm *w)
+static u32 *lane_handle(struct csf_wddm *w, u32 lane)
 {
-    return w->file_open && w->group ? w->f.groups[w->group - 1] : NULL;
+    return lane == CSF_WDDM_LANE_HIGH ? &w->high_group : &w->group;
 }
 
-static struct csf_queue *wqueue(struct csf_wddm *w)
+static struct csf_group *lgroup(struct csf_wddm *w, u32 lane)
 {
-    struct csf_group *g = wgroup(w);
+    u32 h = *lane_handle(w, lane);
+
+    return w->file_open && h ? w->f.groups[h - 1] : NULL;
+}
+
+static struct csf_queue *lqueue(struct csf_wddm *w, u32 lane)
+{
+    struct csf_group *g = lgroup(w, lane);
 
     return g ? g->queues[0] : NULL;
 }
 
+/* The normal lane's queue: the only one with G610Csg 0, and where the hang
+ * test and the probe run. */
+static struct csf_queue *wqueue(struct csf_wddm *w)
+{
+    return lqueue(w, CSF_WDDM_LANE_NORMAL);
+}
+
 /* One group, one queue with the largest ring, every core, MEDIUM priority:
- * what Mesa's gallium driver asks for itself (pan_csf.c), made once. */
-static int group_make(struct csf_wddm *w)
+ * what Mesa's gallium driver asks for itself (pan_csf.c), made once. The
+ * high lane's is the same at HIGH: panthor gives CSG slots their
+ * CSG_EP_REQ priority from the group's (tick_ctx_apply()), and the
+ * firmware hands the cores to the higher one first. */
+static int group_make(struct csf_wddm *w, u32 lane)
 {
     struct csf_dev *d = w->d;
     struct {
@@ -59,18 +76,31 @@ static int group_make(struct csf_wddm *w)
     m.a.max_compute_cores = (u8)CSF_MIN(shaders, 64u);
     m.a.max_fragment_cores = (u8)CSF_MIN(shaders, 64u);
     m.a.max_tiler_cores = (u8)CSF_MAX(CSF_MIN(tilers, 64u), 1u);
-    m.a.priority = 1;
+    m.a.priority = (u8)(lane == CSF_WDDM_LANE_HIGH ? CSF_GROUP_PRIORITY_HIGH : 1u);
     m.a.compute_core_mask = d->info.shader_present;
     m.a.fragment_core_mask = d->info.shader_present;
     m.a.tiler_core_mask = d->info.tiler_present;
     m.a.vm_id = w->vm_id;
     r = csf_group_create(d, &w->f, (u8 *)&m, sizeof(m));
     if (r) {
-        csf_log(d, "CsfWddmGroupCreate", (u32)r);
+        csf_log(d, lane == CSF_WDDM_LANE_HIGH ? "CsfWddmHighGroupCreate" : "CsfWddmGroupCreate", (u32)r);
         return r;
     }
-    w->group = m.a.group_handle;
+    *lane_handle(w, lane) = m.a.group_handle;
     return 0;
+}
+
+/* Every lane's group. Without the high lane's, everything goes on the
+ * normal lane, as with G610Csg 0. */
+static int groups_make(struct csf_wddm *w)
+{
+    int r = group_make(w, CSF_WDDM_LANE_NORMAL);
+
+    if (!r && w->lanes > 1 && group_make(w, CSF_WDDM_LANE_HIGH)) {
+        w->lanes = 1;
+        csf_log(w->d, "CsfWddmLanes", 1);
+    }
+    return r;
 }
 
 /* The kernel file, the VM (the default split: the user range is the lower
@@ -81,13 +111,14 @@ static int start(struct csf_wddm *w)
     s32 r;
 
     csf_file_open(w->d, &w->f);
+    w->f.kernel = 1;
     w->file_open = 1;
     memset(&a, 0, sizeof(a));
     r = csf_vm_create(w->d, &w->f, (u8 *)&a, sizeof(a));
     if (r)
         return r;
     w->vm_id = a.id;
-    return group_make(w);
+    return groups_make(w);
 }
 
 int csf_wddm_init(struct csf_wddm *w, struct csf_dev *d, const struct csf_os *os, const u8 *fw,
@@ -98,6 +129,7 @@ int csf_wddm_init(struct csf_wddm *w, struct csf_dev *d, const struct csf_os *os
     memset(w, 0, sizeof(*w));
     w->d = d;
     w->os = os;
+    w->lanes = 1;
     w->fw = fw;
     w->fw_size = fw_size;
     r = csf_init(d, os, fw, fw_size);
@@ -129,8 +161,41 @@ void csf_wddm_fini(struct csf_wddm *w)
     csf_free(w->d, w->maps);
     w->maps = NULL;
     w->nmaps = w->cap = 0;
-    w->group = w->vm_id = 0;
+    w->group = w->high_group = w->vm_id = 0;
     w->state = 0;
+}
+
+int csf_wddm_set_lanes(struct csf_wddm *w, u32 n)
+{
+    int r;
+
+    if (n < 1 || n > CSF_WDDM_LANES)
+        return -MK_EINVAL;
+    if (n == w->lanes)
+        return 0;
+    if (n == 1) {
+        if (w->count)
+            return -MK_EBUSY;
+        struct csf_group *g = lgroup(w, CSF_WDDM_LANE_HIGH);
+
+        if (g) {
+            csf_group_kill(w->d, g, 0, -MK_ECANCELED);
+            if (g->slot >= 0)
+                return -MK_EIO;
+            (void)csf_group_destroy(w->d, &w->f, w->high_group);
+        }
+        w->high_group = 0;
+        w->lanes = 1;
+        return 0;
+    }
+    if (!(w->state & CSF_WDDM_UP))
+        return -MK_ENODEV;
+    r = group_make(w, CSF_WDDM_LANE_HIGH);
+    if (r)
+        return r;
+    w->lanes = n;
+    csf_log(w->d, "CsfWddmLanes", n);
+    return 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -260,8 +325,15 @@ static u32 flush_id(struct csf_wddm *w)
 
 int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cmds, u32 n)
 {
-    u64 seq = w->last_seqno;
-    u32 i;
+    return csf_wddm_submit_prio(w, fence, 0, cmds, n);
+}
+
+int csf_wddm_submit_prio(struct csf_wddm *w, u32 fence, u32 prio, const struct csf_wddm_cmd *cmds, u32 n)
+{
+    u32 lane = prio && w->lanes > 1 ? CSF_WDDM_LANE_HIGH : CSF_WDDM_LANE_NORMAL;
+    struct csf_wddm_sub *e;
+    u64 seq = 0;
+    u32 i, h;
 
     if (w->count == CSF_WDDM_DEPTH)
         return -MK_EBUSY;
@@ -286,16 +358,17 @@ int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cm
             n = 0;
             break;
         }
+    h = *lane_handle(w, lane);
     for (i = 0; i < n; i++) {
         struct {
             struct csf_group_submit_args a;
             struct csf_queue_submit qs;
         } m;
-        struct csf_queue *q = wqueue(w);
+        struct csf_queue *q = lqueue(w, lane);
         s32 r = -MK_ENODEV;
 
         memset(&m, 0, sizeof(m));
-        m.a.group_handle = w->group;
+        m.a.group_handle = h;
         m.a.queue_submits.stride = sizeof(m.qs);
         m.a.queue_submits.count = 1;
         m.a.queue_submits.array = (u64)((u8 *)&m.qs - (u8 *)&m);
@@ -307,8 +380,10 @@ int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cm
             r = csf_group_submit(w->d, &w->f, (u8 *)&m, sizeof(m));
         }
         if (r == 0) {
-            seq = q->submitted;
+            if (seq != ~0ull)
+                seq = q->submitted;
             w->jobs++;
+            w->lane_jobs[lane]++;
         } else {
             /* The group has ended (or there is none): this never completes,
              * and neither does anything after it until the reset. */
@@ -317,37 +392,54 @@ int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cm
             seq = ~0ull;
         }
     }
-    w->last_seqno = seq;
-    w->q[(w->head + w->count) % CSF_WDDM_DEPTH].fence = fence;
-    w->q[(w->head + w->count) % CSF_WDDM_DEPTH].seqno = seq;
+    /* With no jobs it is done when the one before it is (fences complete in
+     * order), and after the hang test's or the probe's job. */
+    e = &w->q[(w->head + w->count) % CSF_WDDM_DEPTH];
+    e->fence = fence;
+    e->lane = (u8)lane;
+    e->seqno = seq;
+    e->pin = w->pin;
     w->count++;
     w->last_submitted = fence;
     w->submits++;
     return 0;
 }
 
+/* Every job of e has completed. */
+static int sub_done(struct csf_wddm *w, const struct csf_wddm_sub *e)
+{
+    struct csf_queue *q = lqueue(w, e->lane), *q0 = wqueue(w);
+
+    if (e->seqno && (!q || e->seqno > q->completed))
+        return 0;
+    if (e->pin && (!q0 || e->pin > q0->completed))
+        return 0;
+    return 1;
+}
+
 int csf_wddm_poll(struct csf_wddm *w, u32 *fence)
 {
-    struct csf_queue *q;
     struct csf_group *g;
     int any = 0;
+    u32 l;
 
     if (!(w->state & CSF_WDDM_UP))
         return 0;
     csf_service(w->d);
-    q = wqueue(w);
-    g = wgroup(w);
-    if (g && g->state && !(w->state & CSF_WDDM_HUNG)) {
-        w->state |= CSF_WDDM_HUNG;
-        w->hung_seen++;
-        csf_log(w->d, "CsfWddmHung", g->state);
+    for (l = 0; l < w->lanes; l++) {
+        g = lgroup(w, l);
+        if (g && g->state && !(w->state & CSF_WDDM_HUNG)) {
+            w->state |= CSF_WDDM_HUNG;
+            w->hung_seen++;
+            csf_log(w->d, l ? "CsfWddmHighHung" : "CsfWddmHung", g->state);
+        }
     }
     w->cs_faults_seen = w->d->cs_faults;
     w->mmu_faults_seen = w->d->mmu_faults;
     while (w->count) {
         const struct csf_wddm_sub *e = &w->q[w->head];
 
-        if (e->seqno && (!q || e->seqno > q->completed))
+        if (!sub_done(w, e))
             break;
         w->last_completed = e->fence;
         w->any_completed = 1;
@@ -426,7 +518,7 @@ int csf_wddm_hang(struct csf_wddm *w)
         return r;
     }
     /* Every submission from now on comes after it. */
-    w->last_seqno = wqueue(w)->submitted;
+    w->pin = wqueue(w)->submitted;
     w->hangs++;
     csf_log(w->d, "CsfWddmHangTest", w->hangs);
     return 0;
@@ -511,8 +603,8 @@ int csf_wddm_probe(struct csf_wddm *w, u64 va, u32 value, struct csf_wddm_probe 
     }
     w->probe_seqno = wqueue(w)->submitted;
     w->probe_value = value;
-    /* A DMA buffer with no jobs after this completes after it. */
-    w->last_seqno = w->probe_seqno;
+    /* A DMA buffer after this completes after it. */
+    w->pin = w->probe_seqno;
     w->probes++;
     return 0;
 }
@@ -544,7 +636,7 @@ static int full_reset(struct csf_wddm *w)
     }
     hang_free(w, NULL);
     probe_free(w, NULL);
-    w->group = w->vm_id = 0;
+    w->group = w->high_group = w->vm_id = 0;
     r = csf_init(d, w->os, w->fw, w->fw_size);
     if (!r)
         r = start(w);
@@ -564,40 +656,44 @@ static int full_reset(struct csf_wddm *w)
 int csf_wddm_reset(struct csf_wddm *w)
 {
     struct csf_dev *d = w->d;
-    struct csf_group *g;
     struct csf_vm *vm;
     int full = 0;
+    u32 l;
 
     w->count = 0;
     w->head = 0;
-    w->last_seqno = 0;
+    w->pin = 0;
     w->reset_gen++;
     if (!d || (w->state & CSF_WDDM_DEAD) || !(w->state & CSF_WDDM_UP))
         return d ? full_reset(w) : -MK_ENODEV;
-    g = wgroup(w);
-    if (g) {
-        /* Its jobs fail and the CSG is terminated (if the core has not done
-         * that already, at its own timeout or a fatal error). */
+    /* Every lane's jobs fail and its CSG is terminated (if the core has not
+     * done that already, at its own timeout or a fatal error). */
+    for (l = 0; l < w->lanes; l++) {
+        struct csf_group *g = lgroup(w, l);
+
+        if (!g)
+            continue;
         csf_group_kill(d, g, 0, -MK_ECANCELED);
-        if (g->slot >= 0) {
-            /* TERMINATE not acknowledged: the firmware may still be running
-             * the group, and the slot stays out of use. */
+        /* TERMINATE not acknowledged: the firmware may still be running
+         * the group, and the slot stays out of use. */
+        if (g->slot >= 0)
             full = 1;
-        } else {
-            (void)csf_group_destroy(d, &w->f, w->group);
-            w->group = 0;
-            hang_free(w, csf_wddm_vm(w));
-            probe_free(w, csf_wddm_vm(w));
-        }
     }
     if (!full) {
+        for (l = 0; l < w->lanes; l++)
+            if (*lane_handle(w, l)) {
+                (void)csf_group_destroy(d, &w->f, *lane_handle(w, l));
+                *lane_handle(w, l) = 0;
+            }
+        hang_free(w, csf_wddm_vm(w));
+        probe_free(w, csf_wddm_vm(w));
         /* An MMU fault made the VM unusable for its groups (malicsf's rule
          * for a process's VM); here it is everyone's, and the group that
          * faulted is gone. */
         vm = csf_wddm_vm(w);
         if (vm)
             vm->unusable = 0;
-        full = !vm || group_make(w) != 0;
+        full = !vm || groups_make(w) != 0;
     }
     if (full)
         return full_reset(w);

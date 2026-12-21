@@ -77,6 +77,11 @@ void MwCommandSettings(MW_ADAPTER *A)
     /* PresentGpuFlush (default 0): on a CSF Mali, clean the GPU's caches
      * before every flip copy (ShowPrimary; docs/G610-M4.md). */
     A->PresentGpuFlush = MwSetting(A, L"PresentGpuFlush", 0) != 0;
+    /* G610Csg (default 0): on a CSF Mali, 1 gives dwm's contexts a CSG of
+     * their own at a higher priority, 2 also preempts by suspending CSGs
+     * (docs/G610-M4.md). Changing it takes a restart of the adapter. */
+    v = MwSocHas(A, MK_SOC_CAP_CSF) ? MwSetting(A, L"G610Csg", 0) : 0;
+    A->CsfCsg = v > 2 ? 2 : v;
     A->SliceRead = TRUE;
 }
 
@@ -136,6 +141,29 @@ static void JobEnded(MW_ADAPTER *A, ULONG Flags, BOOLEAN ByPoll)
 
 /* ---- devices and contexts ---- */
 
+/* Exported by ntoskrnl, not declared in the WDK headers (probe.c). */
+NTKERNELAPI PCHAR PsGetProcessImageFileName(PEPROCESS Process);
+
+/* The calling process is dwm.exe (the image name, up to 15 characters). */
+static BOOLEAN IsDwm(void)
+{
+    static const CHAR want[] = "dwm.exe";
+    PCHAR img = PsGetProcessImageFileName(PsGetCurrentProcess());
+    ULONG i;
+
+    if (img == NULL)
+        return FALSE;
+    for (i = 0; i < sizeof(want); i++) {
+        CHAR c = img[i];
+
+        if (c >= 'A' && c <= 'Z')
+            c = (CHAR)(c - 'A' + 'a');
+        if (c != want[i])
+            return FALSE;
+    }
+    return TRUE;
+}
+
 NTSTATUS APIENTRY MwCreateDevice(IN_CONST_HANDLE hAdapter, DXGKARG_CREATEDEVICE *Arg)
 {
     MwBc("CreateDevice: flags 0x%08x (system device %u)", Arg->Flags.Value, (ULONG)Arg->Flags.SystemDevice);
@@ -144,6 +172,11 @@ NTSTATUS APIENTRY MwCreateDevice(IN_CONST_HANDLE hAdapter, DXGKARG_CREATEDEVICE 
     if (dev == NULL)
         return STATUS_NO_MEMORY;
     dev->Adapter = (MW_ADAPTER *)hAdapter;
+    /* dwm.exe composes the desktop: with G610Csg its work gets a CSG of
+     * higher priority, so that a heavy program does not hold it up.
+     * dxgkrnl (WDDM 2.0) tells the KMD no context priority; the process
+     * that makes the device is the caller (CreateDevice runs in it). */
+    dev->HighPriority = IsDwm();
     Arg->hDevice = dev;
     return STATUS_SUCCESS;
 }
@@ -1857,7 +1890,9 @@ static BOOLEAN SyncCsfSubmitted(PVOID Context)
 static NTSTATUS CsfSubmit(MW_ADAPTER *A, const MW_SUBMISSION *Sub)
 {
     MW_SYNC sync;
-    NTSTATUS st = MwCsfSubmit(A->Csf, Sub->FenceId, Sub->Commands, Sub->Count / 2);
+    /* dwm's contexts on the high lane (G610Csg); paging buffers have none. */
+    ULONG prio = Sub->Ctx != NULL && Sub->Ctx->Device->HighPriority ? 1 : 0;
+    NTSTATUS st = MwCsfSubmit(A->Csf, Sub->FenceId, prio, Sub->Commands, Sub->Count / 2);
 
     if (NT_SUCCESS(st)) {
         sync.A = A;
@@ -1933,6 +1968,8 @@ void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H)
     /* CsfRecover (default 1): csfgpu.h. StartDevice, PASSIVE_LEVEL. */
     H->Recover = MwSetting(A, L"CsfRecover", 1) != 0;
     H->FlushMode = MwSetting(A, L"CsfFlushMode", 1);
+    /* G610Csg (default 0): docs/G610-M4.md, csfgpu.h. */
+    H->Csg = A->CsfCsg;
 }
 
 NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMITCOMMAND *Arg)

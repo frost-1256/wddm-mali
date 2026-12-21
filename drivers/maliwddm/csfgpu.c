@@ -37,7 +37,7 @@ VOID MwDcClean(PVOID Va, SIZE_T Length);
 VOID MwDcCleanInvalidate(PVOID Va, SIZE_T Length);
 
 typedef struct {
-    ULONG Fence, Count;
+    ULONG Fence, Count, Prio;
     MW_CSF_COMMAND Cmds[MW_MAX_CSF_COMMANDS];
 } MW_CSF_IN;
 
@@ -91,6 +91,8 @@ struct _MW_CSF {
     volatile LONG StopTracer, TraceRunning;
     volatile LONG WantPublish, WantOwnerPublish;
     ULONG WorkMaxMs;                    /* the longest Work() round */
+    int LanesResult;                    /* csf_wddm_set_lanes at boot (G610Csg) */
+    ULONG HighSubmits;                  /* DMA buffers from high-priority contexts */
     ULONG PublishRounds;                /* of the 5 s trace */
 
     struct csf_os Os;
@@ -638,11 +640,11 @@ static void Work(MW_CSF *c)
         }
         if ((c->Hooks.FlushMode & 2) && n)
             (void)csf_gpu_flush(&c->Dev);
-        r = csf_wddm_submit(&c->W, in->Fence, cmds, n);
+        r = csf_wddm_submit_prio(&c->W, in->Fence, in->Prio, cmds, n);
         if (r == -MK_EINVAL) {
             /* Render checked them; still, the fence must come in order. */
             c->BadCommands++;
-            r = csf_wddm_submit(&c->W, in->Fence, NULL, 0);
+            r = csf_wddm_submit_prio(&c->W, in->Fence, in->Prio, NULL, 0);
         }
         if (r) {
             /* Cannot happen: Busy keeps the total under the depth. */
@@ -985,8 +987,15 @@ NTSTATUS MwCsfBoot(MW_CSF *c)
     OsLock(c);
     r = csf_wddm_init(&c->W, &c->Dev, &c->Os, c->Fw, c->FwSize);
     c->W.flush_mode = (c->Hooks.FlushMode & 1) ? CSF_WDDM_FLUSH_NO_SKIP : 0;
+    /* G610Csg: the high-priority lane's group. Without it (no slot, no
+     * memory) everything stays on the one group. */
+    if (!r && c->Hooks.Csg >= 1)
+        c->LanesResult = csf_wddm_set_lanes(&c->W, 2);
     OsUnlock(c);
     Log(c, L"CsfFlushMode", c->Hooks.FlushMode);
+    Log(c, L"G610Csg", c->Hooks.Csg);
+    if (c->Hooks.Csg >= 1)
+        Log(c, L"CsfLanesResult", (ULONG)c->LanesResult);
     Log(c, L"CsfInitResult", (ULONG)r);
     if (r) {
         MwCsfQuiesce(c);
@@ -1068,7 +1077,7 @@ ULONG64 MwCsfShaderPresent(const MW_CSF *c)
     return c != NULL ? c->Dev.info.shader_present : 0;
 }
 
-NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, const void *Cmds, ULONG Count)
+NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, ULONG Prio, const void *Cmds, ULONG Count)
 {
     KIRQL irql;
     MW_CSF_IN *e;
@@ -1083,6 +1092,9 @@ NTSTATUS MwCsfSubmit(MW_CSF *c, ULONG Fence, const void *Cmds, ULONG Count)
     e = &c->In[(c->InHead + c->InCount) % IN_DEPTH];
     e->Fence = Fence;
     e->Count = Count;
+    e->Prio = Prio != 0 ? 1u : 0u;
+    if (Prio != 0)
+        c->HighSubmits++;
     if (Count != 0)
         RtlCopyMemory(e->Cmds, Cmds, Count * sizeof(MW_CSF_COMMAND));
     c->InCount++;
@@ -1234,6 +1246,9 @@ static void PublishNow(MW_CSF *c)
     Log(c, L"CsfOomRefused", d->oom_refused);
     Log(c, L"CsfWorkMaxMs", c->WorkMaxMs);
     Log(c, L"CsfTraceDropped", c->TraceDropped);
+    Log(c, L"CsfLanes", w->lanes);
+    Log(c, L"CsfHighSubmits", c->HighSubmits);
+    Log(c, L"CsfLaneJobsHigh", w->lane_jobs[CSF_WDDM_LANE_HIGH]);
 }
 
 void MwCsfDescribe(MW_CSF *c, PCHAR Buf, SIZE_T Size)

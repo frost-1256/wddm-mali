@@ -4,8 +4,9 @@
  * docs/G610-M4.md). The WDDM driver for the Mali-G610 drives the malicsf
  * core (csf_*.c) as a client of its own: one kernel file, one VM for every
  * process (WDDM 2.0 physical mode, as on the G52), one group with one queue
- * in one CSG slot. dxgkrnl orders the submissions; this keeps them in that
- * order and says which fence is done.
+ * in one CSG slot (or two, one per lane: csf_wddm_set_lanes). dxgkrnl
+ * orders the submissions; this keeps them in that order and says which
+ * fence is done.
  *
  *  - Allocations: maliwddm reserves each allocation's VA when it is created
  *    and maps its pages there when VidMm makes it resident
@@ -44,9 +45,20 @@ struct csf_wddm_cmd {
     u32 gen;                    /* reset_gen + 1 when the UMD context was made; 0: any */
 };
 
+/* Lanes (the setting G610Csg, docs/G610-M4.md): with one, every context
+ * shares one group, as in M4. With two, the high-priority contexts (dwm)
+ * have a group of their own, at a higher CSG priority, beside everyone
+ * else's; the firmware gives the higher one the cores first. dxgkrnl's
+ * fences stay in order across both. */
+#define CSF_WDDM_LANES          2
+#define CSF_WDDM_LANE_NORMAL    0
+#define CSF_WDDM_LANE_HIGH      1
+
 struct csf_wddm_sub {
     u32 fence;
-    u64 seqno;                  /* the queue's seqno of its last job; 0: needs nothing */
+    u8 lane;
+    u64 seqno;                  /* the lane queue's seqno of its last job; 0: needs nothing */
+    u64 pin;                    /* the normal lane's seqno it also waits for (hang test, probe); 0: none */
 };
 
 struct csf_wddm_map {
@@ -67,12 +79,14 @@ struct csf_wddm {
     usize fw_size;
     struct csf_file f;
     int file_open;
-    u32 vm_id, group;
+    u32 vm_id, group;           /* group: the normal lane's */
+    u32 high_group;             /* the high lane's, 0 with one lane */
+    u32 lanes;                  /* 1 or 2: csf_wddm_set_lanes */
     u32 state;
 
     struct csf_wddm_sub q[CSF_WDDM_DEPTH];
     u32 head, count;
-    u64 last_seqno;             /* of the newest job, 0 since the last reset */
+    u64 pin;                    /* the normal lane's seqno every later fence waits for, 0 since the last reset */
     u32 last_submitted, last_completed;
     int any_completed;
 
@@ -91,6 +105,7 @@ struct csf_wddm {
     u32 cs_faults_seen, mmu_faults_seen, hangs, probes;
     u32 stale;                  /* DMA buffers not run: built before the last reset */
     u32 recoveries;             /* groups replaced by csf_wddm_recover, without a TDR */
+    u32 lane_jobs[CSF_WDDM_LANES];
     /* CSF_WDDM_FLUSH_*: set by the caller after csf_wddm_init. */
     u32 flush_mode;
 };
@@ -113,6 +128,11 @@ int csf_wddm_init(struct csf_wddm *w, struct csf_dev *d, const struct csf_os *os
                   usize fw_size);
 void csf_wddm_fini(struct csf_wddm *w);
 
+/* Two lanes (n 2) or one (n 1). With two, the high lane's group is made
+ * now (and again at every reset). 0, or the errno of the group: the
+ * backend stays at one lane. */
+int csf_wddm_set_lanes(struct csf_wddm *w, u32 n);
+
 /* The VM the allocations go into, for its user range. */
 struct csf_vm *csf_wddm_vm(struct csf_wddm *w);
 
@@ -128,6 +148,9 @@ void csf_wddm_unmap(struct csf_wddm *w, u64 va);
  * gen is from before the last reset runs nothing (stale): its UMD context
  * is being made again, and its tiler heap may be gone. */
 int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cmds, u32 n);
+/* The same, from a context of the given priority: 0 normal, 1 high (on the
+ * high lane when there are two). */
+int csf_wddm_submit_prio(struct csf_wddm *w, u32 fence, u32 prio, const struct csf_wddm_cmd *cmds, u32 n);
 
 /* Interrupts and timeouts: csf_service, then the submissions that are done.
  * 1 and *fence (the newest done) if any completed since the last call. */
