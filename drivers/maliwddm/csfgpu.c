@@ -1418,6 +1418,16 @@ static void PublishNow(MW_CSF *c)
         Log(c, L"CsfPreemptResumes", w->preempt_resumes);
         Log(c, L"CsfPreemptMaxUs", w->preempt_max_us);
         Log(c, L"CsfPreemptAtIdle", c->PreemptAtIdle);
+        Log(c, L"CsfPreemptGiveUpTimeout", w->preempt_giveup[CSF_WDDM_GIVEUP_TIMEOUT]);
+        Log(c, L"CsfPreemptGiveUpMismatch", w->preempt_giveup[CSF_WDDM_GIVEUP_MISMATCH]);
+        Log(c, L"CsfPreemptGiveUpGone", w->preempt_giveup[CSF_WDDM_GIVEUP_GONE]);
+        Log(c, L"CsfPreemptGiveUpOverflow", w->preempt_giveup[CSF_WDDM_GIVEUP_OVERFLOW]);
+        Log(c, L"CsfPreemptExpiredDone", w->preempt_expired_done);
+        Log(c, L"CsfPreemptDropped", w->preempt_dropped);
+        Log(c, L"CsfPreemptLaneEnds", w->preempt_lane_ends);
+        Log(c, L"CsfPreemptJobless", w->preempt_jobless);
+        Log(c, L"CsfPreemptResubmitMaxUs", w->preempt_resubmit_max_us);
+        Log(c, L"CsfPreemptParked", w->npre);
     }
 }
 

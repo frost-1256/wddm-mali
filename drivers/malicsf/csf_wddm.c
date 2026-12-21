@@ -554,13 +554,74 @@ static void pre_drop(struct csf_wddm *w, u32 k)
     w->npre--;
 }
 
-/* Handed-back buffers that will not come again: their jobs stay in the
- * ring and run when the lane resumes. */
-static void pre_orphan(struct csf_wddm *w, u32 k)
+/* Its jobs have all completed (or it has none): nothing of it is left in
+ * a ring, and parking it holds nothing up. */
+static int pre_done(struct csf_wddm *w, const struct csf_wddm_pre *p)
 {
+    struct csf_queue *q = lqueue(w, p->lane);
+
+    return p->seqno == 0 || (p->seqno != ~0ull && q && p->seqno <= q->completed);
+}
+
+/*
+ * A handed-back buffer that will not come again as it was (CSF_WDDM_GIVEUP_*).
+ * Done: forgotten. Not done: its jobs are still in the suspended ring, and
+ * dxgkrnl counts it off the GPU. Letting the lane run them was the board's
+ * failure with G610Csg 2 (2026-12-22, 444 given up): a buffer run outside
+ * dxgkrnl's control runs on memory VidMm may have paged out (an MMU
+ * translation fault on a write into the allocation range) and, once
+ * dxgkrnl does submit it again, runs a second time (a tiler pass again on
+ * its context's heap: OOM growth, then a CS fatal). So the lane's group is
+ * ended instead (lanes_end): its jobs never run, the recovery makes the
+ * group again, and every buffer of it comes again and runs from the start.
+ */
+static void pre_give_up(struct csf_wddm *w, u32 k, u32 why)
+{
+    if (pre_done(w, &w->pre[k])) {
+        w->preempt_expired_done++;
+    } else {
+        w->lane_end |= 1u << w->pre[k].lane;
+        w->preempt_giveup[why]++;
+        if (w->preempt_orphans++ < 16 || !(w->preempt_orphans & (w->preempt_orphans - 1)))
+            csf_log(w->d, "CsfPreemptOrphans", w->preempt_orphans);
+    }
     pre_drop(w, k);
-    if (w->preempt_orphans++ < 16 || !(w->preempt_orphans & (w->preempt_orphans - 1)))
-        csf_log(w->d, "CsfPreemptOrphans", w->preempt_orphans);
+}
+
+/* The lanes a give-up marked: their groups end (the worker's recovery or
+ * the TDR take it from there). What they still park: done ones stay to be
+ * matched (with nothing to wait for), the others go and run from the
+ * start when they come again. */
+static void lanes_end(struct csf_wddm *w)
+{
+    u32 l, k;
+
+    for (l = 0; l < w->lanes; l++) {
+        struct csf_group *g;
+
+        if (!(w->lane_end & (1u << l)))
+            continue;
+        g = lgroup(w, l);
+        for (k = 0; k < w->npre;) {
+            struct csf_wddm_pre *p = &w->pre[k];
+
+            if (p->lane != l) {
+                k++;
+            } else if (pre_done(w, p)) {
+                p->seqno = p->first = p->pin = 0;
+                k++;
+            } else {
+                pre_drop(w, k);
+                w->preempt_dropped++;
+            }
+        }
+        if (g && !g->state) {
+            csf_group_kill(w->d, g, CSF_GROUP_STATE_TIMEDOUT, -MK_ECANCELED);
+            w->preempt_lane_ends++;
+            csf_log(w->d, "CsfPreemptLaneEnds", w->preempt_lane_ends);
+        }
+    }
+    w->lane_end = 0;
 }
 
 static u32 pre_find(const struct csf_wddm *w, const void *ctx)
@@ -584,24 +645,39 @@ static void lanes_resume(struct csf_wddm *w)
     if (!w->preempt || !(w->state & CSF_WDDM_UP))
         return;
     now = csf_now_us(w->d);
-    for (k = 0; k < w->npre;)
-        if (now - w->pre[k].at_us > CSF_WDDM_PRE_MAX_US)
-            pre_orphan(w, k);
+    for (k = 0; k < w->npre;) {
+        u64 age = now - w->pre[k].at_us;
+
+        if (pre_done(w, &w->pre[k]) ? age > CSF_WDDM_PRE_DONE_MAX_US : age > CSF_WDDM_PRE_MAX_US)
+            pre_give_up(w, k, CSF_WDDM_GIVEUP_TIMEOUT);
         else
             k++;
+    }
+    lanes_end(w);
     for (l = 0; l < w->lanes; l++) {
         struct csf_group *g = lgroup(w, l);
 
         if (!g || !g->suspended)
             continue;
-        for (k = 0; k < w->npre && w->pre[k].lane != l; k++)
+        for (k = 0; k < w->npre && (w->pre[k].lane != l || pre_done(w, &w->pre[k])); k++)
             ;
         if (k < w->npre)
             continue;
         r = csf_group_resume(w->d, g);
         if (r == 0) {
             w->preempt_resumes++;
-        } else if (r != -MK_EBUSY) {
+            w->resume_busy_since[l] = 0;
+        } else if (r == -MK_EBUSY) {
+            /* No free slot: not for ever. Its queued work must finish or
+             * be recovered, or nothing after it completes. */
+            if (!w->resume_busy_since[l])
+                w->resume_busy_since[l] = now;
+            else if (now - w->resume_busy_since[l] > CSF_WDDM_PRE_MAX_US) {
+                w->resume_busy_since[l] = 0;
+                w->lane_end |= 1u << l;
+                lanes_end(w);
+            }
+        } else {
             /* Ended (CsgResumeFailed): the next poll finds it HUNG. */
             w->preempt_resume_fails++;
             csf_log(w->d, "CsfPreemptResumeFails", w->preempt_resume_fails);
@@ -650,11 +726,19 @@ int csf_wddm_preempt(struct csf_wddm *w)
     /* Room for what is handed back now: the oldest of an earlier
      * preemption still not submitted again go first. */
     while (w->npre && w->npre + w->count > CSF_WDDM_DEPTH)
-        pre_orphan(w, 0);
+        pre_give_up(w, 0, CSF_WDDM_GIVEUP_OVERFLOW);
     n = w->count;
     for (i = 0; i < n; i++) {
         const struct csf_wddm_sub *e = &w->q[(w->head + i) % CSF_WDDM_DEPTH];
-        struct csf_wddm_pre *p = &w->pre[w->npre++];
+        struct csf_wddm_pre *p;
+
+        /* No jobs (a present, a paging buffer): nothing to keep. When it
+         * comes again it is a new one with no jobs, which is the same. */
+        if (e->seqno == 0) {
+            w->preempt_jobless++;
+            continue;
+        }
+        p = &w->pre[w->npre++];
 
         p->ctx = e->ctx;
         p->sig = e->sig;
@@ -684,7 +768,7 @@ void csf_wddm_context_gone(struct csf_wddm *w, const void *ctx)
     if (!ctx)
         return;
     while ((k = pre_find(w, ctx)) < w->npre)
-        pre_orphan(w, k);
+        pre_give_up(w, k, CSF_WDDM_GIVEUP_GONE);
     lanes_resume(w);
 }
 
@@ -717,6 +801,12 @@ int csf_wddm_submit_full(struct csf_wddm *w, u32 fence, u32 prio, const void *ow
      * handed back will not come again as they were. */
     if (w->npre && (i = pre_find(w, ctx)) < w->npre) {
         if (w->pre[i].sig == sig) {
+            u64 us = csf_now_us(w->d) - w->pre[i].at_us;
+
+            if (us > w->preempt_resubmit_max_us) {
+                w->preempt_resubmit_max_us = (u32)CSF_MIN(us, 0xffffffffull);
+                csf_log(w->d, "CsfPreemptResubmitMaxUs", w->preempt_resubmit_max_us);
+            }
             e->lane = w->pre[i].lane;
             e->seqno = w->pre[i].seqno;
             e->first = w->pre[i].first;
@@ -730,7 +820,8 @@ int csf_wddm_submit_full(struct csf_wddm *w, u32 fence, u32 prio, const void *ow
             return 0;
         }
         while ((i = pre_find(w, ctx)) < w->npre)
-            pre_orphan(w, i);
+            pre_give_up(w, i, CSF_WDDM_GIVEUP_MISMATCH);
+        lanes_end(w);
     }
     e->lane = (u8)(prio && w->lanes > 1 ? CSF_WDDM_LANE_HIGH : CSF_WDDM_LANE_NORMAL);
     sub_run(w, e);
@@ -762,6 +853,8 @@ int csf_wddm_poll(struct csf_wddm *w, u32 *fence)
     if (!(w->state & CSF_WDDM_UP))
         return 0;
     csf_service(w->d);
+    /* First: a give-up may end a lane, and this round should see it. */
+    lanes_resume(w);
     for (l = 0; l < w->lanes; l++) {
         g = lgroup(w, l);
         if (g && g->state && !(w->state & CSF_WDDM_HUNG)) {
@@ -772,7 +865,6 @@ int csf_wddm_poll(struct csf_wddm *w, u32 *fence)
     }
     w->cs_faults_seen = w->d->cs_faults;
     w->mmu_faults_seen = w->d->mmu_faults;
-    lanes_resume(w);
     while (w->count) {
         const struct csf_wddm_sub *e = &w->q[w->head];
 
@@ -1056,6 +1148,17 @@ static int group_renew(struct csf_wddm *w, u32 lane)
     struct csf_vm *vm;
     u32 k;
 
+    /* Before the group goes: which of its parked buffers had finished. */
+    for (k = 0; k < w->npre;)
+        if (w->pre[k].lane != lane) {
+            k++;
+        } else if (g && w->pre[k].seqno != ~0ull && w->pre[k].seqno <= g->queues[0]->completed) {
+            /* Done before the group ended: still to be matched, nothing to wait for. */
+            w->pre[k].seqno = w->pre[k].first = w->pre[k].pin = 0;
+            k++;
+        } else {
+            pre_drop(w, k);
+        }
     if (g) {
         csf_group_kill(d, g, 0, -MK_ECANCELED);
         if (g->slot >= 0)
@@ -1067,11 +1170,6 @@ static int group_renew(struct csf_wddm *w, u32 lane)
             probe_free(w, csf_wddm_vm(w));
         }
     }
-    for (k = 0; k < w->npre;)
-        if (w->pre[k].lane == lane)
-            pre_drop(w, k);
-        else
-            k++;
     if (lane == CSF_WDDM_LANE_NORMAL) {
         /* The pins name the old queue's seqnos. */
         w->pin = 0;

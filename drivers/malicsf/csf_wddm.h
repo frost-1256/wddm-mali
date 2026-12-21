@@ -79,10 +79,19 @@ struct csf_wddm_pre {
     u64 at_us;                  /* when it was handed back */
 };
 
-/* A handed-back buffer not submitted again by then is given up: its lane
- * resumes and runs it (dxgkrnl dropped it, or its context went without
- * csf_wddm_context_gone). */
-#define CSF_WDDM_PRE_MAX_US     200000ull
+/* A handed-back buffer with jobs still in the ring not submitted again by
+ * then is given up: its lane's group is ended, never run on (csf_wddm.c,
+ * pre_give_up). One whose jobs had finished is forgotten after the second
+ * bound. */
+#define CSF_WDDM_PRE_MAX_US     1000000ull
+#define CSF_WDDM_PRE_DONE_MAX_US 2000000ull
+
+/* Why a handed-back buffer was given up (csf_wddm.preempt_giveup). */
+#define CSF_WDDM_GIVEUP_TIMEOUT  0  /* not submitted again in CSF_WDDM_PRE_MAX_US */
+#define CSF_WDDM_GIVEUP_MISMATCH 1  /* its context submitted something else first */
+#define CSF_WDDM_GIVEUP_GONE     2  /* its context was destroyed */
+#define CSF_WDDM_GIVEUP_OVERFLOW 3  /* no room for a newer preemption's */
+#define CSF_WDDM_GIVEUPS         4
 
 /* A device that had work running when the group ended (isolation): its
  * reset generation is reset_gen + lost. */
@@ -159,6 +168,14 @@ struct csf_wddm {
     u32 preempt_suspends, preempt_suspend_fails, preempt_resumes, preempt_resume_fails;
     u32 preempt_not_now;        /* csf_group_suspend said -MK_EBUSY */
     u32 preempt_max_us;         /* the longest csf_wddm_preempt */
+    u32 preempt_giveup[CSF_WDDM_GIVEUPS];   /* not done when given up, by why */
+    u32 preempt_expired_done;   /* done when given up: nothing lost */
+    u32 preempt_dropped;        /* not done, on a lane that was ended: run anew when they come */
+    u32 preempt_lane_ends;      /* groups ended by a give-up */
+    u32 preempt_jobless;        /* handed back with no jobs: not parked */
+    u32 preempt_resubmit_max_us;    /* the longest from hand-back to its resubmission */
+    u32 lane_end;               /* lanes a give-up marked, for lanes_end */
+    u64 resume_busy_since[CSF_WDDM_LANES];  /* a resume found no free slot since then */
 };
 
 /* Every job's start flush is made: LATEST_FLUSH_ID is not passed, so the

@@ -51,7 +51,8 @@ typedef struct _MW_CSF_HOOKS {
     ULONG Isolate;
     /* The setting G610Csg: 0 one CSG for every context (M4); 1 a second
      * one at a higher CSG priority for the high-priority contexts (dwm);
-     * 2 that, and preemption by CSG SUSPEND. */
+     * 2 that, and preemption by CSG SUSPEND (failed on the board,
+     * 2026-12-22: docs/G610-M4.md; not for use). */
     ULONG Csg;
     /* Every round of the worker, under the core's lock (never during a
      * reset, the MCU's boot, or a CSG suspend or resume: those are made
