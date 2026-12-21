@@ -400,8 +400,99 @@ void MwAllocDead(MW_ADAPTER *A, MW_ALLOCATION *Alloc)
     WaitForPins(Alloc);
 }
 
+/* ---- the CPU's view of an allocation ----
+ * VidMm's MDL (MAP_APERTURE_SEGMENT's pMdl) is VidMm's: mapping it with
+ * MmGetSystemAddressForMdlSafe records a system mapping in it
+ * (MDL_MAPPED_TO_SYSTEM_VA, MappedSystemVa) that the driver never undoes,
+ * and that is released, if at all, by whoever frees that MDL, by the
+ * MDL's size at that time. A release by a larger size hands back system
+ * PTEs that are still valid: bugcheck 0x1A, 0x5100 (allocation bitmap
+ * corrupt) when the next caller gets them, a valid kernel RW cached PTE
+ * over RAM in parameter 4 (TaishanPi 4M, 2026-12-21). Here the pages are
+ * mapped through an MDL of the driver's own, with the same cache type as
+ * before (MmCached, as the macro asked), and unmapped by the driver
+ * before the pages go back to VidMm. */
+typedef struct _MW_ALLOC_KVA {
+    PMDL SrcMdl;            /* VidMm's, the pages were copied from */
+    PMDL Mdl;               /* ours */
+    PUCHAR Va;              /* page MdlPage of SrcMdl */
+} MW_ALLOC_KVA;
+
+static void KvaFree(MW_ALLOC_KVA *K)
+{
+    if (K->Va != NULL)
+        MmUnmapLockedPages(K->Va, K->Mdl);
+    if (K->Mdl != NULL)
+        ExFreePoolWithTag(K->Mdl, MW_TAG);
+    ExFreePoolWithTag(K, MW_TAG);
+}
+
+/* Replaces MmGetSystemAddressForMdlSafe(Mdl) + MdlPage pages. Mdl is
+ * Alloc->Mdl as the caller holds it: pinned (AllocPin), or under CopyLock
+ * with Alloc->Mdl not NULL, or in MAP_APERTURE_SEGMENT. Maps from MdlPage
+ * to the end of the allocation or of the MDL, as much as the old view
+ * reached. NULL without memory. IRQL <= DISPATCH_LEVEL. */
+PUCHAR MwAllocKva(MW_ALLOCATION *Alloc, PMDL Mdl)
+{
+    MW_ALLOC_KVA *k, *mine;
+    SIZE_T total, pages;
+
+    if (Alloc == NULL || Mdl == NULL)
+        return NULL;
+    k = Alloc->Kva;
+    if (k != NULL)
+        return k->SrcMdl == Mdl ? k->Va : NULL;
+    total = ADDRESS_AND_SIZE_TO_SPAN_PAGES(MmGetMdlVirtualAddress(Mdl), MmGetMdlByteCount(Mdl));
+    if ((SIZE_T)Alloc->MdlPage >= total)
+        return NULL;
+    pages = total - Alloc->MdlPage;
+    if (Alloc->Pages != 0 && pages > Alloc->Pages)
+        pages = Alloc->Pages;
+    if (pages == 0 || pages > (MAXULONG >> PAGE_SHIFT))
+        return NULL;
+    mine = (MW_ALLOC_KVA *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*mine), MW_TAG);
+    if (mine == NULL)
+        return NULL;
+    mine->SrcMdl = Mdl;
+    mine->Mdl = (PMDL)ExAllocatePool2(POOL_FLAG_NON_PAGED, MmSizeOfMdl(NULL, pages << PAGE_SHIFT), MW_TAG);
+    if (mine->Mdl == NULL) {
+        KvaFree(mine);
+        return NULL;
+    }
+    MmInitializeMdl(mine->Mdl, NULL, pages << PAGE_SHIFT);
+    RtlCopyMemory(MmGetMdlPfnArray(mine->Mdl), MmGetMdlPfnArray(Mdl) + Alloc->MdlPage,
+                  pages * sizeof(PFN_NUMBER));
+    /* VidMm holds the pages locked while they are mapped. */
+    mine->Mdl->MdlFlags |= MDL_PAGES_LOCKED;
+    mine->Va = (PUCHAR)MmMapLockedPagesSpecifyCache(mine->Mdl, KernelMode, MmCached, NULL, FALSE,
+                                                    (ULONG)NormalPagePriority | MdlMappingNoExecute);
+    if (mine->Va == NULL) {
+        KvaFree(mine);
+        return NULL;
+    }
+    k = (MW_ALLOC_KVA *)InterlockedCompareExchangePointer((PVOID volatile *)&Alloc->Kva, mine, NULL);
+    if (k != NULL) {
+        /* made at the same time by another user of the same pages */
+        KvaFree(mine);
+        return k->SrcMdl == Mdl ? k->Va : NULL;
+    }
+    return mine->Va;
+}
+
+/* Nobody can be using it: pins drained, CopyLock held or the copy thread
+ * past the allocation (MwCopyForget). Any IRQL <= DISPATCH_LEVEL. */
+void MwAllocKvaRelease(MW_ALLOCATION *Alloc)
+{
+    MW_ALLOC_KVA *k = (MW_ALLOC_KVA *)InterlockedExchangePointer((PVOID volatile *)&Alloc->Kva, NULL);
+
+    if (k != NULL)
+        KvaFree(k);
+}
+
 /* Its pages are going back to VidMm (UNMAP_APERTURE_SEGMENT): a present
- * that starts now sees no pages, one that is copying finishes first. */
+ * that starts now sees no pages, one that is copying finishes first, and
+ * then the driver's view of the pages goes. Under CopyLock
+ * (MwCopyForget), so the copy thread is not in it either. */
 void MwAllocNoPages(MW_ADAPTER *A, MW_ALLOCATION *Alloc)
 {
     KIRQL irql;
@@ -410,6 +501,7 @@ void MwAllocNoPages(MW_ADAPTER *A, MW_ALLOCATION *Alloc)
     Alloc->Mdl = NULL;
     KeReleaseSpinLock(&A->LiveLock, irql);
     WaitForPins(Alloc);
+    MwAllocKvaRelease(Alloc);
 }
 
 /* The allocation a present named, if it is still that one. Pinned: undo
@@ -446,8 +538,8 @@ static PUCHAR AllocationVa(MW_ALLOCATION *Alloc, PMDL Mdl)
     PUCHAR va;
     if (Alloc == NULL || Mdl == NULL)
         return NULL;
-    va = (PUCHAR)MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority | MdlMappingNoExecute);
-    return va != NULL ? va + (SIZE_T)Alloc->MdlPage * PAGE_SIZE : NULL;
+    va = MwAllocKva(Alloc, Mdl);
+    return va;
 }
 
 static void ClipRect(RECT *R, LONG W, LONG H)
@@ -671,13 +763,13 @@ NTSTATUS MwCsfProbePrimary(MW_ADAPTER *A, MW_CSF_PROBE_DATA *D)
     D->AllocFlags = p->Flags;
     off = (SIZE_T)(p->Height / 2) * pitch + (SIZE_T)(p->Width / 2) * 4;
     va = off + 4 > (SIZE_T)p->MdlPages * PAGE_SIZE ? NULL :
-         (PUCHAR)MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority | MdlMappingNoExecute);
+         MwAllocKva(p, mdl);
     if (va == NULL) {
         Unpin(p);
         D->ProbeResult = -14;      /* EFAULT */
         return STATUS_SUCCESS;
     }
-    cpu = (volatile ULONG *)(va + (SIZE_T)p->MdlPage * PAGE_SIZE + off);
+    cpu = (volatile ULONG *)(va + off);
     D->GpuVa = p->GpuVa + off;
     D->CpuPa = ((ULONG64)MmGetMdlPfnArray(mdl)[p->MdlPage + (off >> PAGE_SHIFT)] << PAGE_SHIFT) +
                (off & (PAGE_SIZE - 1));
@@ -1354,14 +1446,13 @@ static void ShowPrimary(MW_ADAPTER *A, MW_ALLOCATION *P)
         A->FlipCopySkips++;     /* Hold: HdmiDiag 2 keeps its test pattern on the screen */
         return;
     }
-    src = (PUCHAR)MmGetSystemAddressForMdlSafe(P->Mdl, NormalPagePriority | MdlMappingNoExecute);
+    src = MwAllocKva(P, P->Mdl);
     if (src == NULL) {
         A->FlipCopySkips++;
         return;
     }
-    src += (SIZE_T)P->MdlPage << PAGE_SHIFT;
     /* The kernel's view of the primary is a cached mapping
-     * (MmGetSystemAddressForMdlSafe), and the GPU writes memory behind the
+     * (MwAllocKva), and the GPU writes memory behind the
      * CPU's caches (no coherency on the RK3588 or RK3576). Lines the last
      * copy left in the caches would be read again instead of this frame:
      * stale 64-byte blocks where the picture changes (the Start menu on

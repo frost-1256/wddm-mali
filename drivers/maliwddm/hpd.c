@@ -2979,12 +2979,12 @@ static void DualCopyOne(MW_ADAPTER *A, MW_SRC2 *s)
         if (!s->Showing)
             (void)MwScanXFlip(A, s, p);
     } else if (p != NULL && p->Mdl != NULL && s->Visible && s->FbVa != NULL && !A->Hdmi.Hold && !A->Stopping) {
-        PUCHAR src = (PUCHAR)MmGetSystemAddressForMdlSafe(p->Mdl, NormalPagePriority | MdlMappingNoExecute);
+        /* CopyLock held and Mdl not NULL: the pages are still mapped. */
+        PUCHAR src = MwAllocKva(p, p->Mdl);
         if (src != NULL) {
             ULONG w = min(p->Width ? p->Width : s->FbW, s->FbW);
             ULONG h = min(p->Height ? p->Height : s->FbH, s->FbH);
             ULONG pitch = p->Pitch ? p->Pitch : w * 4;
-            src += (SIZE_T)p->MdlPage << PAGE_SHIFT;
             if ((SIZE_T)pitch * h <= p->Size) {
                 for (ULONG y = 0; y < h; y++)
                     RtlCopyMemory(s->FbVa + (SIZE_T)y * s->FbPitch, src + (SIZE_T)y * pitch, (SIZE_T)w * 4);

@@ -332,6 +332,9 @@ static void FreeAllocation(MW_ADAPTER *A, MW_ALLOCATION *Alloc)
     MwVdecGone(A, Alloc, MW_VDEC_GONE_DESTROY);
     MemDestroyed(A, Alloc);
     MwCopyForget(A, Alloc, TRUE);
+    /* the copy thread is past it and no present holds it: the CPU's view
+     * of its pages, if it was never unmapped (MwAllocKva) */
+    MwAllocKvaRelease(Alloc);
     ExAcquireFastMutex(&A->MmuLock);
     MwScanUnmap(A, Alloc);
     if (Alloc->Mapped && A->GpuUp) {
@@ -619,6 +622,10 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
         if (pages > alloc->Pages)
             pages = alloc->Pages;
         PPFN_NUMBER pfn = MmGetMdlPfnArray(Arg->MapApertureSegment.pMdl) + Arg->MapApertureSegment.MdlOffset;
+        /* Mapped again without an unmap: the CPU's view of the pages it
+         * had goes first (MwAllocKva). */
+        if (alloc->Kva != NULL)
+            MwCopyForget(a, alloc, FALSE);
         ExAcquireFastMutex(&a->MmuLock);
         /* A CSF Mali: into the one VM of csf_wddm.c, executable (whether
          * a buffer holds shaders is known only to Mesa's VM_BIND, which
@@ -639,10 +646,9 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
          * dirty line written back later would land on what the GPU has
          * drawn since. To memory now, and out of the caches. */
         if (alloc->Mapped && (alloc->Flags & (MW_ALLOC_CACHED | MW_ALLOC_CPU)) == MW_ALLOC_CACHED) {
-            PUCHAR va = (PUCHAR)MmGetSystemAddressForMdlSafe(Arg->MapApertureSegment.pMdl,
-                                                             NormalPagePriority | MdlMappingNoExecute);
+            PUCHAR va = MwAllocKva(alloc, Arg->MapApertureSegment.pMdl);
             if (va != NULL)
-                MwDcCleanInvalidate(va + (SIZE_T)alloc->MdlPage * PAGE_SIZE, (SIZE_T)pages << PAGE_SHIFT);
+                MwDcCleanInvalidate(va, (SIZE_T)pages << PAGE_SHIFT);
         }
         /* an export of the pages it had before ends (vdecexport.c) */
         MwVdecGone(a, alloc, MW_VDEC_GONE_MAP);

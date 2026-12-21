@@ -92,6 +92,13 @@ typedef struct _MW_ALLOCATION {
     LIST_ENTRY Live;
     ULONG64 Serial;
     volatile LONG Pins;
+    /* The CPU's view of the pages from MdlPage on (MwAllocKva), through an
+     * MDL of the driver's own: VidMm's MDL is never mapped, since a system
+     * mapping recorded in it (MmGetSystemAddressForMdlSafe) outlives our
+     * use of it and is released by whoever frees that MDL, by its size
+     * then. Made on first use, released with the pages (MwAllocNoPages)
+     * or at destruction (MwAllocKvaRelease). */
+    struct _MW_ALLOC_KVA *volatile Kva;
     /* dxgkrnl's shared primary: the refresh rate it was created with
      * (memory.c, DescribeAllocation reports it); 0/0 for any other. */
     ULONG RefNum, RefDen;
@@ -1181,6 +1188,8 @@ void MwCopyForget(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc, BOOLEAN Freed);
 void MwAllocLive(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
 void MwAllocDead(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
 void MwAllocNoPages(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
+PUCHAR MwAllocKva(struct _MW_ALLOCATION *Alloc, PMDL Mdl);
+void MwAllocKvaRelease(struct _MW_ALLOCATION *Alloc);
 void MwDcClean(PVOID Va, SIZE_T Length);            /* cache.asm */
 void MwDcCleanInvalidate(PVOID Va, SIZE_T Length);
 void MwCommandStop(MW_ADAPTER *A);
