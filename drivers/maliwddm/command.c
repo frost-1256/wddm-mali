@@ -2012,6 +2012,9 @@ void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H)
     /* G610Csg (default 0): docs/G610-M4.md, csfgpu.h. */
     MwCommandSettings(A);
     H->Csg = A->CsfCsg;
+    /* The RK3588's clock governor, idle until GpuDvfs turns it on. */
+    if (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588)
+        H->Tick = MwR88DvfsTick;
 }
 
 NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMITCOMMAND *Arg)

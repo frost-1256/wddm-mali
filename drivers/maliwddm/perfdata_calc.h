@@ -51,7 +51,8 @@
 
 /* The trips the driver reports, deci-Celsius: mainline rk3576.dtsi's gpu
  * thermal zone, gpu-alert 85 C (where thermal_calc.h holds 594 MHz) and
- * gpu-crit 115 C. */
+ * gpu-crit 115 C. rk3588-base.dtsi's gpu-thermal has the same two
+ * (r88dvfs_calc.h steps down at the first). */
 #define MW_PD_TEMP_WARNING_DC       850u
 #define MW_PD_TEMP_MAX_DC           1150u
 

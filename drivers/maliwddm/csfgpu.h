@@ -53,6 +53,12 @@ typedef struct _MW_CSF_HOOKS {
      * one at a higher CSG priority for the high-priority contexts (dwm);
      * 2 that, and preemption by CSG SUSPEND. */
     ULONG Csg;
+    /* Every round of the worker, under the core's lock (never during a
+     * reset, the MCU's boot, or a CSG suspend or resume: those are made
+     * under the same lock and wait for their ack inside it), PASSIVE_LEVEL;
+     * may be NULL. The RK3588's clock governor (r88dvfs.c) rate-limits
+     * itself. */
+    void (*Tick)(void *Owner, ULONG64 BusyTime);
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,
@@ -94,6 +100,9 @@ ULONG MwCsfPreempt(MW_CSF *C);
 /* The WDDM context is gone (DestroyContext, PASSIVE_LEVEL). */
 void MwCsfContextGone(MW_CSF *C, const void *Ctx);
 ULONG MwCsfBusy(MW_CSF *C);
+/* The time work was queued or running since the start, in 100 ns units
+ * (interrupt time); any IRQL up to DISPATCH_LEVEL. */
+ULONG64 MwCsfBusyTime(MW_CSF *C);
 
 /* The write probe (MW_CSF_OP_PROBE): Pte, RecPa and the job that stores
  * Value at Va; returns when it ran (Done) or after 500 ms, the GPU's caches

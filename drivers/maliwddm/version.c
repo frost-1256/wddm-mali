@@ -97,6 +97,7 @@ ULONG MwWddmVersion = DXGKDDI_WDDMv1_3;
 ULONG MwDdiInterface = DXGKDDI_INTERFACE_VERSION_WDDM1_3;
 ULONG MwWddmProbe;              /* the 2.x version in effect (WddmProbe's or the default), 0 at 1.3 */
 BOOLEAN MwWddmDefault;          /* MwWddmProbe is the default, no WddmProbe value */
+BOOLEAN MwWddmRk3588;           /* GPU0 is an RK3588's: Mw2DefaultFor's default */
 ULONG MwWddmProbeResult;        /* see MW_PROBE_* in maliwddm.h */
 ULONG MwWddmFallbackReason;     /* MW2_REASON_*: why this boot is 1.3 (m5test wddm, pcw.c) */
 
@@ -174,6 +175,22 @@ static void ParamDelete(PCWSTR Name)
     ZwClose(key);
 }
 
+/* DriverEntry runs before there is a device: an RK3588's GPU0 is known by
+ * its ACPI enumeration, which exists before the driver of the device that
+ * made it is loaded. Read only. */
+static BOOLEAN Rk3588Enumerated(void)
+{
+    UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\ACPI\\RKCP7410");
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+
+    InitializeObjectAttributes(&oa, &path, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_READ, &oa)))
+        return FALSE;
+    ZwClose(key);
+    return TRUE;
+}
+
 static const MW_WDDM_LEVEL *FindLevel(ULONG Caps)
 {
     for (ULONG i = 0; i < RTL_NUMBER_OF(Levels); i++)
@@ -214,7 +231,8 @@ void MwVersionInit(PUNICODE_STRING RegistryPath)
 
     /* The decision itself is wddm2plan.h's, checked by tests/wddm2-host. */
     in.Want = ParamRead(L"WddmProbe", 0);
-    in.Default = MW2_WDDM_DEFAULT;
+    MwWddmRk3588 = Rk3588Enumerated();
+    in.Default = Mw2DefaultFor(MwWddmRk3588);
     level = FindLevel(Mw2Wanted(in.Want, in.Default));
     in.Known = level != NULL;
     in.Armed = ParamRead(L"WddmProbeArmed", 0);
