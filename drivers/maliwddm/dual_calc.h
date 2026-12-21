@@ -169,6 +169,160 @@ MW_HC_INLINE mwh_u32 MwDualSupWord(unsigned Paths, int Supported, unsigned Dual,
     return v;
 }
 
+/* ---- the panel's EDID (PanelEdid, hpd.c) ----
+ *
+ * Win+P "PC screen only" (SDC_TOPOLOGY_INTERNAL) is the topology that has
+ * only dxgkrnl's anchor target on it (CCD_TOPOLOGY::QueryTopologyClass),
+ * and "Second screen only" every target but the anchor. The anchor is the
+ * best target by BTL_TOPOLOGY_CONSTRUCTOR::_ANCHOR_INFO::_IsBetterAnchorTarget
+ * (dxgkrnl 10.0.22621.2428 and 10.0.28000.3779, amd64, public symbols,
+ * tools/re/dxgk-annotate.py), in this order: adapter, monitor type,
+ * DMMVIDEOPRESENTTARGET byte 0x19c, TargetPriorityList, and only then the
+ * output technology (_GetVotPreference: INTERNAL 1, DP embedded 2, HDMI 5).
+ * Byte 0x19c is VIDPN_MGR::OnMonitorConnectionChanged's copy of the third
+ * flag of DXGMONITOR::_GetMonitorNativeFlags, "the monitor has no parsed
+ * EDID", and a target with it set loses to one without. A panel with no
+ * EDID beside an HDMI monitor with one therefore made HDMI the anchor:
+ * "PC screen only" lit HDMI and "Second screen only" the panel, though
+ * the panel is D3DKMDT_VOT_INTERNAL. With an EDID the two tie up to the
+ * output technology and the panel wins.
+ *
+ * The EDID: version 1.4, digital, one detailed timing (the panel's, as
+ * its port runs it), the physical size, a name. Its pixel clock is in
+ * 10 kHz steps; the exact mode stays the one RecommendMonitorModes adds. */
+#define MW_PANEL_EDID_SIZE  128u
+
+MW_HC_INLINE mwh_u32 MwIsqrt64(unsigned long long X)
+{
+    unsigned long long r = 0, b = 1ull << 62;
+
+    while (b > X)
+        b >>= 2;
+    while (b != 0) {
+        if (X >= r + b) {
+            X -= r + b;
+            r = (r >> 1) + b;
+        } else {
+            r >>= 1;
+        }
+        b >>= 2;
+    }
+    return (mwh_u32)r;
+}
+
+/* The physical size: SizeMm (width << 16 | height) when set, else from a
+ * diagonal in tenths of an inch and the panel's shape. */
+MW_HC_INLINE void MwPanelSizeMm(mwh_u32 SizeMm, mwh_u32 Diag10, mwh_u32 W, mwh_u32 H, mwh_u32 *Wmm, mwh_u32 *Hmm)
+{
+    mwh_u32 d;
+
+    if (SizeMm != 0) {
+        *Wmm = SizeMm >> 16;
+        *Hmm = SizeMm & 0xFFFF;
+        return;
+    }
+    d = MwIsqrt64((unsigned long long)W * W + (unsigned long long)H * H);
+    *Wmm = d ? (mwh_u32)((unsigned long long)Diag10 * 254 * W / ((unsigned long long)d * 100)) : 0;
+    *Hmm = d ? (mwh_u32)((unsigned long long)Diag10 * 254 * H / ((unsigned long long)d * 100)) : 0;
+}
+
+/* E: 128 bytes. T: the panel's timing; a timing without sync positions
+ * (the firmware's, MwHpdStart's FwTiming) gets them a quarter into its
+ * blanking. Clock in kHz. 0 when the timing cannot be described. */
+MW_HC_INLINE int MwPanelEdid(mwh_u8 *E, const MW_TIMING *T, mwh_u32 Wmm, mwh_u32 Hmm)
+{
+    static const mwh_u8 chroma[10] = { 0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54 };   /* sRGB */
+    static const char name[13] = { 'B', 'u', 'i', 'l', 't', '-', 'i', 'n', ' ', 'D', 'S', 'I', '\n' };
+    mwh_u32 ha = T->HDisplay, va = T->VDisplay, hb, vb, hfp, hsw, vfp, vsw, clk = (T->Clock + 5) / 10;
+    mwh_u8 *d, sum = 0;
+    unsigned i;
+
+    if (ha == 0 || va == 0 || ha > 4095 || va > 4095 || T->HTotal <= ha || T->VTotal <= va || clk == 0 ||
+        clk > 0xFFFF)
+        return 0;
+    hb = T->HTotal - ha;
+    vb = T->VTotal - va;
+    if (hb > 4095 || vb > 4095)
+        return 0;
+    if (T->HSyncStart > ha && T->HSyncEnd > T->HSyncStart && T->HSyncEnd < T->HTotal &&
+        T->VSyncStart > va && T->VSyncEnd > T->VSyncStart && T->VSyncEnd < T->VTotal) {
+        hfp = T->HSyncStart - ha;
+        hsw = T->HSyncEnd - T->HSyncStart;
+        vfp = T->VSyncStart - va;
+        vsw = T->VSyncEnd - T->VSyncStart;
+    } else {
+        hfp = hb / 4 ? hb / 4 : 1;
+        hsw = hb / 4 ? hb / 4 : 1;
+        vfp = vb / 4 ? vb / 4 : 1;
+        vsw = vb / 4 ? vb / 4 : 1;
+    }
+    if (hfp > 1023)
+        hfp = 1023;
+    if (hsw > 1023)
+        hsw = 1023;
+    if (vfp > 63)
+        vfp = 63;
+    if (vsw > 63)
+        vsw = 63;
+    if (hfp + hsw >= hb || vfp + vsw >= vb)
+        return 0;
+    if (Wmm > 4095)
+        Wmm = 4095;
+    if (Hmm > 4095)
+        Hmm = 4095;
+
+    for (i = 0; i < MW_PANEL_EDID_SIZE; i++)
+        E[i] = 0;
+    E[1] = E[2] = E[3] = E[4] = E[5] = E[6] = 0xFF;
+    /* Manufacturer "MWD" (5-bit letters), product 0x0001, no serial. */
+    E[8] = (mwh_u8)(('M' - '@') << 2 | ('W' - '@') >> 3);
+    E[9] = (mwh_u8)((('W' - '@') & 7) << 5 | ('D' - '@'));
+    E[10] = 0x01;
+    E[16] = 0;                  /* week unknown */
+    E[17] = 2026 - 1990;
+    E[18] = 1;
+    E[19] = 4;
+    E[20] = 0xA0;               /* digital, 8 bits per colour, interface not defined */
+    E[21] = (mwh_u8)((Wmm + 5) / 10 > 255 ? 255 : (Wmm + 5) / 10);
+    E[22] = (mwh_u8)((Hmm + 5) / 10 > 255 ? 255 : (Hmm + 5) / 10);
+    E[23] = 120;                /* gamma 2.2 */
+    E[24] = 0x06;               /* sRGB default, preferred timing is native */
+    for (i = 0; i < 10; i++)
+        E[25 + i] = chroma[i];
+    for (i = 38; i < 54; i++)
+        E[i] = 0x01;            /* no standard timings */
+
+    d = E + 54;                 /* the detailed timing */
+    d[0] = (mwh_u8)(clk & 0xFF);
+    d[1] = (mwh_u8)(clk >> 8);
+    d[2] = (mwh_u8)(ha & 0xFF);
+    d[3] = (mwh_u8)(hb & 0xFF);
+    d[4] = (mwh_u8)((ha >> 8) << 4 | (hb >> 8));
+    d[5] = (mwh_u8)(va & 0xFF);
+    d[6] = (mwh_u8)(vb & 0xFF);
+    d[7] = (mwh_u8)((va >> 8) << 4 | (vb >> 8));
+    d[8] = (mwh_u8)(hfp & 0xFF);
+    d[9] = (mwh_u8)(hsw & 0xFF);
+    d[10] = (mwh_u8)((vfp & 0xF) << 4 | (vsw & 0xF));
+    d[11] = (mwh_u8)((hfp >> 8) << 6 | (hsw >> 8) << 4 | (vfp >> 4) << 2 | (vsw >> 4));
+    d[12] = (mwh_u8)(Wmm & 0xFF);
+    d[13] = (mwh_u8)(Hmm & 0xFF);
+    d[14] = (mwh_u8)((Wmm >> 8) << 4 | (Hmm >> 8));
+    d[17] = (mwh_u8)(0x18 | (T->PVSync ? 0x04 : 0) | (T->PHSync ? 0x02 : 0));   /* digital separate sync */
+
+    d = E + 72;                 /* the name */
+    d[3] = 0xFC;
+    for (i = 0; i < 13; i++)
+        d[5 + i] = (mwh_u8)name[i];
+    E[90 + 3] = 0x10;           /* two dummy descriptors */
+    E[108 + 3] = 0x10;
+
+    for (i = 0; i < MW_PANEL_EDID_SIZE - 1; i++)
+        sum = (mwh_u8)(sum + E[i]);
+    E[127] = (mwh_u8)(0x100 - sum);
+    return 1;
+}
+
 /* ---- the steps from one arrangement to the next ----
  *
  * hpd.c carries them out in this order, each under HwLock:
