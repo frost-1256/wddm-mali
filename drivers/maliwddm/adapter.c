@@ -1369,8 +1369,12 @@ static void StopGpu(MW_ADAPTER *A)
         KeFlushQueuedDpcs();
     }
     /* The trace's work item, if one is queued, ends before the adapter's
-     * state goes (bounded: it only writes the registry). */
-    for (ULONG i = 0; i < 200 && A->ClkLogQueued != 0; i++) {
+     * state goes: RemoveDevice frees the adapter it writes from. It only
+     * writes the registry, but each value is a flush to disk, some twenty
+     * of them, and eighty more for each TDR: far more than the 200 rounds
+     * this used to wait. Still bounded, by the clock. */
+    for (ULONG64 end = KeQueryInterruptTime() + 30ull * 10000000;
+         A->ClkLogQueued != 0 && KeQueryInterruptTime() < end;) {
         LARGE_INTEGER d;
         d.QuadPart = -10LL * 10000;
         KeDelayExecutionThread(KernelMode, FALSE, &d);
