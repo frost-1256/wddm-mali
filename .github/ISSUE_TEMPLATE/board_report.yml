@@ -1,0 +1,46 @@
+name: Board report
+description: You ran the driver on your board, working or not. Two minutes, no logs.
+title: "Board report: "
+labels: ["board report"]
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Board and SoC
+      placeholder: Orange Pi 5 Plus, RK3588, 16 GB
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works
+        - Works, with problems
+        - Black screen, or the driver does not start
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What did you see working?
+      options:
+        - label: Task Manager shows the Mali GPU
+        - label: HDMI unplug and replug
+        - label: Edge or Chrome
+        - label: A game, FurMark or another 3D program
+        - label: Video decode
+        - label: The NPU
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions, as far as you know them
+      placeholder: |
+        Windows: 11 26H2
+        Firmware: edk2-rk3588 commit, or whose build
+        Driver package: 0.8.0
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Problems, changes you made to the firmware, screenshots. For a problem you want fixed, please open a bug report too.

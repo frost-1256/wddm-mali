@@ -123,7 +123,9 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7410\0\Device Parameters" /
 
 ## 5. 反馈
 
-不管能不能用，都欢迎提 [issue](https://github.com/gahingwoo/wddm-mali/issues/new/choose)。表单会问板子、固件、Windows 版本、驱动版本和接的显示器。请附上出问题那次启动的跟踪值，下次启动会清掉它：
+能用，或者大部分能用：填一份简短的[板子报告](https://github.com/gahingwoo/wddm-mali/issues/new?template=board_report.yml)，不用附日志。
+
+出了问题：提[问题报告](https://github.com/gahingwoo/wddm-mali/issues/new?template=bug_report.yml)，附上出问题那次启动的跟踪值，下次启动会清掉它：
 
 ```
 reg export "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7410\0\Device Parameters\maliwddm" "%USERPROFILE%\Desktop\maliwddm-trace.txt" /y

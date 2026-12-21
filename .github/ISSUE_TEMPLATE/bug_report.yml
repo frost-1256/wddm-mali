@@ -1,5 +1,5 @@
-name: Bug or board report
-description: Something breaks, or you ran the driver on a new board
+name: Bug report
+description: Something breaks
 labels: ["bug"]
 body:
   - type: input

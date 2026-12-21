@@ -166,10 +166,13 @@ game or FurMark for a few minutes. All switches: [SETTINGS.md](SETTINGS.md),
 
 ## 5. Report it
 
-Working or not, open an
-[issue](https://github.com/gahingwoo/wddm-mali/issues/new/choose); the form
-asks for the board, firmware, Windows build, driver version and displays.
-Attach the trace of the start that failed, because the next start clears it:
+It works, or mostly: send a short
+[board report](https://github.com/gahingwoo/wddm-mali/issues/new?template=board_report.yml),
+no logs needed.
+
+Something breaks: open a
+[bug report](https://github.com/gahingwoo/wddm-mali/issues/new?template=bug_report.yml)
+and attach the trace of the start that failed. The next start clears it:
 
 ```
 reg export "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7410\0\Device Parameters\maliwddm" "%USERPROFILE%\Desktop\maliwddm-trace.txt" /y
