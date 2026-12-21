@@ -595,6 +595,7 @@ typedef struct _MW_VX {
     MW_VX_CUR C[MW_VX_SOURCES];
     MW_VX_GAM G[MW_VX_SOURCES];
     ULONG WinOwner[4];          /* Esmart n: source + 1 using it for a cursor, 0 none */
+    ULONG WinUsed;              /* bit n: Esmart n has been a cursor window */
     ULONG Base[3];              /* VP_DSP_CTRL the driver last wrote whole (MwVxVpOn) */
     BOOLEAN BaseKnown[3];
     ULONG LastNoWin, LastWhy, LastGam, DxgiPoints;

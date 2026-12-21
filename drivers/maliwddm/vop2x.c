@@ -250,15 +250,12 @@ static ULONG CurBind(MW_ADAPTER *A, ULONG Src, MW_VX_CUR *C, unsigned Prim, unsi
 
     if (Is88(A)) {
         ULONG ps = VxR(A, R88H_OVL_PORT_SEL), ls = VxR(A, R88H_OVL_LAYER_SEL), why;
-        if (VxR(A, MW_R88_SYS_PD_CTRL) & MW_R88_PD_ESMART) {
-            MwLog(A, L"Vx_R88NoWin", 0x10);
-            return VX_WHY_NOWIN;
-        }
-        why = MwR88CurTop(ps, ls, Vp, Prim, &e, &layer);
+        why = (VxR(A, MW_R88_SYS_PD_CTRL) & MW_R88_PD_ESMART) ? 0x10 : MwR88CurTop(ps, ls, Vp, Prim, &e, &layer);
         if (why == MW_R88_CUR_OK && layer == 0)
             why = MW_R88_CUR_NO_LAYERS;
-        if (why == MW_R88_CUR_OK && X->WinOwner[e] == 0 && (VxR(A, R88H_ESMART(e) + R88H_WIN_REGION0_CTRL) & 1))
-            why = 0x20;                 /* on, and not ours: someone else's */
+        /* On, and never ours: someone else's. */
+        if (why == MW_R88_CUR_OK && !(X->WinUsed & (1u << e)) && (VxR(A, R88H_ESMART(e) + R88H_WIN_REGION0_CTRL) & 1))
+            why = 0x20;
         if (why != MW_R88_CUR_OK || (X->WinOwner[e] != 0 && X->WinOwner[e] != Src + 1)) {
             if (why != X->LastNoWin) {
                 X->LastNoWin = why;
@@ -287,6 +284,7 @@ static ULONG CurBind(MW_ADAPTER *A, ULONG Src, MW_VX_CUR *C, unsigned Prim, unsi
         C->Ctrl = 0;                    /* ARGB8888 (MwEsmartEnable) */
     }
     X->WinOwner[e] = Src + 1;
+    X->WinUsed |= 1u << e;
     C->Vp = Vp;
     C->Esmart = e;
     C->Prim = Prim;
