@@ -33,7 +33,8 @@
  * one of the 64 entries (MPP does the same), so the decoder finds it under
  * whatever pps id the slices carry.
  *
- * Only 4:2:0, 8 bit (Main), raster NV12 output.
+ * Only 4:2:0, 8 bit (Main, NV12 output) or 10 bit (Main 10, NV15 output:
+ * v38x_nv15.h turns it into P010), raster.
  *
  * Copyright (c) 2026 Ga Hing Woo <gahing@gahingwoo.com>
  * SPDX-License-Identifier: GPL-2.0-only
@@ -384,8 +385,11 @@ int v381_hevc_build(const V383_HevcInput *in, V383_RegFile *rf)
 
     if (!pp || !in->aux_cpu || !in->surfaces || !rf || !in->stream_cpu)
         return V383_E_INVALID;
-    if (V383_HEVC_CHROMA_FORMAT_IDC(pp) != 1 || V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp) ||
-        V383_HEVC_BIT_DEPTH_CHROMA_MINUS8(pp) || V383_HEVC_SEPARATE_COLOUR_PLANE(pp))
+    /* Main and Main 10 (mainline rkvdec_hevc_validate_sps(): 8 or 10 bit,
+     * luma and chroma alike) */
+    if (V383_HEVC_CHROMA_FORMAT_IDC(pp) != 1 || V383_HEVC_SEPARATE_COLOUR_PLANE(pp) ||
+        V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp) != V383_HEVC_BIT_DEPTH_CHROMA_MINUS8(pp) ||
+        (V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp) != 0 && V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp) != 2))
         return V383_E_UNSUPPORTED;
     cur = V383_PIC_INDEX(pp->CurrPic);
     if (cur >= in->num_surfaces)
@@ -403,6 +407,11 @@ int v381_hevc_build(const V383_HevcInput *in, V383_RegFile *rf)
     height = v383_hevc_height(pp);
     if (!width || !height || width > 65472 || height > 65472)  /* the record's 16-bit fields */
         return V383_E_UNSUPPORTED;
+    /* 10 bit: the decoder writes NV15 (4 samples in 5 bytes), so a row
+     * takes width * 10 / 8 bytes (mainline's NV15 decoded format) */
+    if ((unsigned long long)in->hor_stride * 8 <
+        (unsigned long long)width * (8 + V383_HEVC_BIT_DEPTH_LUMA_MINUS8(pp)))
+        return V383_E_INVALID;
 
     if (in->extra && in->extra->valid) {
         table = &in->extra->rps;

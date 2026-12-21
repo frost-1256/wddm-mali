@@ -1,0 +1,487 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Subject: [PATCH] d3d10umd: HEVC Main 10 and VP9 profile 2 into P010 on the VDPU381
+
+With UmdVideo10Bit (MW_UMD_VIDEO_10BIT, bit 22 of the KMD's video value,
+set on the RK3588 only) and the decoder reporting the VDPU381
+(vdec_ten_bit_possible), the decoder profiles HEVC_VLD_MAIN10 and
+VP9_VLD_10BIT_PROFILE2 are listed with DXGI_FORMAT_P010 output.
+
+- P010 textures are made as NV12 ones are, one R16_UNORM texture with
+  the chroma rows below the luma rows (Resource::p010), on a device with
+  10-bit decode only; never zero copy. Shader resource views see R16_UNORM
+  and R16G16_UNORM planes (aliases or plane textures as for NV12), the
+  video processor takes P010 input with the NV12 shader.
+- video/vdec.c decodes 10-bit pictures as NV15 into surfaces of its own;
+  CopyToTarget unpacks each into the P010 texture on the CPU
+  (vdec_picture_to_p010) and writes it as the NV12 copy path does.
+
+RK3576: nothing changes (no bit from the KMD, and the VDPU383 is not
+asked for 10 bit).
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
+index f3b3232..343efda 100644
+--- a/src/gallium/frontends/d3d10umd/Device.cpp
++++ b/src/gallium/frontends/d3d10umd/Device.cpp
+@@ -818,6 +818,13 @@ CheckFormatSupportImpl(Device *pDevice,         // IN
+       *pFormatCaps = VideoNv12FormatSupport(pDevice);
+       return;
+    }
++   /* P010 only with 10-bit decode on; otherwise not supported, as before */
++   if (Format == DXGI_FORMAT_P010) {
++      *pFormatCaps = VideoP010FormatSupport(pDevice);
++      if (!*pFormatCaps)
++         *pFormatCaps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
++      return;
++   }
+ 
+    enum pipe_format format = FormatTranslate(Format, false);
+    if (format == PIPE_FORMAT_NONE) {
+diff --git a/src/gallium/frontends/d3d10umd/Resource.cpp b/src/gallium/frontends/d3d10umd/Resource.cpp
+index b4b9c82..0208815 100644
+--- a/src/gallium/frontends/d3d10umd/Resource.cpp
++++ b/src/gallium/frontends/d3d10umd/Resource.cpp
+@@ -570,25 +570,28 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+     * the luma rows and, below them, half as many rows of interleaved
+     * chroma, at one pitch. A map then hands out exactly what D3D promises
+     * for NV12, a whole-resource copy copies both planes, and the decoder
+-    * writes both planes with two uploads.
++    * writes both planes with two uploads. P010 (10-bit decode, Video.cpp)
++    * the same as one R16_UNORM texture; never zero copy.
+     */
+-   bool nv12 = pCreateResource->Format == DXGI_FORMAT_NV12;
++   const bool p010 = pCreateResource->Format == DXGI_FORMAT_P010;
++   bool nv12 = pCreateResource->Format == DXGI_FORMAT_NV12 || p010;
+    bool nv12_zc = false;
+    if (nv12) {
+       Device *pDevice = CastDevice(hDevice);
+       UINT h = pCreateResource->pMipInfoList[0].TexelHeight;
+-      if (!VideoNv12FormatSupport(pDevice) ||
++      if (!(p010 ? VideoP010FormatSupport(pDevice) : VideoNv12FormatSupport(pDevice)) ||
+           (templat.target != PIPE_TEXTURE_2D_ARRAY && templat.target != PIPE_TEXTURE_2D) ||
+           pCreateResource->MipLevels != 1 || (h & 1) ||
+           (pCreateResource->pMipInfoList[0].TexelWidth & 1) || pCreateResource->SampleDesc.Count > 1) {
+-         DebugPrintf("%s: NV12 %ux%u, %u levels: not offered here\n", __func__,
++         DebugPrintf("%s: %s %ux%u, %u levels: not offered here\n", __func__, p010 ? "P010" : "NV12",
+                      pCreateResource->pMipInfoList[0].TexelWidth, h, pCreateResource->MipLevels);
+          SetError(hDevice, E_INVALIDARG);
+          return;
+       }
+-      templat.format = PIPE_FORMAT_R8_UNORM;
+-      nv12_zc = VideoNv12ZeroCopyWanted(pDevice, pCreateResource->BindFlags, pCreateResource->Usage,
+-                                        pCreateResource->MiscFlags, pCreateResource->MapFlags);
++      templat.format = p010 ? PIPE_FORMAT_R16_UNORM : PIPE_FORMAT_R8_UNORM;
++      if (!p010)
++         nv12_zc = VideoNv12ZeroCopyWanted(pDevice, pCreateResource->BindFlags, pCreateResource->Usage,
++                                           pCreateResource->MiscFlags, pCreateResource->MapFlags);
+    } else if (pCreateResource->Format == DXGI_FORMAT_UNKNOWN) {
+       assert(pCreateResource->ResourceDimension == D3D10DDIRESOURCE_BUFFER);
+       templat.format = PIPE_FORMAT_R8_UINT;
+@@ -613,6 +616,7 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+        * views see the plane textures instead (VideoNv12CreatePlanes). */
+       templat.bind = PIPE_BIND_SAMPLER_VIEW;
+       pResource->nv12 = true;
++      pResource->p010 = p010;
+       pResource->nv12_luma_height = pCreateResource->pMipInfoList[0].TexelHeight;
+    }
+ 
+@@ -977,9 +981,11 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
+    /* An NV12 texture another device made (CreateResource: one R8 texture,
+     * the chroma rows below the luma): its plane views here alias the same
+     * memory, so they see what the decoder writes into the creator's. */
+-   if (pResource->Format == DXGI_FORMAT_NV12 && templat.format == PIPE_FORMAT_R8_UNORM &&
++   if (((pResource->Format == DXGI_FORMAT_NV12 && templat.format == PIPE_FORMAT_R8_UNORM) ||
++        (pResource->Format == DXGI_FORMAT_P010 && templat.format == PIPE_FORMAT_R16_UNORM)) &&
+        desc.Height % 3 == 0) {
+       pResource->nv12 = true;
++      pResource->p010 = pResource->Format == DXGI_FORMAT_P010;
+       pResource->nv12_luma_height = desc.Height / 3 * 2;
+    }
+ 
+diff --git a/src/gallium/frontends/d3d10umd/Shader.cpp b/src/gallium/frontends/d3d10umd/Shader.cpp
+index 6770c8e..7eab4f3 100644
+--- a/src/gallium/frontends/d3d10umd/Shader.cpp
++++ b/src/gallium/frontends/d3d10umd/Shader.cpp
+@@ -1411,11 +1411,13 @@ CreateShaderResourceView1(
+ 
+    /* NV12: R8_UNORM is the luma plane, R8G8_UNORM the chroma plane, each
+     * a texture made at the texture's first view, an alias of the texture's
+-    * memory where the driver can (Resource::nv12_plane, VideoProcessor.cpp). */
++    * memory where the driver can (Resource::nv12_plane, VideoProcessor.cpp).
++    * P010: R16_UNORM and R16G16_UNORM. */
+    Resource *pNv12 = CastResource(pCreateSRView->hDrvResource);
+    if (pNv12 && pNv12->nv12) {
+-      int plane = pCreateSRView->Format == DXGI_FORMAT_R8_UNORM     ? 0
+-                : pCreateSRView->Format == DXGI_FORMAT_R8G8_UNORM ? 1 : -1;
++      const DXGI_FORMAT f0 = pNv12->p010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
++      const DXGI_FORMAT f1 = pNv12->p010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
++      int plane = pCreateSRView->Format == f0 ? 0 : pCreateSRView->Format == f1 ? 1 : -1;
+       if (plane < 0 || pCreateSRView->ResourceDimension != D3D10DDIRESOURCE_TEXTURE2D ||
+           !VideoNv12CreatePlanes(CastDevice(hDevice), pNv12)) {
+          DebugPrintf("%s: NV12 view as format %u: not offered (plane textures %d)\n", __func__,
+diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
+index 2afded3..5b0be1c 100644
+--- a/src/gallium/frontends/d3d10umd/State.h
++++ b/src/gallium/frontends/d3d10umd/State.h
+@@ -360,8 +360,11 @@ struct Resource
+    /* DXGI_FORMAT_NV12: one R8_UNORM resource with the chroma rows below the
+     * luma rows, nv12_luma_height of them and half as many again, so that a
+     * map hands out Y then interleaved UV at one pitch, as D3D lays NV12
+-    * out (Video.cpp). */
++    * out (Video.cpp). DXGI_FORMAT_P010 the same with R16_UNORM (p010):
++    * everything said of NV12 holds for it, with 16-bit samples, R16 and
++    * R16G16 plane views, and no zero copy (the decoder writes NV15). */
+    bool nv12;
++   bool p010;
+    unsigned nv12_luma_height;
+    /* Once a shader resource view of the texture is made: the planes as
+     * such views see them, R8 width x height and R8G8 width/2 x height/2,
+diff --git a/src/gallium/frontends/d3d10umd/Video.cpp b/src/gallium/frontends/d3d10umd/Video.cpp
+index 4e3968b..6ffcf33 100644
+--- a/src/gallium/frontends/d3d10umd/Video.cpp
++++ b/src/gallium/frontends/d3d10umd/Video.cpp
+@@ -1,7 +1,8 @@
+ /*
+  * Video.cpp --
+  *    D3D11 video decode: the D3D11.1 video DDI, H.264, HEVC Main, VP9
+- *    profile 0 and AV1 Main (8 bit) on the RK3576 VDPU383.
++ *    profile 0 and AV1 Main (8 bit) on the RK3576 VDPU383; on the RK3588's
++ *    VDPU381 also HEVC Main 10 and VP9 profile 2 into P010 (UmdVideo10Bit).
+  *
+  * What a player does (FFmpeg's d3d11va, mpv, Media Foundation's
+  * decoders, Chromium's D3D11VideoDecoder) and where it lands here:
+@@ -96,13 +97,19 @@ ProcessIs(const char *const *names, unsigned count)
+  *               (0 the specification's, 3 MPP's).
+  *   bit 20      UmdVideoZeroCopy 0: every picture copied (V3a), as
+  *               before zero copy.
++ *   bit 21      UmdVideoAsync: queued decodes (video/vdec.c).
++ *   bit 22      UmdVideo10Bit: HEVC Main 10 and VP9 profile 2 with P010
++ *               output, when the decoder is the RK3588's VDPU381
++ *               (vdec_ten_bit_possible); the KMD sets it on the RK3588 only.
+  * A UMD from before these bits sees a value above 3 and offers nothing.
+  */
+ #define VIDEO_CODECS_ALL 0xFu
+ #define VIDEO_NO_ZERO_COPY (1u << 20)   /* maliwddm_abi.h MW_UMD_VIDEO_NO_ZERO_COPY */
+ #define VIDEO_ASYNC (1u << 21)          /* maliwddm_abi.h MW_UMD_VIDEO_ASYNC: queued decodes (vdec.c) */
++#define VIDEO_TEN_BIT (1u << 22)        /* maliwddm_abi.h MW_UMD_VIDEO_10BIT: HEVC Main 10, VP9 profile 2 */
+ static unsigned g_video_codecs, g_video_av1_synth, g_video_vp9_mpp;
+ static bool g_video_zero_copy = true;
++static bool g_video_ten_bit;
+ 
+ /* The NV12 decoder outputs (BIND_DECODER) of this process, by what became
+  * of them, for the decoder's last log line: made for the decoder to write
+@@ -131,6 +138,7 @@ VideoEffective(unsigned setting)
+    g_video_av1_synth = (setting >> 16) & 1;
+    g_video_vp9_mpp = (setting >> 18) & 3;
+    g_video_zero_copy = !(setting & VIDEO_NO_ZERO_COPY);
++   g_video_ten_bit = (setting & VIDEO_TEN_BIT) != 0;
+    if (setting & VIDEO_ASYNC)
+       vdec_set_async(1);
+    if (ProcessIs(never, ARRAYSIZE(never)))
+@@ -148,6 +156,12 @@ static const GUID ProfileH264 =
+ /* D3D11_DECODER_PROFILE_HEVC_VLD_MAIN (DXVA_ModeHEVC_VLD_Main) */
+ static const GUID ProfileHevcMain =
+    { 0x5b11d51b, 0x2f4c, 0x4452, { 0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0 } };
++/* D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10 (DXVA_ModeHEVC_VLD_Main10) */
++static const GUID ProfileHevcMain10 =
++   { 0x107af0e0, 0xef1a, 0x4d19, { 0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13 } };
++/* D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2 (DXVA_ModeVP9_VLD_10bit_Profile2) */
++static const GUID ProfileVp9Profile2 =
++   { 0xa4c749ef, 0x6ecf, 0x48aa, { 0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7 } };
+ /* D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0 (DXVA_ModeVP9_VLD_Profile0) */
+ static const GUID ProfileVp9Profile0 =
+    { 0x463707f8, 0xa1d0, 0x4585, { 0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e } };
+@@ -159,13 +173,15 @@ static const GUID NoEncrypt =
+    { 0x1b81bed0, 0xa0c7, 0x11d3, { 0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5 } };
+ 
+ /*
+- * The profiles, in the order they are listed. 8 bit 4:2:0 only, NV12 out:
+- * the VDPU383 also decodes HEVC Main 10, VP9 profile 2 and 10-bit AV1, but
+- * writes 10-bit pictures in a packed layout of its own (4 samples in 5
+- * bytes) and this UMD has no P010 texture yet; the HEVC register builder
+- * is Main only. So HEVC Main 10 and VP9 profile 2 are not listed, and the
+- * AV1 profile takes NV12 only (a player asks for P010 for a 10-bit stream,
+- * is told no, and decodes it in software).
++ * The profiles, in the order they are listed. 8 bit 4:2:0 with NV12 out;
++ * HEVC Main 10 and VP9 profile 2 with P010 out on the RK3588's VDPU381
++ * only, with UmdVideo10Bit (TenBitOffered). The decoders write 10-bit
++ * pictures as NV15 (4 samples in 5 bytes): video/vdec.c decodes them into
++ * surfaces of its own and each picture is unpacked into the application's
++ * P010 texture on the CPU (CopyToTarget; no zero copy). The RK3576's
++ * VDPU383 writes another 10-bit layout, so nothing 10-bit is listed there;
++ * AV1 takes NV12 only (a player asks for P010 for a 10-bit stream, is told
++ * no, and decodes it in software).
+  *
+  * ConfigBitstreamRaw: 2 (short slices) for H.264, 1 for the others, which
+  * is what Chromium's D3D11VideoDecoder asks for and FFmpeg takes.
+@@ -175,13 +191,17 @@ struct VideoProfile {
+    vdec_codec codec;
+    UINT bitstream_raw;
+    const char *name;
++   DXGI_FORMAT format;
++   bool ten_bit;
+ };
+ 
+ static const VideoProfile Profiles[] = {
+-   { &ProfileH264, VDEC_CODEC_H264, 2, "H.264" },
+-   { &ProfileHevcMain, VDEC_CODEC_HEVC, 1, "HEVC Main" },
+-   { &ProfileVp9Profile0, VDEC_CODEC_VP9, 1, "VP9 profile 0" },
+-   { &ProfileAv1Profile0, VDEC_CODEC_AV1, 1, "AV1 Main" },
++   { &ProfileH264, VDEC_CODEC_H264, 2, "H.264", DXGI_FORMAT_NV12, false },
++   { &ProfileHevcMain, VDEC_CODEC_HEVC, 1, "HEVC Main", DXGI_FORMAT_NV12, false },
++   { &ProfileVp9Profile0, VDEC_CODEC_VP9, 1, "VP9 profile 0", DXGI_FORMAT_NV12, false },
++   { &ProfileAv1Profile0, VDEC_CODEC_AV1, 1, "AV1 Main", DXGI_FORMAT_NV12, false },
++   { &ProfileHevcMain10, VDEC_CODEC_HEVC, 1, "HEVC Main 10", DXGI_FORMAT_P010, true },
++   { &ProfileVp9Profile2, VDEC_CODEC_VP9, 1, "VP9 profile 2", DXGI_FORMAT_P010, true },
+ };
+ 
+ /* The VDPU383's limit as this UMD offers it, for every codec (vendor:
+@@ -196,6 +216,19 @@ CodecOffered(vdec_codec codec)
+    return (mask >> codec) & 1;
+ }
+ 
++/* 10-bit profiles: UmdVideo10Bit, and the decoder is the VDPU381. */
++static bool
++TenBitOffered(void)
++{
++   return g_video_ten_bit && vdec_ten_bit_possible();
++}
++
++static bool
++ProfileUsable(const VideoProfile *p)
++{
++   return CodecOffered(p->codec) && (!p->ten_bit || TenBitOffered());
++}
++
+ static bool
+ ProfilesOffered(const Device *pDevice)
+ {
+@@ -208,7 +241,7 @@ FindProfile(const GUID *guid)
+ {
+    for (unsigned i = 0; i < ARRAYSIZE(Profiles); i++)
+       if (IsEqualGUID(*guid, *Profiles[i].guid))
+-         return CodecOffered(Profiles[i].codec) ? &Profiles[i] : NULL;
++         return ProfileUsable(&Profiles[i]) ? &Profiles[i] : NULL;
+    return NULL;
+ }
+ 
+@@ -217,7 +250,7 @@ static const VideoProfile *
+ NthProfile(UINT index)
+ {
+    for (unsigned i = 0; i < ARRAYSIZE(Profiles); i++)
+-      if (CodecOffered(Profiles[i].codec) && index-- == 0)
++      if (ProfileUsable(&Profiles[i]) && index-- == 0)
+          return &Profiles[i];
+    return NULL;
+ }
+@@ -263,6 +296,8 @@ struct VideoDecoder {
+    V383_DXVA_Tile_AV1 *tiles;
+    unsigned num_tiles, tiles_cap;
+    uint8_t *slice_tmp;                  /* SLICE_CONTROL_MAX, the slice control as read */
++   uint8_t *p010;                       /* 10 bit: a picture unpacked from NV15 (CopyToTarget) */
++   size_t p010_size;
+    unsigned slices;
+    unsigned frames, errors, logged, zero_copy;
+ };
+@@ -292,6 +327,17 @@ VideoNv12FormatSupport(Device *pDevice)
+           D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
+ }
+ 
++UINT
++VideoP010FormatSupport(Device *pDevice)
++{
++   /* As NV12, only where 10-bit decode is on (the KMD sets the bit on the
++    * RK3588 only); the decoder itself is not asked here, CheckFormatSupport
++    * runs at every device's creation. */
++   if (!pDevice->ddi11_1 || pDevice->video < 2 || !g_video_ten_bit)
++      return 0;
++   return VideoNv12FormatSupport(pDevice);
++}
++
+ /* -------------------------------------------------------- decoder caps */
+ 
+ static VOID APIENTRY
+@@ -304,8 +350,9 @@ VideoGetVideoDecoderProfileCount(D3D10DDI_HDEVICE hDevice, UINT *pCount)
+       while (NthProfile(n))
+          n++;
+    *pCount = n;
+-   DebugPrintf("video: %u decoder profile(s) (UmdVideo here %u, codecs 0x%x, decoder %s)\n", *pCount,
++   DebugPrintf("video: %u decoder profile(s) (UmdVideo here %u, codecs 0x%x, 10 bit %s, decoder %s)\n", *pCount,
+                pDevice->video, g_video_codecs ? g_video_codecs : VIDEO_CODECS_ALL,
++               !g_video_ten_bit ? "off" : TenBitOffered() ? "on" : "not on this decoder",
+                vdec_available() ? "available" : "absent");
+ }
+ 
+@@ -323,9 +370,11 @@ VideoGetVideoDecoderProfile(D3D10DDI_HDEVICE hDevice, UINT Index, GUID *pGuid)
+ static const VideoProfile *
+ DescSupported(Device *pDevice, const GUID *guid, DXGI_FORMAT format)
+ {
+-   if (!ProfilesOffered(pDevice) || format != DXGI_FORMAT_NV12)
++   const VideoProfile *p;
++
++   if (!ProfilesOffered(pDevice) || !(p = FindProfile(guid)) || format != p->format)
+       return NULL;
+-   return FindProfile(guid);
++   return p;
+ }
+ 
+ static VOID APIENTRY
+@@ -441,6 +490,7 @@ VideoCreateVideoDecoder(D3D10DDI_HDEVICE hDevice, const D3D11_1DDIARG_CREATEVIDE
+    opt.av1_synth = g_video_av1_synth;
+    opt.vp9_options = g_video_vp9_mpp;
+    opt.no_zero_copy = g_video_zero_copy ? 0 : 1;
++   opt.ten_bit = p->ten_bit ? 1 : 0;
+    d->dec = vdec_create(p->codec, d->width, d->height, &opt, err, sizeof err);
+    if (!d->dec) {
+       DebugPrintf("video: CreateVideoDecoder %s %ux%u: %s\n", p->name, d->width, d->height, err);
+@@ -448,6 +498,7 @@ VideoCreateVideoDecoder(D3D10DDI_HDEVICE hDevice, const D3D11_1DDIARG_CREATEVIDE
+    }
+    DebugPrintf("video: %s decoder %ux%u created (AV1 stream form %u, VP9 options 0x%x, zero copy %s)\n",
+                p->name, d->width, d->height, opt.av1_synth, opt.vp9_options,
++               p->ten_bit ? "never (10 bit: NV15 unpacked into P010)" :
+                !g_video_zero_copy ? "off (UmdVideoZeroCopy 0)" :
+                vdec_zero_copy_possible() ? "possible" : "not with this vdpu383.sys");
+    return S_OK;
+@@ -483,6 +534,7 @@ VideoDestroyVideoDecoder(D3D10DDI_HDEVICE, D3D11_1DDI_HDECODE hDecode)
+    free(d->bitstream);
+    free(d->tiles);
+    free(d->slice_tmp);
++   free(d->p010);
+    memset(d, 0, sizeof *d);
+ }
+ 
+@@ -661,17 +713,42 @@ VideoVideoDecoderSubmitBuffers(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HDECODE hDec
+ }
+ 
+ /* The decoded picture into the application's texture: luma rows, then the
+- * interleaved chroma rows below them (Resource.cpp's NV12). */
++ * interleaved chroma rows below them (Resource.cpp's NV12). A 10-bit
++ * picture (NV15) is unpacked into P010 first, here on the CPU
++ * (vdec_picture_to_p010; a shader later), and written the same way. */
+ static bool
+-CopyToTarget(Device *pDevice, VideoOutputView *v, const vdec_picture *pic)
++CopyToTarget(Device *pDevice, VideoDecoder *d, VideoOutputView *v, const vdec_picture *pic)
+ {
+    Resource *r = v->resource;
+    struct pipe_context *pipe = pDevice->pipe;
+    struct pipe_box box;
+    unsigned w, h;
+ 
+-   if (!r || !r->resource || !r->nv12)
++   if (!r || !r->resource || !r->nv12 || r->p010 != (pic->format == VDEC_FMT_NV15))
+       return false;
++   if (pic->format == VDEC_FMT_NV15) {
++      size_t need;
++
++      w = MIN2(r->resource->width0, (pic->width + 1) & ~1u) & ~1u;
++      h = MIN2(MIN2(r->nv12_luma_height, (pic->height + 1) & ~1u), pic->luma_rows) & ~1u;
++      need = (size_t)w * 2 * h * 3 / 2;
++      if (need > d->p010_size) {
++         uint8_t *n = (uint8_t *)realloc(d->p010, need);
++         if (!n)
++            return false;
++         d->p010 = n;
++         d->p010_size = need;
++      }
++      if (vdec_picture_to_p010(pic, d->p010, w * 2, h, w, h))
++         return false;
++      VideoNv12BeforeWrite(pipe, r, v->slice);
++      u_box_3d(0, 0, v->slice, w, h, 1, &box);
++      pipe->texture_subdata(pipe, r->resource, 0, PIPE_MAP_WRITE, &box, d->p010, w * 2, 0);
++      u_box_3d(0, r->nv12_luma_height, v->slice, w, h / 2, 1, &box);
++      pipe->texture_subdata(pipe, r->resource, 0, PIPE_MAP_WRITE, &box, d->p010 + (size_t)w * 2 * h, w * 2, 0);
++      VideoNv12WritePlanes(pipe, r, v->slice, d->p010, d->p010 + (size_t)w * 2 * h, w * 2, w, h);
++      return true;
++   }
+    w = MIN2(r->resource->width0, pic->stride);
+    h = MIN2(r->nv12_luma_height, pic->luma_rows);
+    VideoNv12BeforeWrite(pipe, r, v->slice);
+@@ -881,9 +958,10 @@ VideoVideoDecoderEndFrame(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HDECODE hDecode)
+          /* Its plane views, if it has any, read it back when used. */
+          VideoNv12MarkStale(d->target->resource, d->target->slice);
+       } else if (rc == 0) {
+-         ok = CopyToTarget(pDevice, d->target, &pic);
++         ok = CopyToTarget(pDevice, d, d->target, &pic);
+          if (!ok)
+-            snprintf(err, sizeof err, "the output view is not an NV12 texture");
++            snprintf(err, sizeof err, "the output view is not an %s texture (or no memory to unpack into)",
++                     pic.format == VDEC_FMT_NV15 ? "P010" : "NV12");
+       }
+    }
+ 
+@@ -921,7 +999,8 @@ VideoCreateVideoDecoderOutputView(D3D10DDI_HDEVICE, const D3D11_1DDIARG_CREATEVI
+    Resource *r = CastResource(p->hDrvResource);
+ 
+    memset(v, 0, sizeof *v);
+-   if (!r || !r->nv12 || !FindProfile(&p->DecodeProfile) ||
++   const VideoProfile *prof = FindProfile(&p->DecodeProfile);
++   if (!r || !r->nv12 || !prof || r->p010 != prof->ten_bit ||
+        p->FirstArraySlice >= r->resource->array_size)
+       return E_INVALIDARG;
+    v->resource = r;
+diff --git a/src/gallium/frontends/d3d10umd/Video.h b/src/gallium/frontends/d3d10umd/Video.h
+index 6a2262b..7de1a8a 100644
+--- a/src/gallium/frontends/d3d10umd/Video.h
++++ b/src/gallium/frontends/d3d10umd/Video.h
+@@ -21,6 +21,8 @@ HRESULT APIENTRY VideoRetrieveSubObject(D3D10DDI_HDEVICE hDevice, UINT32 SubDevi
+ 
+ /* CheckFormatSupport's answer for DXGI_FORMAT_NV12 on this device. */
+ UINT VideoNv12FormatSupport(struct Device *pDevice);
++/* The same for DXGI_FORMAT_P010: 0 unless 10-bit decode is on (UmdVideo10Bit). */
++UINT VideoP010FormatSupport(struct Device *pDevice);
+ 
+ /* Zero copy (docs/VIDEO-DECODE.md V3b): whether an NV12 texture made with
+  * these flags is made for the decoder to write into (linear, Resource.cpp),
+diff --git a/src/gallium/frontends/d3d10umd/VideoProcessor.cpp b/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
+index bb1cbae..6c52756 100644
+--- a/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
++++ b/src/gallium/frontends/d3d10umd/VideoProcessor.cpp
+@@ -125,6 +125,7 @@ VideoProcessorFormat(DXGI_FORMAT format)
+ {
+    switch (format) {
+    case DXGI_FORMAT_NV12:
++   case DXGI_FORMAT_P010:      /* sampled as NV12 is, the R16 values normalised the same way */
+       return D3D11_1DDI_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+@@ -951,11 +952,11 @@ CreateAliases(struct pipe_screen *screen, Resource *r)
+    t.array_size = tex->array_size;
+    t.usage = PIPE_USAGE_DEFAULT;
+    t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR;
+-   t.format = PIPE_FORMAT_R8_UNORM;
++   t.format = r->p010 ? PIPE_FORMAT_R16_UNORM : PIPE_FORMAT_R8_UNORM;
+    r->nv12_plane[0] = screen->resource_alias(screen, tex, &t, 0);
+    t.width0 = tex->width0 / 2;
+    t.height0 = r->nv12_luma_height / 2;
+-   t.format = PIPE_FORMAT_R8G8_UNORM;
++   t.format = r->p010 ? PIPE_FORMAT_R16G16_UNORM : PIPE_FORMAT_R8G8_UNORM;
+    r->nv12_plane[1] = r->nv12_plane[0] ? screen->resource_alias(screen, tex, &t, r->nv12_luma_height)
+                                         : NULL;
+    if (!r->nv12_plane[1]) {
+@@ -980,8 +981,9 @@ VideoNv12CreatePlanes(Device *pDevice, Resource *r)
+    if (CreateAliases(screen, r)) {
+       r->nv12_device = pDevice;
+       g_plane_aliases++;
+-      DebugPrintf("video: NV12 %ux%u x%u: its shader resource views alias it (R8 and R8G8 over its "
+-                  "memory)%s%s\n", tex->width0, r->nv12_luma_height, tex->array_size,
++      DebugPrintf("video: %s %ux%u x%u: its shader resource views alias it (%s over its "
++                  "memory)%s%s\n", r->p010 ? "P010" : "NV12", tex->width0, r->nv12_luma_height,
++                  tex->array_size, r->p010 ? "R16 and R16G16" : "R8 and R8G8",
+                   r->nv12_zc ? ", the decoder writes the texture" : "",
+                   r->shared_allocation ? ", shared" : "");
+       return true;
+@@ -994,11 +996,11 @@ VideoNv12CreatePlanes(Device *pDevice, Resource *r)
+    t.array_size = tex->array_size;
+    t.usage = PIPE_USAGE_DEFAULT;
+    t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR;
+-   t.format = PIPE_FORMAT_R8_UNORM;
++   t.format = r->p010 ? PIPE_FORMAT_R16_UNORM : PIPE_FORMAT_R8_UNORM;
+    r->nv12_plane[0] = screen->resource_create(screen, &t);
+    t.width0 = tex->width0 / 2;
+    t.height0 = r->nv12_luma_height / 2;
+-   t.format = PIPE_FORMAT_R8G8_UNORM;
++   t.format = r->p010 ? PIPE_FORMAT_R16G16_UNORM : PIPE_FORMAT_R8G8_UNORM;
+    r->nv12_plane[1] = screen->resource_create(screen, &t);
+    r->nv12_stale = (uint8_t *)calloc(tex->array_size, 1);
+    if (!r->nv12_plane[0] || !r->nv12_plane[1] || !r->nv12_stale) {

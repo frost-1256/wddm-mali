@@ -1,7 +1,8 @@
 /*
  * vdec.h - the user-mode driver's video decoder backend: DXVA pictures
  * (H.264, HEVC Main, VP9 profile 0, AV1 Main 8 bit) decoded by the RK3576
- * VDPU383.
+ * VDPU383; on the RK3588's VDPU381 also HEVC Main 10 and VP9 profile 2
+ * (vdec_options.ten_bit).
  *
  * Milestone V3a (docs/VIDEO-DECODE.md): the decoder is driven through
  * vdpu383.sys (woa-rk3576, drivers/video/vdpu383) for the process that
@@ -78,7 +79,17 @@ typedef struct vdec_options {
     unsigned vp9_options;
     /* 1: never decode into the application's texture (UmdVideoZeroCopy 0) */
     unsigned no_zero_copy;
+    /* 1: a 10-bit decoder, HEVC Main 10 or VP9 profile 2, on the VDPU381
+     * only (vdec_ten_bit_possible). The decoder writes NV15 (four samples
+     * in five bytes, vdpu383/lib/v38x_nv15.h) into surfaces of its own at
+     * MPP's row pitch (v381_nv15_hor_stride); never zero copy. Pictures
+     * come out as VDEC_FMT_NV15, for vdec_picture_to_p010. */
+    unsigned ten_bit;
 } vdec_options;
+
+/* vdec_picture.format */
+#define VDEC_FMT_NV12 0         /* 8 bit: luma bytes, then interleaved Cb Cr bytes */
+#define VDEC_FMT_NV15 1         /* 10 bit: the same planes, rows of 10-bit samples packed 4 in 5 bytes */
 
 typedef struct vdec vdec;
 typedef struct vdec vdec_h264;          /* the name of milestone V3a */
@@ -89,6 +100,7 @@ typedef struct vdec_picture {
     unsigned stride;            /* bytes per row, both planes */
     unsigned luma_rows;         /* rows of luma before the chroma starts */
     unsigned width, height;     /* the picture (H.264: macroblocks * 16; HEVC, VP9, AV1: as coded) */
+    unsigned format;            /* VDEC_FMT_*; NV15 is never in_target */
 } vdec_picture;
 
 /* How the decoder is reached (vdec_stats.path; vdec.c, "transport") */
@@ -115,7 +127,7 @@ typedef struct vdec_stats {
     unsigned path;              /* VDEC_PATH_* */
     unsigned kmd_calls;         /* escapes to maliwddm made by this process */
     unsigned session_runs;      /* vdpu383.sys's decodes through sessions (all processes), 0 if unknown */
-    unsigned ip;                /* the decoder: 383 (RK3576 VDPU383) or 381 (RK3588 VDPU381, H.264 only) */
+    unsigned ip;                /* the decoder: 383 (RK3576 VDPU383) or 381 (RK3588 VDPU381) */
     unsigned async;             /* pictures queued to the worker thread (D3D10UMD_VDEC_ASYNC) */
 } vdec_stats;
 
@@ -141,6 +153,22 @@ typedef struct vdec_target {
 /* 1 when a decoder can be opened in this process (the device or the fake);
  * cached after the first call. */
 int vdec_available(void);
+
+/* 1 when 10-bit decoders (vdec_options.ten_bit) can be made: the decoder
+ * is the RK3588's VDPU381. The RK3576's VDPU383 writes 10 bit in another
+ * layout, which this backend does not handle: 0 there. */
+int vdec_ten_bit_possible(void);
+
+/*
+ * An NV15 picture (VDEC_FMT_NV15, not in_target) into P010: width x height
+ * luma samples, rows dst_stride bytes apart, the chroma rows from dst +
+ * dst_stride * dst_rows (DXGI_FORMAT_P010: 16-bit little-endian words, the
+ * sample in the upper ten bits). width and height even, at most the
+ * picture's (rounded up to even) and its surface's. 0, or -1 when pic is
+ * not such a picture or the sizes do not fit it.
+ */
+int vdec_picture_to_p010(const vdec_picture *pic, uint8_t *dst, unsigned dst_stride, unsigned dst_rows,
+                         unsigned width, unsigned height);
 
 /*
  * The escape to maliwddm for VDEC_PATH_KMD (vdec_kmd.h): data is a
@@ -172,13 +200,13 @@ int vdec_h264_decode(vdec *d, const V383_DXVA_PicParams_H264 *pp,
                      const V383_DXVA_Qmatrix_H264 *qm, const uint8_t *bitstream,
                      unsigned bitstream_len, vdec_picture *out, char *err, size_t errlen);
 
-/* HEVC Main: the slice segment NAL units, each behind 00 00 01
+/* HEVC Main (Main 10 with vdec_options.ten_bit): the slice segment NAL units, each behind 00 00 01
  * (ConfigBitstreamRaw 1); qm when scaling_list_enabled_flag. */
 int vdec_hevc_decode(vdec *d, const V383_DXVA_PicParams_HEVC *pp, const V383_DXVA_Qmatrix_HEVC *qm,
                      const uint8_t *bitstream, unsigned bitstream_len, vdec_picture *out,
                      char *err, size_t errlen);
 
-/* VP9 profile 0: the whole frame, uncompressed header first. Call once per
+/* VP9 profile 0 (profile 2 with vdec_options.ten_bit): the whole frame, uncompressed header first. Call once per
  * frame the application submits, in decode order. */
 int vdec_vp9_decode(vdec *d, const V383_DXVA_PicParams_VP9 *pp, const uint8_t *frame,
                     unsigned frame_len, vdec_picture *out, char *err, size_t errlen);
@@ -223,6 +251,9 @@ void vdec_set_async(int on);
 static inline uint8_t vdec_fake_luma(unsigned status_report) { return (uint8_t)status_report; }
 static inline uint8_t vdec_fake_chroma(unsigned index) { return (uint8_t)(0x80 ^ index); }
 static inline uint8_t vdec_fake_chroma_v(unsigned index) { return (uint8_t)(0x40 ^ index); }
+/* A 10-bit decoder's fake writes the same pattern as 10-bit samples, each
+ * byte b above as (b << 2) | 1 (a P010 word: that << 6). */
+static inline uint16_t vdec_fake_10(uint8_t b) { return (uint16_t)((b << 2) | 1); }
 
 #ifdef __cplusplus
 }

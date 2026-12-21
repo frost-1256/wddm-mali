@@ -58,7 +58,7 @@ GPU0 Device Parameters, see [SETTINGS.md](SETTINGS.md): `UmdVideo`
 mpv, ffmpeg, ffplay, ffprobe, vlc, vdectest and d3dprobe; 2 the same with
 the decoder's profiles; 3 as 2 in every process except dwm, LogonUI and
 consent), `UmdVideoCodecs`, `UmdAv1Synth`, `UmdVp9Mpp`,
-`UmdVideoZeroCopy`. All need a full restart.
+`UmdVideoZeroCopy`, `UmdVideo10Bit` (RK3588 only). All need a full restart.
 
 vdpu383.sys (`ACPI\RKCP0383\0\Device Parameters`): `UserAccess` 0, 1 or
 2 as above; 0 with the maliwddm path.
@@ -70,7 +70,7 @@ by vdpu383.sys, which reports `VDPU383_INFO.ip` 381). H.264, HEVC Main
 and VP9 profile 0 (no AV1, another block on the RK3588; VP9 from 32x32,
 smaller decoders are refused so the player decodes in software): the KMD
 limits `UmdVideoCodecs` to those three there. Defaults on the RK3588:
-`UmdVideo` 2, `UmdReportFL11` 1, `UmdVideoZeroCopy` 1. With
+`UmdVideo` 2, `UmdReportFL11` 1, `UmdVideoZeroCopy` 1, `UmdVideoAsync` 1. With
 `UmdReportFL11` 1, `UmdVideo` 2 reaches the Chromium GPU process (Mesa
 patch 0105; before it Edge needed 3 on the RK3588). `UmdVideo` 3
 crashed explorer, ShellHost and TabTip before patch 0104 (minimum
@@ -93,6 +93,14 @@ UMD 0.7 to 0.9 ms. One picture at a time that gives 250 to 285 fps; with
 the decoder's own limit on one core. Clocks from the CRU: aclk 750, core
 and cabac 594 MHz.
 
+HEVC 1080p (t-hevc): 209 to 216 fps one at a time, 282 to 296 queued,
+MD5 equal to software; the decoder takes 1.36 ms per picture, the
+backend 2.2 ms (the builder's byte writes into the uncached auxiliary
+buffer, now built in cached memory and copied once). VP9 is not queued.
+Soak with `UmdVideoAsync` 1, 33 minutes: Edge H.264 and VP9 1080p loops
+and FFmpeg, about 60000 decodes, no decoder timeout, TDR, CSF reset or
+application error; Edge drops the same with and without queueing.
+
 UMD environment variables, for tests:
 
 | Variable | Effect |
@@ -102,7 +110,7 @@ UMD environment variables, for tests:
 | `D3D10UMD_VDEC_ZEROCOPY=0` | force the copy path |
 | `D3D10UMD_UMDVIDEO=<n>` | `UmdVideo` when no KMD answers (CI) |
 | `D3D10UMD_VDEC_FAKE_IP=381` | with the fake: build the RK3588 VDPU381's register file (CI) |
-| `D3D10UMD_VDEC_ASYNC=1` | queue H.264 zero copy pictures to a worker thread (`UmdVideoAsync` 1) |
+| `D3D10UMD_VDEC_ASYNC=1` | queue H.264 and HEVC zero copy pictures to a worker thread (`UmdVideoAsync` 1) |
 | `D3D10UMD_VDEC_PROFILE=<file>` | per decoder, append the mean time per picture: application, backend, call, and the driver's split (decoder, interrupt to thread) from vdpu383.sys interface 6 |
 
 ## 3. Codec status
@@ -113,7 +121,9 @@ UMD environment variables, for tests:
 | HEVC Main | `5b11d51b-2f4c-4452-bcc3-09f2a1160cc0` | 1 | board: matches software decode; vdpu383test 60 of 75 conformance streams bit-exact, the rest allocation failures fixed since by the driver's IOMMU, not rerun |
 | VP9 profile 0 | `463707f8-a1d0-4585-876d-83aa6d60b89e` | 1 | board: matches software decode; 215 vectors checked off the board |
 | AV1 Main, 8 bit | `b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a` | 1 | reference slot bug fixed (section 9), not rerun on the board; 21 streams checked off the board |
-| 10 bit (HEVC Main 10, VP9 profile 2, AV1 10 bit) | | | not offered |
+| HEVC Main 10 (RK3588, `UmdVideo10Bit` 1) | `107af0e0-ef1a-4d19-aba8-67a163073d13` | 1 | P010 out; CI only through the UMD (vdpu383test board-tested the builder) |
+| VP9 profile 2 (RK3588, `UmdVideo10Bit` 1) | `a4c749ef-6ecf-48aa-8448-50a7a1165ff7` | 1 | P010 out; CI only through the UMD (vdpu383test board-tested the builder) |
+| 10 bit on the RK3576, AV1 10 bit | | | not offered |
 | V4 video processor and plane views | | | CI on softpipe only; Edge 2026-11-26 showed wrong chroma through the plane views (CHROMIUM-VIDEO.md, C3) |
 
 The board results are from FFmpeg on the JLCLab (LCKFB) TaishanPi 3M, 2026-11-25.
@@ -126,10 +136,13 @@ Slice and tile offsets are relative to the bitstream buffer of the same
 (Chromium does this) works. AV1 texture indices must be below 32; a
 higher index fails that frame.
 
-Why no 10 bit: the decoder writes 10-bit pictures packed (4 samples in 5
-bytes), the UMD has no P010 texture, and the HEVC builder is Main only.
-`CheckVideoDecoderFormat` refuses P010, so players decode 10-bit streams
-in software.
+10 bit (RK3588, `UmdVideo10Bit` 1): the VDPU381 writes NV15 (4 samples
+in 5 bytes). video/vdec.c decodes into NV15 surfaces of its own at MPP's
+row pitch (`v381_nv15_hor_stride`), and each picture is unpacked into the
+application's P010 texture on the CPU (`vdec_picture_to_p010`, Mesa patch
+0108). No zero copy. P010 textures have R16/R16G16 plane views and are
+video processor input. Elsewhere `CheckVideoDecoderFormat` refuses P010,
+so players decode 10-bit streams in software.
 
 ## 4. Tests and CI
 

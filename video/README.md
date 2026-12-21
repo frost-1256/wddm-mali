@@ -5,7 +5,9 @@ directory to `src/gallium/frontends/d3d10umd/video`). The design and the
 board test are in [docs/VIDEO-DECODE.md](../docs/VIDEO-DECODE.md).
 
 - `vdec.c`, `vdec.h`: DXVA H.264, HEVC Main, VP9 profile 0 and AV1 Main
-  (8 bit) pictures decoded through vdpu383.sys's bring-up interface, one
+  (8 bit) pictures, and on the RK3588's VDPU381 HEVC Main 10 and VP9
+  profile 2 (NV15 surfaces at MPP's pitch, unpacked to P010 by
+  `vdec_picture_to_p010`) decoded through vdpu383.sys's bring-up interface, one
   decoder surface per DXVA surface index; each call an escape to maliwddm
   (`vdec_kmd.h`, docs/CHROMIUM-VIDEO.md C2), or straight to the device when
   that path is off; a fake decoder for CI
@@ -31,7 +33,8 @@ board test are in [docs/VIDEO-DECODE.md](../docs/VIDEO-DECODE.md).
   builder when the driver reports ip 381. HEVC Main and VP9 profile 0
   for the VDPU381 (`lib/vdpu381_hevc.*`, `lib/vdpu381_vp9.*`), the shared
   HEVC RPS table writer and `vdpu383_ioctl.h` (interface 6) are from
-  woa-rockchip d873c83. Keep the files
+  woa-rockchip d873c83; their 10-bit (Main 10, profile 2) versions and
+  `lib/v38x_nv15.h` (MPP's NV15 pitch, NV15 to P010) from 6554919. Keep the files
   identical to that tree; sha256 at the copy:
 
 ```
@@ -43,10 +46,11 @@ ff8de91ad7402abd08b56c62e2af945d73e45a7791b933a781d02df880a8fa7d  lib/v383_dxva_
 baf596eba17a517edbef76f750922ddaa4fb26218be46999a407d0bb25412f8a  lib/vdpu383_h264.h
 1d21ea87602d54e3e4f231ab90b5f068b751bb2353dd0a0f73116f70d8961549  lib/vdpu381_h264.c
 9dda3a6ad6780822d95e53ebcdbefd1623a945ddfb5a231ee94a3864489c1512  lib/vdpu381_h264.h
-a4067afb7d273547bb293054f066b4fdead3fb170b9581830094e0c552d914b8  lib/vdpu381_vp9.h
-35a69e0ba84dbdf5978522e75d788f5e34173396a57826eb4b5490ab9518c4b4  lib/vdpu381_vp9.c
-358e0102188e5cd7e2075aae6b8fdd92e195af557606b9897d8f9a401f8baba8  lib/vdpu381_hevc.h
-58cba76b760187f193c17f2d10d77e955cfa358a4fc94b0c311d144cc6a74c87  lib/vdpu381_hevc.c
+69f4b252099e77da6336c0fbd9319637d5d94508116408f4954dfb8e4ffaf113  lib/vdpu381_vp9.h
+cf24326cee6393f6622351da2277e9afe120cefbab530ec9d4213463d5bb4055  lib/vdpu381_vp9.c
+7a7e614c8f3f1327e09988136cb3b4dcd4b2e1b981611c652e277dd822392ebf  lib/vdpu381_hevc.h
+b0f11e30ce3be64ce3eccb2197d2262302206d28791e58766abc350528fc1bdc  lib/vdpu381_hevc.c
+d9b3260b794d11ac0c0458a5f58195da81fe1e8300a34ecc5d22eafff0172029  lib/v38x_nv15.h
 2b008ae34c932bdd3c92eb66da7931ea4c69a9962f3e8c8cbedc57fc6a2861ed  lib/vdpu383_cabac.c
 467549c6070ab54b075e8bae97280db958c542de2ff0eb7a23c46eb1300e803a  lib/vdpu383_hevc.c
 8655afacb2ebaa4b103f5deb93ff2e458ebb3afa066478ba43b00f9c81c1d6ba  lib/vdpu383_hevc.h
@@ -94,6 +98,8 @@ yuv420p`) with the md5 vdectest prints as `output md5`:
 | `testsrc-176x144-high.264` | `4889b443...` | `-c:v libx264 -profile:v high -preset medium -bf 2 -g 12 -x264-params keyint=12:min-keyint=12:scenecut=0 -bsf:v h264_mp4toannexb -f h264`, 12 frames | `28b5ac0bb9dbb31571f6692a27b3d31a` |
 | `testsrc-176x144-main.hevc` | `ce4c271a...` | `-c:v libx265 -preset medium -x265-params keyint=12:min-keyint=12:scenecut=0:bframes=3:b-adapt=0:b-pyramid=1 -f hevc`, 12 frames (I, P, B, referenced B) | `10f8ca257adc8a71cd23d34050735b1c` |
 | `testsrc-176x144-p0.ivf` | `157fbee0...` | `-c:v libvpx-vp9 -b:v 200k -g 12 -auto-alt-ref 1 -lag-in-frames 8 -f ivf`, 12 frames | `58a90238270c1b1cd87f8aabab4563e2` |
+| `testsrc-176x144-main10.hevc` | `1cf81820...` | as the Main stream with `-pix_fmt yuv420p10le -profile:v main10` (FFmpeg 6.1.1), 12 frames | `4f690395fb43153844f8d92f61d46aa6` (yuv420p10le) |
+| `testsrc-176x144-p2.ivf` | `6c28734c...` | as the profile 0 stream with `-pix_fmt yuv420p10le -profile:v 2`, 12 frames | `1e56b1f80912db63a7b730aad203c092` (yuv420p10le) |
 | `testsrc-352x288-2tiles.av1.ivf` | `21022137...` | `-c:v libaom-av1 -cpu-used 6 -b:v 300k -g 12 -tile-columns 1 -tile-rows 0 -row-mt 0 -f ivf` at 352x288, 12 frames shown (13 decoded, 4 hidden, 3 shown again, 2 tiles) | `b67b6b2e6f33e3ff19a88ee653571362` |
 
 All made with `-f lavfi -i testsrc=size=WxH:rate=25 -frames:v N -pix_fmt yuv420p`.

@@ -744,9 +744,11 @@ static int start_picture(HevcParser *p, const Slice *s)
     unsigned nb = 0, na = 0, nl = 0, nf = 0;
     int ref_index[HEVC_DPB_SIZE];
 
-    if (sps->chroma_format_idc != 1 || sps->bit_depth_luma_minus8 || sps->bit_depth_chroma_minus8)
-        return fail(p, "not 8-bit 4:2:0 (chroma format %u, bit depth %u)", sps->chroma_format_idc,
-                    sps->bit_depth_luma_minus8 + 8);
+    /* Main and Main 10: 4:2:0, 8 or 10 bit, luma and chroma alike */
+    if (sps->chroma_format_idc != 1 || sps->bit_depth_luma_minus8 != sps->bit_depth_chroma_minus8 ||
+        (sps->bit_depth_luma_minus8 != 0 && sps->bit_depth_luma_minus8 != 2))
+        return fail(p, "not 8- or 10-bit 4:2:0 (chroma format %u, bit depth %u/%u)", sps->chroma_format_idc,
+                    sps->bit_depth_luma_minus8 + 8, sps->bit_depth_chroma_minus8 + 8);
 
     /* NoRaslOutputFlag, and the RASL pictures of such an IRAP are skipped */
     no_rasl = is_idr(s->nal_type) || (s->nal_type >= 16 && s->nal_type <= 18) || p->first_picture || p->after_eos;

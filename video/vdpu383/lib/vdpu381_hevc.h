@@ -60,7 +60,9 @@ void v381_hevc_write_scaling(const V383_DXVA_Qmatrix_HEVC *qm, unsigned char out
 
 /* Build the register file and fill the auxiliary buffer. The surfaces'
  * colmv_dma are v381_hevc_colmv_size() bytes each; rcb_dma is
- * v381_rcb_size() bytes. Only 4:2:0 8 bit (Main). */
+ * v381_rcb_size() bytes. 4:2:0, 8 bit (Main, NV12) or 10 bit (Main 10,
+ * NV15: hor_stride at least width * 10 / 8; give it MPP's,
+ * v381_nv15_hor_stride() in v38x_nv15.h). */
 int v381_hevc_build(const V383_HevcInput *in, V383_RegFile *out);
 
 #ifdef __cplusplus
