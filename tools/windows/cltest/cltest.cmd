@@ -1,8 +1,8 @@
 @echo off
-rem OpenCL on the Mali-G52 (docs/OPENCL.md, "Board test plan").
+rem OpenCL on the Mali-G52 and the Mali-G610 (docs/OPENCL.md, "Board test plan").
 rem Run from the folder with cltest.exe and clinfo.exe, after the driver
 rem package is installed. Writes cltest-<n>.txt beside this script.
-rem   cltest.cmd          the whole plan, steps 1-6
+rem   cltest.cmd          the whole plan, steps 1-8
 rem   cltest.cmd quick    list and one small vecadd only
 setlocal enabledelayedexpansion
 set OUT=%~dp0cltest-%RANDOM%.txt
@@ -42,6 +42,17 @@ echo == 6. off switch: MALIKM_OPENCL=0 must list no Mali >> "%OUT%"
 set MALIKM_OPENCL=0
 "%~dp0cltest.exe" list >> "%OUT%" 2>&1
 set MALIKM_OPENCL=
+
+echo == 7. check: ids, arithmetic, local memory, atomics against the CPU >> "%OUT%"
+"%~dp0cltest.exe" --expect Mali check >> "%OUT%" 2>&1
+echo exit !ERRORLEVEL! >> "%OUT%"
+
+rem A kernel longer than Windows' GPU timeout: only the Mali-G610 cuts it.
+"%~dp0cltest.exe" list | find "Mali-G610" > nul
+if errorlevel 1 goto done
+echo == 8. long 5000: one 5 s kernel, no TDR >> "%OUT%"
+"%~dp0cltest.exe" --expect Mali long 5000 >> "%OUT%" 2>&1
+echo exit !ERRORLEVEL! >> "%OUT%"
 
 :done
 echo done: %OUT%

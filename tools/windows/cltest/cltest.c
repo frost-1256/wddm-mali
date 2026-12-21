@@ -1,12 +1,20 @@
 /*
- * cltest: OpenCL on the Mali-G52 (Mesa rusticl on Panfrost, docs/OPENCL.md).
+ * cltest: OpenCL on the Mali-G52 and the Mali-G610 (Mesa rusticl on Panfrost,
+ * docs/OPENCL.md).
  *
  *   cltest list                    platforms and devices, as clinfo would, short
  *   cltest vecadd [n]              c = a + b on n floats, checked on the CPU
  *   cltest sgemm [n] [iters]       C = A * B, n x n floats, a naive kernel and
  *                                  a 16 x 16 tiled one, checked on the CPU,
  *                                  timed by profiling events (GFLOP/s)
- *   cltest all                     list, vecadd 1048576, sgemm 256
+ *   cltest check                   work-item ids over 1D, 2D and 3D ranges with
+ *                                  offsets, integer and float arithmetic, local
+ *                                  memory and barriers, atomics, byte stores:
+ *                                  every result compared with the CPU's
+ *   cltest long [ms]               one NDRange that runs about ms milliseconds
+ *                                  (default 5000, over Windows' 2 s GPU
+ *                                  timeout), a sample of it checked
+ *   cltest all                     list, vecadd 1048576, sgemm 256, check
  *
  * Options, before the command:
  *   --platform S   use the first platform whose name or vendor contains S
@@ -28,6 +36,7 @@
 #include <CL/cl_ext.h>
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -401,13 +410,19 @@ cmd_sgemm(size_t n, int iters)
       B[i] = (float)(rand() % 2001 - 1000) / 1000.0f;
    }
    if (opt_verify) {
+      /* Row by row of B, not down its columns: a cache miss per step made
+       * n = 1024 take 100 s on the RK3588. */
+      double c0 = now_ms();
+      memset(ref, 0, nn * sizeof(double));
       for (size_t i = 0; i < n; i++)
-         for (size_t j = 0; j < n; j++) {
-            double acc = 0.0;
-            for (size_t k = 0; k < n; k++)
-               acc += (double)A[i * n + k] * (double)B[k * n + j];
-            ref[i * n + j] = acc;
+         for (size_t k = 0; k < n; k++) {
+            const double x = A[i * n + k];
+            const float *b = &B[k * n];
+            double *o = &ref[i * n];
+            for (size_t j = 0; j < n; j++)
+               o[j] += x * (double)b[j];
          }
+      printf("reference on the CPU: %.0f ms\n", now_ms() - c0);
    }
    cl_mem bA = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, nn * sizeof(float), A, &e);
    CHECK(e);
@@ -479,12 +494,370 @@ cmd_sgemm(size_t n, int iters)
    return fail;
 }
 
+/* ---- check: the CPU computes the same thing ---- */
+
+static const char *check_src =
+   "__kernel void ids(__global uint *o, uint w, uint h)\n"
+   "{\n"
+   "   uint x = get_global_id(0) - get_global_offset(0);\n"
+   "   uint y = get_global_id(1) - get_global_offset(1);\n"
+   "   uint z = get_global_id(2) - get_global_offset(2);\n"
+   "   uint v = get_global_id(0) + 1000u * get_global_id(1) + 1000000u * get_global_id(2);\n"
+   "   v = v * 31u + get_group_id(0) + 100u * get_group_id(1) + 10000u * get_group_id(2);\n"
+   "   v = v * 31u + get_local_id(0) + 16u * get_local_id(1) + 256u * get_local_id(2);\n"
+   "   v = v * 31u + get_num_groups(0) + 7u * get_num_groups(1) + 49u * get_num_groups(2);\n"
+   "   v = v * 31u + get_global_size(0) + 3u * get_global_size(1) + 9u * get_global_size(2);\n"
+   "   v = v * 31u + get_work_dim();\n"
+   "   o[(z * h + y) * w + x] += v;\n"
+   "}\n"
+   "__kernel void arith(__global const uint *a, __global uint *o)\n"
+   "{\n"
+   "   uint i = get_global_id(0), x = a[i], y = a[i ^ 1];\n"
+   "   uint r = mul_hi(x, y) ^ rotate(x, y & 31u) ^ (x / (y | 1u)) ^ (x % (y | 1u));\n"
+   "   r += (uint)((int)x >> (y & 31u)) + popcount(x) + clz(y);\n"
+   "   ulong l = (ulong)x * y + 0x123456789ul;\n"
+   "   r ^= (uint)(l >> 32) + (uint)l;\n"
+   "   o[i] = r;\n"
+   "}\n"
+   "__kernel void farith(__global const uint *a, __global float *o)\n"
+   "{\n"
+   "   uint i = get_global_id(0);\n"
+   "   float x = (float)(a[i] & 0xffffu), y = (float)(a[i] >> 16) + 1.0f;\n"
+   "   o[i] = x / y + sqrt(x) + fma(x, 0.5f, y);\n"
+   "}\n"
+   "__kernel void scan(__global const uint *a, __global uint *o, __local uint *l)\n"
+   "{\n"
+   "   uint n = get_local_size(0), i = get_local_id(0), s = 0;\n"
+   "   l[i] = a[get_global_id(0)];\n"
+   "   barrier(CLK_LOCAL_MEM_FENCE);\n"
+   "   for (uint k = 0; k <= i; k++)\n"
+   "      s += l[k];\n"
+   "   barrier(CLK_LOCAL_MEM_FENCE);\n"
+   "   l[n - 1u - i] = s;\n"
+   "   barrier(CLK_LOCAL_MEM_FENCE);\n"
+   "   o[get_global_id(0)] = l[i];\n"
+   "}\n"
+   "__kernel void hist(__global const uint *a, volatile __global uint *o)\n"
+   "{\n"
+   "   uint x = a[get_global_id(0)];\n"
+   "   atomic_inc(&o[x & 255u]);\n"
+   "   atomic_add(&o[256], x & 0xffu);\n"
+   "   atomic_max(&o[257], x);\n"
+   "}\n"
+   "__kernel void bytes(__global const uint *a, __global uchar *o)\n"
+   "{\n"
+   "   uint i = get_global_id(0);\n"
+   "   o[i] = (uchar)(a[i] >> 11);\n"
+   "}\n";
+
+static uint32_t
+rnd(uint32_t *s)
+{
+   *s = *s * 1664525u + 1013904223u;
+   return *s ^ (*s >> 15);
+}
+
+static uint32_t
+c_popcount(uint32_t x)
+{
+   uint32_t n = 0;
+   for (; x; x &= x - 1)
+      n++;
+   return n;
+}
+
+static uint32_t
+c_clz(uint32_t x)
+{
+   uint32_t n = 0;
+   for (uint32_t b = 1u << 31; b && !(x & b); b >>= 1)
+      n++;
+   return n;
+}
+
+/* Compare, print PASS or FAIL with the first wrong elements; 1 if wrong. */
+static int
+judge(const char *name, const uint32_t *got, const uint32_t *want, size_t n)
+{
+   size_t bad = 0;
+   if (!opt_verify) {
+      printf("%s: not verified (--no-verify)\n", name);
+      return 0;
+   }
+   for (size_t i = 0; i < n; i++)
+      if (got[i] != want[i] && bad++ < 5)
+         fprintf(stderr, "  %s[%zu] = 0x%08x, expected 0x%08x\n", name, i, got[i], want[i]);
+   printf("%s: %s (%zu of %zu wrong)\n", name, bad ? "FAIL" : "PASS", bad, n);
+   return bad != 0;
+}
+
+#define CHECK_N 65536u
+
+static int
+cmd_check(void)
+{
+   cl_platform_id plat;
+   cl_device_id dev;
+   int r = pick(&plat, &dev);
+   if (r)
+      return r;
+
+   cl_int e;
+   cl_context ctx = clCreateContext(NULL, 1, &dev, NULL, NULL, &e);
+   CHECK(e);
+   cl_command_queue q = make_queue(ctx, dev, &e);
+   CHECK(e);
+   cl_program p;
+   if ((r = build(ctx, dev, check_src, &p)))
+      return r;
+
+   uint32_t *a = malloc(CHECK_N * 4), *got = malloc(CHECK_N * 4), *want = malloc(CHECK_N * 4);
+   uint32_t seed = 42;
+   int fail = 0;
+   for (uint32_t i = 0; i < CHECK_N; i++)
+      a[i] = rnd(&seed);
+   cl_mem ba = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, CHECK_N * 4, a, &e);
+   CHECK(e);
+
+   /* ids: sizes whose rows and slabs do not divide evenly, with and
+    * without an offset. += finds a work-group that ran twice. */
+   static const struct {
+      cl_uint dim;
+      size_t g[3], l[3], o[3];
+   } rng[] = {
+      { 1, { 65536, 1, 1 }, { 64, 1, 1 }, { 0, 0, 0 } },
+      { 1, { 40000, 1, 1 }, { 8, 1, 1 }, { 77, 0, 0 } },
+      { 2, { 208, 176, 1 }, { 16, 8, 1 }, { 0, 0, 0 } },
+      { 2, { 12, 300, 1 }, { 4, 3, 1 }, { 5, 9, 0 } },
+      { 3, { 36, 28, 24 }, { 4, 4, 2 }, { 0, 0, 0 } },
+      { 3, { 10, 21, 44 }, { 2, 3, 4 }, { 3, 1, 2 } },
+   };
+   cl_kernel k = clCreateKernel(p, "ids", &e);
+   CHECK(e);
+   for (size_t t = 0; t < sizeof rng / sizeof rng[0]; t++) {
+      const size_t *g = rng[t].g, *l = rng[t].l, *o = rng[t].o;
+      size_t n = g[0] * g[1] * g[2];
+      cl_uint w = (cl_uint)g[0], h = (cl_uint)g[1];
+      char name[32];
+      memset(got, 0, n * 4);
+      cl_mem bo = clCreateBuffer(ctx, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, n * 4, got, &e);
+      CHECK(e);
+      CHECK(clSetKernelArg(k, 0, sizeof bo, &bo));
+      CHECK(clSetKernelArg(k, 1, sizeof w, &w));
+      CHECK(clSetKernelArg(k, 2, sizeof h, &h));
+      CHECK(clEnqueueNDRangeKernel(q, k, rng[t].dim, o, g, l, 0, NULL, NULL));
+      CHECK(clEnqueueReadBuffer(q, bo, CL_TRUE, 0, n * 4, got, 0, NULL, NULL));
+      for (size_t z = 0; z < g[2]; z++)
+         for (size_t y = 0; y < g[1]; y++)
+            for (size_t x = 0; x < g[0]; x++) {
+               uint32_t v = (uint32_t)((x + o[0]) + 1000 * (y + o[1]) + 1000000 * (z + o[2]));
+               v = v * 31u + (uint32_t)(x / l[0] + 100 * (y / l[1]) + 10000 * (z / l[2]));
+               v = v * 31u + (uint32_t)(x % l[0] + 16 * (y % l[1]) + 256 * (z % l[2]));
+               v = v * 31u + (uint32_t)(g[0] / l[0] + 7 * (g[1] / l[1]) + 49 * (g[2] / l[2]));
+               v = v * 31u + (uint32_t)(g[0] + 3 * g[1] + 9 * g[2]);
+               want[(z * g[1] + y) * g[0] + x] = v * 31u + rng[t].dim;
+            }
+      snprintf(name, sizeof name, "ids %uD%s", rng[t].dim, o[0] ? " offset" : "");
+      fail |= judge(name, got, want, n);
+      clReleaseMemObject(bo);
+   }
+   clReleaseKernel(k);
+
+   /* The one-buffer-in, one-buffer-out kernels. */
+   static const char *names[] = { "arith", "farith", "scan", "hist", "bytes" };
+   for (size_t t = 0; t < sizeof names / sizeof names[0]; t++) {
+      size_t global = CHECK_N, local = 64, n = CHECK_N;
+      memset(got, 0, CHECK_N * 4);
+      memset(want, 0, CHECK_N * 4);
+      cl_mem bo = clCreateBuffer(ctx, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, CHECK_N * 4, got, &e);
+      CHECK(e);
+      k = clCreateKernel(p, names[t], &e);
+      CHECK(e);
+      CHECK(clSetKernelArg(k, 0, sizeof ba, &ba));
+      CHECK(clSetKernelArg(k, 1, sizeof bo, &bo));
+      if (t == 2)
+         CHECK(clSetKernelArg(k, 2, local * 4, NULL));
+      CHECK(clEnqueueNDRangeKernel(q, k, 1, NULL, &global, &local, 0, NULL, NULL));
+      CHECK(clEnqueueReadBuffer(q, bo, CL_TRUE, 0, CHECK_N * 4, got, 0, NULL, NULL));
+      switch (t) {
+      case 0:
+         for (uint32_t i = 0; i < n; i++) {
+            uint32_t x = a[i], y = a[i ^ 1], s = y & 31u;
+            uint32_t v = (uint32_t)(((uint64_t)x * y) >> 32) ^ (s ? x << s | x >> (32 - s) : x) ^
+                         (x / (y | 1u)) ^ (x % (y | 1u));
+            uint64_t l = (uint64_t)x * y + 0x123456789ull;
+            v += (x >> s | (x >> 31 && s ? ~0u << (32 - s) : 0u)) + c_popcount(x) + c_clz(y);
+            want[i] = v ^ ((uint32_t)(l >> 32) + (uint32_t)l);
+         }
+         break;
+      case 1: {
+         /* Not bit exact: x / y may be 2.5 ulp off, sqrt 3. */
+         size_t bad = 0;
+         for (uint32_t i = 0; i < n && opt_verify; i++) {
+            double x = a[i] & 0xffffu, y = (a[i] >> 16) + 1.0;
+            double v = x / y + sqrt(x) + (x * 0.5 + y);
+            float f;
+            memcpy(&f, &got[i], 4);
+            if (!(fabs(f - v) <= 1e-6 * v) && bad++ < 5)
+               fprintf(stderr, "  farith[%u] = %.9g, expected %.9g\n", i, f, v);
+         }
+         if (opt_verify)
+            printf("farith: %s (%zu of %zu wrong)\n", bad ? "FAIL" : "PASS", bad, n);
+         fail |= bad != 0;
+         break;
+      }
+      case 2:
+         for (uint32_t i = 0; i < n; i += 64) {
+            uint32_t s = 0;
+            for (uint32_t j = 0; j < 64; j++) {
+               s += a[i + j];
+               want[i + 63 - j] = s;
+            }
+         }
+         break;
+      case 3:
+         n = 258;
+         for (uint32_t i = 0; i < CHECK_N; i++) {
+            want[a[i] & 255u]++;
+            want[256] += a[i] & 255u;
+            if (a[i] > want[257])
+               want[257] = a[i];
+         }
+         break;
+      case 4:
+         n = CHECK_N / 4;
+         for (uint32_t i = 0; i < CHECK_N; i++)
+            ((uint8_t *)want)[i] = (uint8_t)(a[i] >> 11);
+         break;
+      }
+      if (t != 1)
+         fail |= judge(names[t], got, want, n);
+      clReleaseKernel(k);
+      clReleaseMemObject(bo);
+   }
+
+   clReleaseMemObject(ba);
+   clReleaseProgram(p);
+   clReleaseCommandQueue(q);
+   clReleaseContext(ctx);
+   free(a);
+   free(got);
+   free(want);
+   printf("check: %s\n", !opt_verify ? "not verified" : fail ? "FAIL" : "PASS");
+   return fail;
+}
+
+/* ---- long: one NDRange past the GPU timeout ---- */
+
+/* A chain of steps no compiler shortens. */
+static const char *long_src =
+   "__kernel void steps(__global uint *o, uint n)\n"
+   "{\n"
+   "   uint x = get_global_id(0) * 256u + get_global_id(1);\n"
+   "   for (uint i = 0; i < n; i++)\n"
+   "      x = (x ^ 0x5bd1e995u) * 1664525u;\n"
+   "   o[get_global_id(1) * get_global_size(0) + get_global_id(0)] = x;\n"
+   "}\n";
+
+static uint32_t
+c_steps(uint32_t x, uint32_t n)
+{
+   for (uint32_t i = 0; i < n; i++)
+      x = (x ^ 0x5bd1e995u) * 1664525u;
+   return x;
+}
+
+static int
+cmd_long(double ms)
+{
+   cl_platform_id plat;
+   cl_device_id dev;
+   int r = pick(&plat, &dev);
+   if (r)
+      return r;
+
+   cl_int e;
+   cl_context ctx = clCreateContext(NULL, 1, &dev, NULL, NULL, &e);
+   CHECK(e);
+   cl_command_queue q = clCreateCommandQueue(ctx, dev, 0, &e);
+   CHECK(e);
+   cl_program p;
+   if ((r = build(ctx, dev, long_src, &p)))
+      return r;
+   cl_kernel k = clCreateKernel(p, "steps", &e);
+   CHECK(e);
+
+   size_t global[2] = { 1024, 256 }, local[2] = { 8, 8 }, n = global[0] * global[1];
+   uint32_t *got = malloc(n * 4);
+   cl_mem bo = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, n * 4, NULL, &e);
+   CHECK(e);
+   CHECK(clSetKernelArg(k, 0, sizeof bo, &bo));
+
+   /* How many steps ms takes: longer runs until one is worth timing. */
+   cl_uint steps = 256;
+   double took = 0;
+   for (int pass = 0; pass < 12; pass++) {
+      double t0 = now_ms();
+      CHECK(clSetKernelArg(k, 1, sizeof steps, &steps));
+      CHECK(clEnqueueNDRangeKernel(q, k, 2, NULL, global, local, 0, NULL, NULL));
+      CHECK(clFinish(q));
+      took = now_ms() - t0;
+      if (took >= 100 || steps >= 1u << 20)
+         break;
+      steps *= 4;
+   }
+   double want = steps * ms / (took > 0.01 ? took : 0.01);
+   steps = want < 1 ? 1 : want > 5e7 ? 50000000u : (cl_uint)want;
+   printf("long: %u steps for about %.0f ms\n", steps, ms);
+
+   double t0 = now_ms();
+   cl_event ev;
+   cl_int st = 0;
+   CHECK(clSetKernelArg(k, 1, sizeof steps, &steps));
+   CHECK(clEnqueueNDRangeKernel(q, k, 2, NULL, global, local, 0, NULL, &ev));
+   e = clWaitForEvents(1, &ev);
+   took = now_ms() - t0;
+   clGetEventInfo(ev, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof st, &st, NULL);
+   printf("long: %.0f ms, event status %d\n", took, (int)st);
+   if (e != CL_SUCCESS || st != CL_COMPLETE) {
+      fprintf(stderr, "FAIL the kernel did not complete: %d, event %d (a GPU timeout?)\n", (int)e, (int)st);
+      return 2;
+   }
+   CHECK(clEnqueueReadBuffer(q, bo, CL_TRUE, 0, n * 4, got, 0, NULL, NULL));
+
+   size_t bad = 0, checked = 0;
+   if (opt_verify) {
+      /* The CPU runs the chain too, so not for every item: the corners
+       * and items spread over every part of the range, two seconds long. */
+      double c0 = now_ms();
+      for (size_t i = 0; i < n && (i < 16 || now_ms() - c0 < 2000); i++) {
+         size_t at = i == 0 ? 0 : i == 1 ? n - 1 : (i * 40503u) % n;
+         uint32_t x = (uint32_t)((at % global[0]) * 256u + at / global[0]);
+         uint32_t v = c_steps(x, steps);
+         checked++;
+         if (got[at] != v && bad++ < 5)
+            fprintf(stderr, "  o[%zu] = 0x%08x, expected 0x%08x\n", at, got[at], v);
+      }
+      printf("long: %s (%zu of %zu wrong)\n", bad ? "FAIL" : "PASS", bad, checked);
+   } else {
+      printf("long: not verified (--no-verify)\n");
+   }
+   clReleaseEvent(ev);
+   clReleaseMemObject(bo);
+   clReleaseKernel(k);
+   clReleaseProgram(p);
+   clReleaseCommandQueue(q);
+   clReleaseContext(ctx);
+   free(got);
+   return bad ? 1 : 0;
+}
+
 static int
 usage(void)
 {
    fprintf(stderr,
            "usage: cltest [--platform S] [--device S] [--expect S] [--no-verify]\n"
-           "              list | vecadd [n] | sgemm [n] [iters] | all\n");
+           "              list | vecadd [n] | sgemm [n] [iters] | check | long [ms] | all\n");
    return 2;
 }
 
@@ -521,7 +894,13 @@ main(int argc, char **argv)
          return r;
       if ((r = cmd_vecadd(1u << 20)))
          return r;
-      return cmd_sgemm(256, 5);
+      if ((r = cmd_sgemm(256, 5)))
+         return r;
+      return cmd_check();
    }
+   if (!strcmp(cmd, "check"))
+      return cmd_check();
+   if (!strcmp(cmd, "long"))
+      return cmd_long(i < argc ? atof(argv[i]) : 5000);
    return usage();
 }

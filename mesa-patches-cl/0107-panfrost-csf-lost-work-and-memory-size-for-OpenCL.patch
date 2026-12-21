@@ -1,0 +1,253 @@
+panfrost: lost CSF work reported to OpenCL, and maliwddm's memory limit
+
+wddm-mali-g52 (docs/OPENCL.md). Only v10 and later. Upstream, a context
+re-initialized after a failed submission forgets that anything was lost, and
+rusticl calls the event complete.
+
+Also the GPU's own time of a launch_grid() and how many threads it runs at
+once, for the pieces of 0106.
+
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index c77739b..5bae9fa 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -12,6 +12,7 @@
+ #include "pan_bo.h"
+ #include "pan_context.h"
+ #include "pan_minmax_cache.h"
++#include "pan_public.h"
+ 
+ #include "util/format/u_format.h"
+ #include "util/half_float.h"
+@@ -1255,3 +1256,63 @@ panfrost_context_reinit(struct panfrost_context *ctx)
+    ASSERTED int ret = pan_screen(ctx->base.screen)->vtbl.context_init(ctx);
+    assert(!ret);
+ }
++
++/* wddm-mali-g52: see pan_public.h. */
++unsigned
++panfrost_grid_threads(struct pipe_context *pctx)
++{
++   struct panfrost_context *ctx = pan_context(pctx);
++   struct panfrost_device *dev = pan_device(pctx->screen);
++   struct panfrost_uncompiled_shader *so = ctx->uncompiled[MESA_SHADER_COMPUTE];
++
++   if (dev->arch < 10 || !so ||
++       !util_dynarray_num_elements(&so->variants,
++                                   struct panfrost_compiled_shader))
++      return 0;
++
++   /* pan_compute_max_thread_count() without its limit for one work-group. */
++   struct panfrost_compiled_shader *cs = util_dynarray_begin(&so->variants);
++   const struct pan_kmod_dev_props *props = &dev->kmod.dev->props;
++   unsigned regs = cs->info.work_reg_count <= 32 ? 32 : 64;
++
++   return util_bitcount64(pan_screen(pctx->screen)->compute_core_mask) *
++          MIN2(props->max_threads_per_core,
++               props->num_registers_per_core / regs);
++}
++
++void
++panfrost_grid_time_begin(struct pipe_context *pctx)
++{
++   struct panfrost_context *ctx = pan_context(pctx);
++   struct panfrost_device *dev = pan_device(pctx->screen);
++
++   if (dev->arch < 10)
++      return;
++
++   if (!ctx->csf.grid_time_bo)
++      ctx->csf.grid_time_bo = panfrost_bo_create(dev, 4096, 0, "Grid time");
++   if (!ctx->csf.grid_time_bo)
++      return;
++
++   memset(ctx->csf.grid_time_bo->ptr.cpu, 0, 2 * sizeof(uint64_t));
++   ctx->csf.grid_time_next = true;
++}
++
++uint64_t
++panfrost_grid_time_end(struct pipe_context *pctx)
++{
++   struct panfrost_context *ctx = pan_context(pctx);
++   struct panfrost_device *dev = pan_device(pctx->screen);
++
++   if (dev->arch < 10 || !ctx->csf.grid_time_bo)
++      return 0;
++
++   ctx->csf.grid_time_next = false;
++
++   volatile const uint64_t *t = ctx->csf.grid_time_bo->ptr.cpu;
++   uint64_t start = t[0], end = t[1];
++
++   if (!start || end <= start)
++      return 0;
++   return pan_gpu_time_to_ns(dev, end - start);
++}
+diff --git a/src/gallium/drivers/panfrost/pan_csf.c b/src/gallium/drivers/panfrost/pan_csf.c
+index 4b1e95e..f7a4e3a 100644
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -846,6 +846,11 @@ csf_check_ctx_state_and_reinit(struct panfrost_context *ctx)
+ 
+    mesa_loge("Group became unusable, re-initializing context");
+    panfrost_context_reinit(ctx);
++
++   /* wddm-mali-g52: the new group is healthy and csf_init_context() cleared
++    * the status, but the work of the old one is lost: say so once, when
++    * get_device_reset_status() is asked next. */
++   update_reset_status(ctx, reset_status);
+ }
+ 
+ static void
+@@ -957,6 +962,8 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
+       ret = csf_attach_sync_points(batch, vm_sync_handle, vm_sync_signal_point);
+    } else {
+       csf_check_ctx_state_and_reinit(batch->ctx);
++      /* wddm-mali-g52: this batch never ran, whatever the group says. */
++      update_reset_status(batch->ctx, PIPE_UNKNOWN_CONTEXT_RESET);
+    }
+ 
+ out_free_syncops:
+@@ -1247,6 +1254,26 @@ csf_emit_shader_regs(struct panfrost_batch *batch, mesa_shader_stage stage,
+    cs_move64_to(b, cs_reg64(b, 16 + offset), shader);
+ }
+ 
++/* wddm-mali-g52: the GPU's time into grid_time_bo, for a caller that asked
++ * for it (pan_public.h). In the same stream as the job, so what other
++ * programs run between two streams is not in it. */
++static void
++csf_emit_grid_time(struct panfrost_batch *batch, unsigned index)
++{
++   struct cs_builder *b = batch->csf.cs.builder;
++   struct panfrost_bo *bo = batch->ctx->csf.grid_time_bo;
++   struct cs_index address = cs_reg64(b, 40);
++
++   if (index == 0)
++      panfrost_batch_write_bo(batch, bo, MESA_SHADER_COMPUTE);
++   else
++      cs_wait_slot(b, PANFROST_SB_COMPUTE);
++
++   cs_move64_to(b, address, bo->ptr.gpu + index * sizeof(uint64_t));
++   cs_store_state(b, address, 0, MALI_CS_STATE_TIMESTAMP, cs_now());
++   cs_wait_slot(b, PANFROST_SB_LS);
++}
++
+ void
+ GENX(csf_launch_grid)(struct panfrost_batch *batch,
+                       const struct pipe_grid_info *info)
+@@ -1261,6 +1288,11 @@ GENX(csf_launch_grid)(struct panfrost_batch *batch,
+    struct panfrost_device *dev = pan_device(ctx->base.screen);
+    struct panfrost_compiled_shader *cs = ctx->prog[MESA_SHADER_COMPUTE];
+    struct cs_builder *b = batch->csf.cs.builder;
++   const bool timed = ctx->csf.grid_time_next;
++
++   ctx->csf.grid_time_next = false;
++   if (timed)
++      csf_emit_grid_time(batch, 0);
+ 
+    csf_emit_shader_regs(batch, MESA_SHADER_COMPUTE,
+                         batch->rsd[MESA_SHADER_COMPUTE]);
+@@ -1371,6 +1403,9 @@ GENX(csf_launch_grid)(struct panfrost_batch *batch,
+       cs_run_compute(b, task_increment, task_axis,
+                      cs_shader_res_sel(0, 0, 0, 0));
+    }
++
++   if (timed)
++      csf_emit_grid_time(batch, 1);
+ }
+ 
+ void
+@@ -1819,6 +1854,10 @@ get_device_reset_status(struct pipe_context *pctx)
+     * paths don't observe, so it's reported instead of silently dropped. */
+    enum pipe_reset_status reset_status = csf_sync_ctx_state(ctx);
+ 
++   /* wddm-mali-g52: or one a failed submission left. */
++   if (reset_status == PIPE_NO_RESET)
++      reset_status = ctx->csf.reset_status;
++
+    /* Reset the status before returning. */
+    ctx->csf.reset_status = PIPE_NO_RESET;
+    return reset_status;
+@@ -2029,6 +2068,9 @@ GENX(csf_cleanup_context)(struct panfrost_context *ctx)
+    panfrost_bo_unreference(ctx->csf.heap.desc_bo);
+    panfrost_bo_unreference(ctx->csf.tiler_oom_handler.cs_bo);
+    panfrost_bo_unreference(ctx->csf.tiler_oom_handler.save_bo);
++   panfrost_bo_unreference(ctx->csf.grid_time_bo);
++   ctx->csf.grid_time_bo = NULL;
++   ctx->csf.grid_time_next = false;
+    ctx->csf.is_init = false;
+ }
+ 
+diff --git a/src/gallium/drivers/panfrost/pan_csf.h b/src/gallium/drivers/panfrost/pan_csf.h
+index 23f103c..7f1c24d 100644
+--- a/src/gallium/drivers/panfrost/pan_csf.h
++++ b/src/gallium/drivers/panfrost/pan_csf.h
+@@ -109,6 +109,11 @@ struct panfrost_csf_context {
+       struct panfrost_bo *save_bo;
+       uint32_t length;
+    } tiler_oom_handler;
++
++   /* wddm-mali-g52: two GPU timestamps around a launch_grid()
++    * (panfrost_grid_time_begin). */
++   struct panfrost_bo *grid_time_bo;
++   bool grid_time_next;
+ };
+ 
+ #if defined(PAN_ARCH) && PAN_ARCH >= 10
+diff --git a/src/gallium/drivers/panfrost/pan_public.h b/src/gallium/drivers/panfrost/pan_public.h
+index 3d2f032..22c6f13 100644
+--- a/src/gallium/drivers/panfrost/pan_public.h
++++ b/src/gallium/drivers/panfrost/pan_public.h
+@@ -10,6 +10,8 @@
+ extern "C" {
+ #endif
+ 
++#include <stdint.h>
++
+ struct pipe_screen;
+ struct pipe_screen_config;
+ struct renderonly;
+@@ -18,6 +20,19 @@ struct pipe_screen *
+ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
+                        struct renderonly *ro);
+ 
++/* wddm-mali-g52, for rusticl's pieces of a long NDRange (CSF GPUs only; 0
++ * on the others).
++ *
++ * How many threads of the bound compute shader the GPU runs at once. */
++struct pipe_context;
++unsigned panfrost_grid_threads(struct pipe_context *pctx);
++
++/* Have the next launch_grid() note the GPU's time before and after it. */
++void panfrost_grid_time_begin(struct pipe_context *pctx);
++
++/* How long it ran, in ns, once it is done; 0 if that is not known. */
++uint64_t panfrost_grid_time_end(struct pipe_context *pctx);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index 23659ae..8650c37 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -651,6 +651,19 @@ panfrost_init_compute_caps(struct panfrost_screen *screen)
+    caps->max_global_size =
+    caps->max_mem_alloc_size = MIN2(available_ram, user_va_end - user_va_start);
+ 
++#ifdef _WIN32
++   /* wddm-mali-g52: maliwddm keeps every buffer resident in one memory
++    * segment of 1 GB (MW_SEGMENT_SIZE), shared with the desktop. On the G52
++    * the 4 GB of its address space stay the answer, as before; Panthor's
++    * user range is 128 TB, which leaves all of the board's memory. A buffer
++    * past the segment is refused, or worse, is not there when a kernel
++    * reads it. */
++   if (dev->arch >= 10) {
++      caps->max_global_size = MIN2(caps->max_global_size, 1ull << 30);
++      caps->max_mem_alloc_size = MIN2(caps->max_mem_alloc_size, 512ull << 20);
++   }
++#endif
++
+    caps->max_local_size = 32768;
+    caps->max_clock_frequency = 800; /* MHz -- TODO */
+    caps->max_compute_units = dev->core_count;

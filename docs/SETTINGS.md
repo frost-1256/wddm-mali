@@ -159,6 +159,16 @@ The driver writes these itself; do not set them: `WddmProbeArmed`,
 `WddmProbeArmFailed`, `WddmProbeUnknown`, `ProbeBoots`, and the journal
 under `Services\maliwddm\Probe\Boot<n>`.
 
+## OpenCL
+
+`HKLM\SOFTWARE\wddm-mali-g52`, read when a program loads OpenCL. Details in
+[OPENCL.md](OPENCL.md).
+
+| Name | Default | Meaning |
+|---|---|---|
+| `OpenCL` | 1 | 0: the platform has no Mali device. The environment variable `MALIKM_OPENCL=0` does it for one program. |
+| `OpenCLSliceMs` | 50 | Mali-G610 only: a long kernel goes to the GPU in pieces of about this many ms (at most 1000), so that it does not hit Windows' GPU timeout. 0: never cut. `MALIKM_OPENCL_SLICE_MS` overrides it for one program. |
+
 ## Set by the INF
 
 `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Scheduler`,

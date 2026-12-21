@@ -2,7 +2,8 @@
 
 Written 2026-11-25, on branch `opencl-rusticl`; on `main` since 2026-11-26.
 Board run on the JLCLab (LCKFB) TaishanPi 3M, 2026-11-26: vecadd over 16M floats at
-8.1 GB/s, tiled SGEMM 1024x1024 at 8.26 GFLOP/s, results correct. The question was whether Mesa's OpenCL frontend,
+8.1 GB/s, tiled SGEMM 1024x1024 at 8.26 GFLOP/s, results correct. For the RK3588 see
+[On the Mali-G610](#on-the-mali-g610-rk3588). The question was whether Mesa's OpenCL frontend,
 rusticl, can give Windows 11 23H2 ARM64 programs OpenCL on the RK3576's
 Mali-G52, on the same Panfrost and kernel driver that already run Direct3D
 and OpenGL.
@@ -184,7 +185,7 @@ is built (no libdrm), which gives `swrast` (softpipe on a null winsys).
   `HKLM\SOFTWARE\wddm-mali-g52\OpenCL` = 0. Either makes the probe find
   nothing: the rusticl platform is there with no device.
 
-0101 to 0105 are in `mesa-patches-cl/`, which only `opencl.yml`
+The patches from 0101 on are in `mesa-patches-cl/`, which only `opencl.yml`
 applies (after main's `mesa-patches/`, so the numbers never collide). The D3D UMD and the GL ICD are built from exactly what they were
 built from before (mesa.yml is not triggered by this branch).
 
@@ -225,6 +226,79 @@ OpenCL 3.0, OpenCL C 1.2, and vecadd and both sgemm kernels compile
 (12 to 16 ms) and are submitted. The emulated device has no timestamps,
 so cltest falls back to a queue without profiling and the host clock.
 `MALIKM_OPENCL=0` hides it.
+
+## On the Mali-G610 (RK3588)
+
+Work in progress. Board run on the JLCLab (LCKFB) TaishanPi 4M, Windows 11
+26H2, 2026-12-22: `cltest check` passes, and so do these, every result
+compared with the CPU, with no GPU reset:
+
+| Test | Result |
+|---|---|
+| vecadd, 16M floats | 14.4 GB/s |
+| SGEMM 256 / 512 / 1024, tiled | 14.3 / 14.8 / 15.2 GFLOP/s |
+| SGEMM, naive | 9.2 to 9.8 GFLOP/s |
+
+`cltest long`, one kernel of 5 s, took minutes in that build: its pieces
+were cut far too small. The sizing below is newer and not on a board yet.
+
+The same ICD drives both GPUs: nothing in it is chosen at build time.
+
+- **Finding the device.** `maliwddm.inf` binds `ACPI\RKCP7410` with the
+  same install section as the RK3576, so the `OpenCLDriverName` value and
+  the files are the same. The shim opens the adapter that answers
+  maliwddm's escape and reads its `GPU_ID`: architecture 10 and up gives
+  Panfrost the Panthor interface (command streams), below it the Panfrost
+  one (job chains). Panfrost v10 compute with rusticl is the combination
+  Mesa's conformance submission was made with.
+- **Long kernels.** On the G610 only, rusticl cuts a long NDRange into
+  pieces of about 50 ms (`mesa-patches-cl/0106-*`, `timeslice.rs`), so it
+  stays under Windows' 2 s GPU timeout and other programs get the GPU in
+  between. The first piece is small and timed; later ones are sized from
+  the one before. A kernel known to be short goes out whole. Set the
+  length with `OpenCLSliceMs` ([SETTINGS.md](SETTINGS.md#opencl)).
+- **The smallest piece** is what fills the GPU's threads (4 cores of 1024
+  or 2048 threads): less than that takes about as long and only makes more
+  pieces. It is cut further only after a piece took over 1 s. So a kernel
+  whose work-items are slow runs in pieces longer than 50 ms, and other
+  programs, the desktop included, wait that long for their turn.
+- **Two programs at once** take turns, a piece each. Pieces are timed on the
+  GPU, so waiting for the other program does not make them smaller.
+- **What can still hit the timeout.** A work-group that alone runs over 2 s,
+  or a kernel that ran in under 10 ms and then, with the same size and
+  arguments, meets data that makes it hundreds of times slower.
+- **Memory.** The device reports 1 GB, and 512 MB for one buffer: the
+  driver's memory segment, which the desktop shares (`mesa-patches-cl/0107-*`).
+- **After a GPU reset** the program's events fail with
+  `CL_OUT_OF_RESOURCES`; it has to start again.
+- All OpenCL work runs in the G610's one queue, in the order dxgkrnl
+  gives it, like every other program's.
+
+Why pieces are dispatches with a work-group offset in the kernel's input
+and not the command stream's `JOB_OFFSET`: that register does not reach the
+work-group ID (Mesa, `panvk_vX_cmd_dispatch.c`).
+
+### Board test on the TaishanPi 4M
+
+Install the package of a CI run whose INSTALL.txt names an OpenCL run,
+reboot, and in the `opencl` folder, as administrator:
+
+1. `cltest.cmd quick`. Pass: platform `rusticl`, a device named
+   "Mali-G610 ... (Panfrost)" (GPU), 1024 MiB, vecadd 4096 PASS, and
+   clinfo lists the same device with queue profiling.
+2. `cltest check`. Pass: every line PASS (results compared with the CPU).
+3. `cltest.cmd`. Pass: every step exits 0; note the GFLOP/s.
+4. `cltest long 5000` and `long 15000`. Pass: PASS within 1.5 times the time
+   asked for, no Display event 4101, `CsfResetGen` unchanged. Drag a window
+   meanwhile: it moves, in steps of a piece's length.
+5. `cltest long 30000` in one window, `cltest sgemm 1024 5` in another. Pass:
+   both PASS; the naive kernel's mean is a few seconds at most (0.22 s
+   alone).
+6. The timeout itself, last: `set MALIKM_OPENCL_SLICE_MS=0`, then
+   `cltest long 5000`. Expected: one TDR (event 4101), `cltest` ends with
+   FAIL and exit code 2, not a hang and not PASS, and the desktop comes
+   back. Then unset it, and step 2 passes in a new process.
+7. Steps 2 and 3 three times, over cold boots.
 
 ## Board test plan
 

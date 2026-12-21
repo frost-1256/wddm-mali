@@ -1,6 +1,6 @@
 name: OpenCL
 
-# OpenCL on the Mali-G52: Mesa 26.2's rusticl frontend on Panfrost, built for
+# OpenCL on the Mali-G52 and the Mali-G610: Mesa 26.2's rusticl frontend on Panfrost, built for
 # Windows ARM64 as malicl_arm64.dll, an OpenCL ICD for the Khronos loader
 # (docs/OPENCL.md). Separate from mesa.yml on purpose: nothing here goes into
 # the Direct3D UMD or the OpenGL ICD, and mesa-patches-cl/ is applied only by
@@ -67,6 +67,12 @@ jobs:
           ./cltest vecadd 1048576
           ./cltest sgemm 256 3
           ./cltest sgemm 64 1
+          ./cltest check
+          ./cltest long 300
+      - name: The cutting of long NDRanges (timeslice.rs)
+        run: |
+          rustc --edition 2021 --test mesa-patches-cl/timeslice.rs -o timeslice-test
+          ./timeslice-test
       - name: libclc SPIR-V
         run: |
           mkdir -p deb libclc
@@ -356,6 +362,8 @@ jobs:
               if ($LASTEXITCODE) { throw "patch failed: $($_.Name)" }
             }
           }
+          # Named by 0106; a file of its own so that the Linux job can test it.
+          Copy-Item mesa-patches-cl\timeslice.rs mesa\src\gallium\frontends\rusticl\core\
           # LLVM through llvm-config (native.ini names C:\llvm's), not
           # meson's CMake lookup, which on Windows comes first and took the
           # runner's LLVM 22.1 although CMAKE_PREFIX_PATH named C:\llvm
@@ -545,7 +553,37 @@ jobs:
           $c = Run-Cl 'fake-sgemm' '--expect Mali --no-verify sgemm 64 1'
           if ($c -ne 0) { $fails += "sgemm on Panfrost ($c)" }
           if (-not (Select-String -Path fake-vecadd.err -Pattern 'malikm-fake: submit' -Quiet)) { Write-Host '::warning::no "malikm-fake: submit" line in the vecadd log' }
-          Remove-Item Env:MALIKM_FAKE
+
+          # 3b. The same on an emulated Mali-G610 (Panthor, CSF): OpenCL C
+          # goes to Valhall code and command streams. Its long NDRanges are
+          # cut in pieces (mesa-patches-cl/0106): more submissions than with
+          # the cutting off.
+          $env:MALIKM_FAKE_GPU = 'g610'
+          $c = Run-Cl 'g610-list' 'list'
+          if ($c -ne 0) { $fails += "list on the G610 ($c)" }
+          if (-not (Select-String -Path g610-list.out -Pattern 'device 0: Mali-G610' -Quiet)) { $fails += 'no Mali-G610 device' }
+          if (-not (Select-String -Path g610-list.out -Pattern 'global memory 1024 MiB' -Quiet)) { $fails += 'the G610 does not report 1024 MiB' }
+          $c = Run-Cl 'g610-vecadd' '--expect Mali-G610 --no-verify vecadd 4096'
+          if ($c -ne 0) { $fails += "vecadd on the G610 ($c)" }
+          if (Select-String -Path g610-vecadd.out -Pattern 'no profiling queue' -Quiet) { $fails += 'no profiling queue on the G610' }
+          $c = Run-Cl 'g610-check' '--expect Mali-G610 --no-verify check'
+          if ($c -ne 0) { $fails += "check on the G610 ($c)" }
+          $c = Run-Cl 'g610-long' '--expect Mali-G610 --no-verify long 100'
+          if ($c -ne 0) { $fails += "long on the G610 ($c)" }
+          $c = Run-Cl 'g610-sgemm' '--expect Mali-G610 --no-verify sgemm 64 1'
+          if ($c -ne 0) { $fails += "sgemm on the G610 ($c)" }
+          $env:MALIKM_OPENCL_SLICE_MS = '0'
+          $c = Run-Cl 'g610-whole' '--expect Mali-G610 --no-verify sgemm 64 1'
+          if ($c -ne 0) { $fails += "sgemm on the G610, not cut ($c)" }
+          Remove-Item Env:MALIKM_OPENCL_SLICE_MS
+          $cut = @(Select-String -Path g610-sgemm.err -Pattern 'malikm-fake: submit \d+ \(g610\)').Count
+          $whole = @(Select-String -Path g610-whole.err -Pattern 'malikm-fake: submit \d+ \(g610\)').Count
+          Write-Host "submissions of sgemm 64 on the G610: $cut in pieces, $whole whole"
+          if ($whole -lt 2 -or $cut -le $whole) { $fails += "NDRanges are not cut on the G610 ($cut, $whole)" }
+          foreach ($m in @(Select-String -Path g610-*.err -Pattern 'ASSERT|waits on syncobj|is not mapped' | Select-Object -First 20)) {
+            Write-Host "::warning::$($m.Filename): $($m.Line)"
+          }
+          Remove-Item Env:MALIKM_FAKE, Env:MALIKM_FAKE_GPU
 
           # 4. The off switch: MALIKM_OPENCL=0 hides the Mali.
           $env:MALIKM_FAKE = '1'; $env:MALIKM_OPENCL = '0'
