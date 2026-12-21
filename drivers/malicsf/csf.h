@@ -215,6 +215,10 @@ struct csf_queue {
     struct csf_job *running, *running_tail;     /* in the ring */
     struct csf_fence *last;     /* fence of the last job (empty streams reuse it) */
     u32 oom_events, oom_grown, oom_refused, faults;
+    /* A TILER_OOM answer is written (HEAP_START/END, the CS_REQ ack, the
+     * stream's CSG doorbell request) and the firmware has not acknowledged
+     * that doorbell request yet: csf_group_suspend_ok() says no. */
+    u8 oom_answered;
 };
 
 #define CSF_MAX_QUEUES          32      /* MAX_CS_PER_CSG */
@@ -300,6 +304,7 @@ struct csf_dev {
     u32 jobs_submitted, jobs_done, jobs_failed, jobs_timed_out;
     u32 sync_updates, oom_events, oom_grown, oom_refused, cs_faults, cs_fatals, mmu_faults;
     u32 groups_killed;
+    u32 suspend_oom_waits;      /* csf_group_suspend_ok() said no: a TILER_OOM not answered or not read */
     /* The last CS_FAULT and CS_FATAL: the exception (bits 7:0 the type,
      * 31:8 its data) and its info (the instruction's address), for a TDR's
      * dump (maliwddm csfgpu.c MwCsfDescribe); 0 none yet. */
@@ -383,6 +388,12 @@ s32 csf_group_destroy(struct csf_dev *d, struct csf_file *f, u32 handle);
 s32 csf_group_submit(struct csf_dev *d, struct csf_file *f, u8 *b, usize len);
 s32 csf_group_get_state(struct csf_dev *d, struct csf_file *f, u8 *b);
 void csf_group_kill(struct csf_dev *d, struct csf_group *g, u32 state, s32 error);
+/* May g's CSG be suspended (CSG_STATE_SUSPEND) now? 1 yes; 0 not yet: a
+ * stream of it has a TILER_OOM that is not answered, or whose answer the
+ * firmware has not read. Run csf_service() first (it answers what is
+ * raised), and ask again later rather than suspend. Every SUSPEND must go
+ * through this (csf_sched.c, the tiler OOM section). */
+int csf_group_suspend_ok(struct csf_dev *d, struct csf_group *g);
 void csf_sched_kick(struct csf_dev *d);
 
 /* maliwddm's CSF backend (csf_wddm.c, docs/G610-M4.md): pages at a VA the

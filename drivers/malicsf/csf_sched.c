@@ -630,6 +630,7 @@ static int group_start(struct csf_dev *d, struct csf_group *g, u32 slot)
 
         qu->cs_in = in;
         qu->cs_out = s->cs_out[q];
+        qu->oom_answered = 0;
         qu->rb_in[RB_IN_EXTRACT] = qu->rb_out[RB_OUT_EXTRACT];
         set64(in, CS_IN_RINGBUF_BASE, qu->ring_va);
         in[CS_IN_RINGBUF_SIZE] = qu->ring_size;
@@ -1449,6 +1450,55 @@ static void cs_tiler_oom(struct csf_dev *d, struct csf_group *g, u32 cs, struct 
     set64(s->cs_in[cs], CS_IN_HEAP_END, chunk);
     update(s->cs_in[cs], CS_IN_REQ, out[CS_OUT_ACK], CS_TILER_OOM);
     toggle(s->csg_in, CSG_IN_DOORBELL_REQ, s->csg_out, CSG_OUT_DOORBELL_ACK, 1u << cs);
+    q->oom_answered = 1;
+}
+
+/*
+ * The tiler OOM answer and a suspend, in order. panthor_sched.c's
+ * group_process_tiler_oom() writes the answer (HEAP_START/END, the CS_REQ
+ * ack, the stream's CSG doorbell request) under sched->lock and only while
+ * the group holds its slot; its scheduler suspends under the same lock,
+ * and group_unbind_locked() takes the slot's pending events before it gives
+ * the slot up (an OOM not answered then is raised again at the resume).
+ * Here csf_service() answers an OOM as soon as it sees it, under the
+ * device lock every CSG request is made under, so the two never overlap;
+ * what is left is the window after the answer: the firmware reads it when
+ * it acknowledges the stream's CSG doorbell request (CSG_DOORBELL_ACK
+ * catching up with CSG_DOORBELL_REQ, panthor_fw.h's req/ack rule). An
+ * answer of 0 at max_chunks (panthor_heap.c's panthor_heap_grow() -ENOMEM)
+ * sends the stream into the UMD's exception handler, incremental
+ * rendering, and a SUSPEND before the firmware has read it is to be
+ * avoided. So: no SUSPEND while an OOM is raised and not answered, or
+ * answered and not read. On the main branch nothing suspends yet (a group
+ * keeps its slot); this is the rule the slot rotation and preemption by
+ * suspend must follow.
+ */
+int csf_group_suspend_ok(struct csf_dev *d, struct csf_group *g)
+{
+    struct csf_slot *s;
+    u32 q, waits = 0;
+
+    if (g->slot < 0 || d->gone)
+        return 1;
+    s = &d->slots[g->slot];
+    for (q = 0; q < g->nqueues; q++) {
+        struct csf_queue *qu = g->queues[q];
+
+        if ((s->cs_in[q][CS_IN_REQ] ^ s->cs_out[q][CS_OUT_ACK]) & CS_TILER_OOM)
+            waits++;            /* raised, not answered yet */
+        if (qu->oom_answered) {
+            if ((s->csg_in[CSG_IN_DOORBELL_REQ] ^ s->csg_out[CSG_OUT_DOORBELL_ACK]) & (1u << q))
+                waits++;        /* answered, not read yet */
+            else
+                qu->oom_answered = 0;
+        }
+    }
+    if (!waits)
+        return 1;
+    d->suspend_oom_waits++;
+    if (d->suspend_oom_waits <= 16 || !(d->suspend_oom_waits & (d->suspend_oom_waits - 1)))
+        csf_log(d, "CsfSuspendOomWaits", d->suspend_oom_waits);
+    return 0;
 }
 
 /* sched_process_csg_irq_locked() and cs_slot_process_irq_locked(). */

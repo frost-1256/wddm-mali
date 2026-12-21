@@ -57,6 +57,9 @@ struct sim_cfg {
     int mmu_fault_stalls;       /* a translation fault stalls the stream, as the hardware does, until
                                  * its AS is disabled (UPDATE to UNMAPPED); the CSG does not
                                  * acknowledge TERMINATE meanwhile */
+    int hold_cs_doorbells;      /* a CSG's per-stream doorbell requests (CSG_DOORBELL_REQ) are
+                                 * not read: the firmware is busy; read at the first sim_poll
+                                 * after this goes back to 0 */
 };
 
 /* An MMU address space as the hardware latches it. */
@@ -186,6 +189,7 @@ struct sim {
     struct sim_held_store held[SIM_HELD_STORES];
     u32 nheld;
     u32 user_doorbells, stray_doorbells, dropped_doorbells;
+    u32 held_cs_doorbells;      /* groups whose CSG_DOORBELL_REQ cfg.hold_cs_doorbells left unread */
     u32 sync_irqs;
     int freed_while_as_live;
     u32 mcu_status;
