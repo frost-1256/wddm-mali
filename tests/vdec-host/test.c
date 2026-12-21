@@ -46,6 +46,13 @@
  * its pages back; the next decode must be refused as revoked, refreshed
  * with a new export, and run.
  *
+ * vdec-host --nv15: no stream; vdec_picture_to_p010 (the fast unpack,
+ * NEON on ARM64) against the reference v38x_nv15_to_p010 on random NV15
+ * pictures: many widths (352, 1920, widths not a multiple of 4 or 16, an
+ * odd picture width rounded up), pitches from just enough to more than
+ * the row needs, source and destination at odd offsets; every word equal,
+ * the destination's slack untouched. Prints the time of a 1080p unpack.
+ *
  * The codec is told from the stream as vdpu383test does (IVF fourcc, then
  * the first NAL unit).
  *
@@ -56,6 +63,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../../tools/windows/vdectest/h264parse.h"
 #include "../../tools/windows/vdectest/hevcparse.h"
@@ -547,6 +555,120 @@ static uint8_t *read_file(const char *path, size_t *len)
     return data;
 }
 
+/* --nv15: the fast unpack against the reference (see the top) */
+static uint32_t nv15_rng = 0x12345678u;
+
+static uint32_t nv15_rand(void)
+{
+    nv15_rng ^= nv15_rng << 13;
+    nv15_rng ^= nv15_rng >> 17;
+    nv15_rng ^= nv15_rng << 5;
+    return nv15_rng;
+}
+
+static unsigned nv15_case(unsigned pic_w, unsigned h, unsigned stride, unsigned src_off, unsigned dst_off,
+                          unsigned slack)
+{
+    unsigned w = (pic_w + 1) & ~1u, rows = h + (nv15_rand() & 7), ds = w * 2 + slack, dr = h + (nv15_rand() & 3);
+    size_t src_size = (size_t)stride * rows * 3 / 2 + src_off, dst_size = (size_t)ds * dr * 3 / 2 + dst_off + 2;
+    uint8_t *src = malloc(src_size), *a = malloc(dst_size), *b = malloc(dst_size);
+    vdec_picture p;
+    size_t i;
+    unsigned bad = 0;
+
+    if (!src || !a || !b) {
+        free(src); free(a); free(b);
+        failures++;
+        return 1;
+    }
+    for (i = 0; i < src_size; i++)
+        src[i] = (uint8_t)nv15_rand();
+    memset(a, 0xA5, dst_size);
+    memset(b, 0xA5, dst_size);
+    memset(&p, 0, sizeof(p));
+    p.data = src + src_off;
+    p.stride = stride;
+    p.luma_rows = rows;
+    p.width = pic_w;
+    p.height = h;
+    p.format = VDEC_FMT_NV15;
+    if (vdec_picture_to_p010(&p, a + dst_off, ds, dr, w, h) != 0)
+        bad = 1;
+    v38x_nv15_to_p010(src + src_off, stride, rows, b + dst_off, ds, dr, w, h);
+    if (memcmp(a, b, dst_size))
+        bad = 1;
+    if (bad)
+        printf("FAIL nv15 width %u (picture %u) height %u pitch %u src+%u dst+%u slack %u\n", w, pic_w, h, stride,
+               src_off, dst_off, slack);
+    free(src); free(a); free(b);
+    failures += bad;
+    return bad;
+}
+
+static double nv15_now(void)
+{
+    struct timespec t;
+
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+static int nv15_test(void)
+{
+    static const unsigned widths[] = { 2, 4, 6, 8, 10, 14, 16, 18, 30, 32, 34, 62, 64, 66, 176, 350, 351, 352, 354,
+                                       1278, 1280, 1918, 1919, 1920, 1922, 2046, 2048, 2050, 3838, 3840, 4094, 4096,
+                                       4098, 7680 };
+    unsigned i, cases = 0, bad = 0, w, h, stride, need;
+
+    for (i = 0; i < sizeof(widths) / sizeof(widths[0]); i++) {
+        w = widths[i];
+        need = ((w + 1) & ~1u) / 4 * 5 + (((w + 1) & ~1u) % 4 ? 5 : 0);
+        h = 2 + 2 * (nv15_rand() % (w > 2000 ? 4 : 12));
+        /* just enough, MPP's (odd multiple of 256), and a pitch not a multiple of anything */
+        bad += nv15_case(w, h, need, 0, 0, 0); cases++;
+        bad += nv15_case(w, h, v381_nv15_hor_stride(w, V381_NV15_HEVC), 0, 0, 64); cases++;
+        bad += nv15_case(w, h, need + 1 + nv15_rand() % 300, 1 + nv15_rand() % 15, 2 * (nv15_rand() % 8), 2); cases++;
+    }
+    for (i = 0; i < 300; i++) {
+        w = 2 + nv15_rand() % 2500;
+        need = ((w + 1) & ~1u) / 4 * 5 + (((w + 1) & ~1u) % 4 ? 5 : 0);
+        h = 2 + 2 * (nv15_rand() % 6);
+        stride = (nv15_rand() & 1) ? need + nv15_rand() % 512 : v381_nv15_hor_stride(w, V381_NV15_VP9);
+        if (stride < need)
+            stride = need;
+        bad += nv15_case(w, h, stride, nv15_rand() % 64, 2 * (nv15_rand() % 32), 2 * (nv15_rand() % 40)); cases++;
+    }
+    printf("nv15: %u cases, %u mismatched\n", cases, bad);
+
+    /* 1080p: the fast unpack and the reference, from cached memory here */
+    {
+        unsigned st = v381_nv15_hor_stride(1920, V381_NV15_HEVC), n, reps = 20;
+        uint8_t *src = malloc((size_t)st * 1088 * 3 / 2), *dst = malloc((size_t)3840 * 1080 * 3 / 2);
+        vdec_picture p;
+        double t0, t1, t2;
+
+        if (!src || !dst) {
+            free(src); free(dst);
+            return 1;
+        }
+        for (n = 0; n < st * 1088 * 3 / 2; n++)
+            src[n] = (uint8_t)nv15_rand();
+        memset(&p, 0, sizeof(p));
+        p.data = src; p.stride = st; p.luma_rows = 1088; p.width = 1920; p.height = 1080; p.format = VDEC_FMT_NV15;
+        t0 = nv15_now();
+        for (n = 0; n < reps; n++)
+            CHECK(vdec_picture_to_p010(&p, dst, 3840, 1080, 1920, 1080) == 0);
+        t1 = nv15_now();
+        for (n = 0; n < reps; n++)
+            v38x_nv15_to_p010(src, st, 1088, dst, 3840, 1080, 1920, 1080);
+        t2 = nv15_now();
+        printf("nv15: 1080p unpack %.2f ms, reference %.2f ms (cached source, this build's flags)\n",
+               (t1 - t0) * 1e3 / reps, (t2 - t1) * 1e3 / reps);
+        free(src); free(dst);
+    }
+    return bad || failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *path = NULL, *want_md5 = NULL, *log = "vdec-host-reglog.txt";
@@ -557,6 +679,8 @@ int main(int argc, char **argv)
     char hex[33];
     int i, rc = 0, zc_none = 0;
 
+    if (argc == 2 && !strcmp(argv[1], "--nv15"))
+        return nv15_test();
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) want_frames = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--reglog-md5") && i + 1 < argc) want_md5 = argv[++i];

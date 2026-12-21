@@ -61,6 +61,11 @@
 #include "vdpu383/lib/vdpu381_vp9.h"
 #include "vdpu383/lib/v38x_nv15.h"
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define VDEC_NV15_NEON 1
+#endif
+
 #define VDEC_MAX_SURFACES   128         /* DXVA Index7Bits */
 #define VDEC_MIN_STREAM     (4u << 20)
 #define VDEC_SLOTS          3
@@ -559,6 +564,100 @@ int vdec_ten_bit_possible(void)
     return vdec_available() && g_ip == 381;
 }
 
+/*
+ * NV15 to P010, fast. The decoder's surfaces are mapped write-combined
+ * (Normal non-cacheable, vdpu383_ioctl.h): every CPU load from them goes to
+ * DRAM on its own. v38x_nv15_row_to_p010 reads them a byte at a time, five
+ * loads per four samples, about 3.9 million uncached loads for a 1080p
+ * picture: ~60 ms on the board (TaishanPi 4M, 15 fps). So a row is read in
+ * pieces of NV15_CHUNK samples, each copied into a cached buffer on the
+ * stack with 16-byte loads (64 bytes per step on ARM64), and unpacked from
+ * there: with NEON 16 samples (20 bytes) per step, two table lookups put
+ * each sample's two bytes in a 16-bit lane, a shift per lane moves the
+ * sample to bits 6..15 and a mask clears the rest; elsewhere, and for the
+ * last samples of a row, v38x_nv15_row_to_p010 on the cached copy. The
+ * destination is written front to back in whole vectors. Bit exact with
+ * v38x_nv15_to_p010 (tests/vdec-host --nv15).
+ */
+#define NV15_CHUNK 2048u                /* samples, a multiple of 16: 2560 bytes */
+
+/* len bytes from the mapping to dst (cached) */
+static void nv15_stage(uint8_t *dst, const uint8_t *src, size_t len)
+{
+#ifdef VDEC_NV15_NEON
+    for (; len >= 64; len -= 64, src += 64, dst += 64) {
+        uint8x16_t a = vld1q_u8(src), b = vld1q_u8(src + 16), c = vld1q_u8(src + 32), d = vld1q_u8(src + 48);
+
+        vst1q_u8(dst, a);
+        vst1q_u8(dst + 16, b);
+        vst1q_u8(dst + 32, c);
+        vst1q_u8(dst + 48, d);
+    }
+    for (; len >= 16; len -= 16, src += 16, dst += 16)
+        vst1q_u8(dst, vld1q_u8(src));
+#endif
+    if (len)
+        memcpy(dst, src, len);
+}
+
+/* n samples from the cached copy s (readable 32 bytes past its end) */
+static void nv15_unpack(const uint8_t *s, uint16_t *d, unsigned n)
+{
+    unsigned i = 0;
+#ifdef VDEC_NV15_NEON
+    static const uint8_t pick[16] = { 0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 8, 9 };
+    static const int16_t left[8] = { 6, 4, 2, 0, 6, 4, 2, 0 };
+    const uint8x16_t t = vld1q_u8(pick);
+    const int16x8_t sh = vld1q_s16(left);
+    const uint16x8_t m = vdupq_n_u16(0xFFC0);
+
+    for (; i + 16 <= n; i += 16, s += 20) {
+        uint16x8_t lo = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(s), t));
+        uint16x8_t hi = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(s + 10), t));
+
+        vst1q_u16(d + i, vandq_u16(vshlq_u16(lo, sh), m));
+        vst1q_u16(d + i + 8, vandq_u16(vshlq_u16(hi, sh), m));
+    }
+#endif
+    if (i < n)
+        v38x_nv15_row_to_p010(s, d + i, n - i);
+}
+
+/* One row of n samples; avail: bytes readable at src (the row pitch). */
+static void nv15_row_fast(const uint8_t *src, size_t avail, uint16_t *dst, unsigned n, uint8_t *scratch)
+{
+    unsigned done = 0;
+
+    while (done < n) {
+        unsigned k = n - done < NV15_CHUNK ? n - done : NV15_CHUNK;
+        size_t off = (size_t)done / 4 * 5, need = ((size_t)k * 10 + 7) / 8, len = (need + 15) & ~(size_t)15;
+
+        if (len > avail - off)
+            len = avail - off;
+        nv15_stage(scratch, src + off, len);
+        nv15_unpack(scratch, dst + done, k);
+        done += k;
+    }
+}
+
+/* v38x_nv15_to_p010's arguments; the caller has checked them. */
+static void nv15_to_p010_fast(const uint8_t *src, unsigned src_stride, unsigned src_height, uint8_t *dst,
+                              unsigned dst_stride, unsigned dst_height, unsigned width, unsigned height)
+{
+    uint8_t raw[NV15_CHUNK / 4 * 5 + 64 + 32];
+    uint8_t *scratch = (uint8_t *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
+    unsigned y;
+
+    for (y = 0; y < height; y++)
+        nv15_row_fast(src + (size_t)y * src_stride, src_stride, (uint16_t *)(void *)(dst + (size_t)y * dst_stride),
+                      width, scratch);
+    src += (size_t)src_stride * src_height;
+    dst += (size_t)dst_stride * dst_height;
+    for (y = 0; y < height / 2; y++)
+        nv15_row_fast(src + (size_t)y * src_stride, src_stride, (uint16_t *)(void *)(dst + (size_t)y * dst_stride),
+                      width, scratch);
+}
+
 int vdec_picture_to_p010(const vdec_picture *pic, uint8_t *dst, unsigned dst_stride, unsigned dst_rows,
                          unsigned width, unsigned height)
 {
@@ -567,7 +666,7 @@ int vdec_picture_to_p010(const vdec_picture *pic, uint8_t *dst, unsigned dst_str
         (width + 3) / 4 * 5 > pic->stride || height > pic->luma_rows ||
         (unsigned long long)width * 2 > dst_stride || height > dst_rows)
         return -1;
-    v38x_nv15_to_p010(pic->data, pic->stride, pic->luma_rows, dst, dst_stride, dst_rows, width, height);
+    nv15_to_p010_fast(pic->data, pic->stride, pic->luma_rows, dst, dst_stride, dst_rows, width, height);
     return 0;
 }
 

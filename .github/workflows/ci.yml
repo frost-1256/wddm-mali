@@ -194,6 +194,16 @@ jobs:
           echo "a27847ea11f8efb3136340c3ba8aab413ae25145eeb4a7f64ff5edd829a2405b  $fw" | sha256sum -c
           make -C tests/g610-host run FW="$fw"
 
+  vdec-host-arm64:
+    # The same video backend test on ARM64, where the NV15 to P010 unpack
+    # takes its NEON path (video/vdec.c nv15_unpack, the UMD's target).
+    name: the UMD's video backend on ARM64 (NEON NV15 unpack, ASan/UBSan)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        run: make -C tests/vdec-host run
+
   umd:
     # The UMD for the package: mesa.yml's Panfrost build of the same inputs.
     # mesa.yml runs only when those change, so the build to use is the

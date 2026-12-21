@@ -18,6 +18,7 @@ vdec-host: test.c fakekmd.c fakekmd.h $(V)/vdec.c $(V)/vdec.h $(V)/vdec_kmd.h $(
 
 # reglog.md5: one line per run, "stream frames md5 [options]".
 run: vdec-host
+	@echo "== --nv15"; ./vdec-host --nv15
 	@set -e; grep -v '^#' reglog.md5 | while read s f m o; do \
 	  echo "== $$s $$o"; ./vdec-host $(D)/$$s --frames $$f --reglog-md5 $$m $$o --log reglog-$$s.txt; \
 	done
