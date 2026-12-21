@@ -51,7 +51,7 @@ index 37d4719..1eb3135 100644
          self.screen.compute_caps().max_clock_frequency
      }
 diff --git a/src/gallium/frontends/rusticl/core/kernel.rs b/src/gallium/frontends/rusticl/core/kernel.rs
-index ea58f93..fd80fef 100644
+index ea58f93..2dbaf61 100644
 --- a/src/gallium/frontends/rusticl/core/kernel.rs
 +++ b/src/gallium/frontends/rusticl/core/kernel.rs
 @@ -7,6 +7,7 @@ use crate::core::event::*;
@@ -62,7 +62,24 @@ index ea58f93..fd80fef 100644
  use crate::impl_cl_type_trait;
  
  use mesa_rust::compiler::clc::*;
-@@ -40,6 +41,7 @@ use std::slice;
+@@ -25,6 +26,7 @@ use spirv::SpirvKernelInfo;
+ use std::borrow::Borrow;
+ use std::cmp;
+ use std::cmp::Ordering;
++use std::collections::hash_map::DefaultHasher;
+ use std::collections::HashMap;
+ use std::collections::HashSet;
+ use std::convert::TryInto;
+@@ -32,6 +34,8 @@ use std::ffi::CStr;
+ use std::ffi::CString;
+ use std::fmt::Debug;
+ use std::fmt::Display;
++use std::hash::Hash;
++use std::hash::Hasher;
+ use std::ops::Index;
+ use std::ops::Not;
+ use std::os::raw::c_void;
+@@ -40,6 +44,7 @@ use std::slice;
  use std::sync::Arc;
  use std::sync::OnceLock;
  use std::sync::Weak;
@@ -70,7 +87,27 @@ index ea58f93..fd80fef 100644
  
  // According to the CL spec we are not allowed to let any cl_kernel object hold any references on
  // its arguments as this might make it unfeasible for applications to free the backing memory of
-@@ -444,6 +446,9 @@ pub struct NirKernelBuilds {
+@@ -67,6 +72,19 @@ pub enum KernelArgValue {
+     Sampler(Arc<Sampler>),
+ }
+ 
++/// wddm-mali-g52: the arguments given by value, which often say how much a kernel does.
++fn hash_arg_values(args: &[Option<KernelArgValue>]) -> u64 {
++    let mut hasher = DefaultHasher::new();
++    for (idx, arg) in args.iter().enumerate() {
++        match arg {
++            Some(KernelArgValue::Constant(data)) => (idx, data).hash(&mut hasher),
++            Some(KernelArgValue::LocalMem(size)) => (idx, size).hash(&mut hasher),
++            _ => {}
++        }
++    }
++    hasher.finish()
++}
++
+ #[repr(u8)]
+ #[derive(Hash, PartialEq, Eq, Clone, Copy)]
+ pub enum KernelArgType {
+@@ -444,6 +462,9 @@ pub struct NirKernelBuilds {
  
      /// Compute state info with the worst-case values between available builds.
      info: OnceLock<pipe_compute_state_object_info>,
@@ -80,7 +117,7 @@ index ea58f93..fd80fef 100644
  }
  
  impl Index<NirKernelVariant> for NirKernelBuilds {
-@@ -463,6 +468,7 @@ impl NirKernelBuilds {
+@@ -463,6 +484,7 @@ impl NirKernelBuilds {
              default_build: default_build,
              optimized: optimized,
              info: OnceLock::new(),
@@ -88,7 +125,7 @@ index ea58f93..fd80fef 100644
          }
      }
  
-@@ -1734,7 +1740,18 @@ impl Kernel {
+@@ -1734,7 +1756,20 @@ impl Kernel {
          Ok(Box::new(move |cl_ctx, ctx| {
              let hw_max_grid = ctx.dev.max_grid_size();
  
@@ -97,25 +134,30 @@ index ea58f93..fd80fef 100644
 +            // offsets, as the grids larger than hw_max_grid do.
 +            let groups_total = grid.iter().product::<usize>();
 +            let slice_ns = ctx.dev.slice_ns();
-+            let mut slice_timer = (slice_ns != 0
++            let args_hash = hash_arg_values(&arg_values);
++            let slice = slice_ns != 0
 +                && groups_total > 1
-+                && !nir_kernel_builds.cost.is_short(block, grid, slice_ns))
-+            .then(|| SliceTimer::new(slice_ns, groups_total));
++                && !nir_kernel_builds
++                    .cost
++                    .is_short(block, grid, args_hash, slice_ns);
 +
              let variant = if offsets == [0; 3]
-+                && slice_timer.is_none()
++                && !slice
                  && grid[0] <= hw_max_grid[0]
                  && grid[1] <= hw_max_grid[1]
                  && grid[2] <= hw_max_grid[2]
-@@ -1979,38 +1996,78 @@ impl Kernel {
+@@ -1979,38 +2014,90 @@ impl Kernel {
              ctx.bind_shader_images(iviews);
              ctx.set_global_binding(resources, &mut globals);
  
 -            for z in 0..grid[2].div_ceil(hw_max_grid[2]) {
-+            // Nothing of what was queued before may be in the first piece's time.
-+            if slice_timer.is_some() {
-+                ctx.flush().wait();
-+            }
++            let mut slice_timer = slice.then(|| {
++                // What fills the GPU: smaller pieces are not faster.
++                let threads = ctx.grid_threads() as usize;
++                let floor = threads / block.iter().product::<u32>().max(1) as usize;
++                let prior = nir_kernel_builds.cost.piece(block, grid, args_hash);
++                SliceTimer::new(slice_ns, groups_total, floor, prior)
++            });
 +
 +            let mut groups_left = groups_total;
 +            let mut result = Ok(());
@@ -162,6 +204,10 @@ index ea58f93..fd80fef 100644
 +                                this_offsets[2] + slice_offsets[2],
 +                            ]);
 +
++                            if slice_timer.is_some() {
++                                ctx.grid_time_begin();
++                            }
++
 +                            let start = Instant::now();
 +                            result = ctx.update_cb0(exec_builder.input());
 +                            if result.is_err() {
@@ -185,7 +231,12 @@ index ea58f93..fd80fef 100644
 +                            // The last piece is left to the event's own fence, as any dispatch.
 +                            if let Some(timer) = slice_timer.as_mut().filter(|_| groups_left != 0) {
 +                                let done = ctx.flush().wait();
-+                                timer.done(groups, start.elapsed().as_nanos() as u64);
++                                // The GPU's own time: the host's has other programs' work in it,
++                                // and pieces must not shrink for that.
++                                let ns = ctx
++                                    .grid_time_end()
++                                    .unwrap_or_else(|| start.elapsed().as_nanos() as u64);
++                                timer.done(groups, ns);
 +                                if !done
 +                                    || ctx.device_reset_status() != pipe_reset_status::PIPE_NO_RESET
 +                                {
@@ -198,8 +249,8 @@ index ea58f93..fd80fef 100644
                  }
              }
  
-+            if let Some(ns) = slice_timer.as_ref().and_then(|t| t.estimate_ns()) {
-+                nir_kernel_builds.cost.set(block, grid, ns);
++            if let Some(piece) = slice_timer.as_ref().and_then(|t| t.last()) {
++                nir_kernel_builds.cost.set(block, grid, args_hash, piece);
 +            }
 +
              ctx.clear_global_binding(globals.len() as u32);
@@ -207,6 +258,38 @@ index ea58f93..fd80fef 100644
  
              ctx.memory_barrier(PIPE_BARRIER_SHADER_BUFFER);
  
+diff --git a/src/gallium/frontends/rusticl/mesa/pipe/context.rs b/src/gallium/frontends/rusticl/mesa/pipe/context.rs
+index 1304937..1770d89 100644
+--- a/src/gallium/frontends/rusticl/mesa/pipe/context.rs
++++ b/src/gallium/frontends/rusticl/mesa/pipe/context.rs
+@@ -522,6 +522,27 @@ impl PipeContext {
+         unsafe { self.pipe.as_ref().launch_grid.unwrap()(self.pipe.as_ptr(), &info) }
+     }
+ 
++    /// wddm-mali-g52: how many threads of the bound kernel the GPU runs at once, 0 if unknown.
++    ///
++    /// Only for Panfrost contexts, as the two below.
++    pub fn grid_threads(&self) -> u32 {
++        // SAFETY: The context is valid and only read.
++        unsafe { rusticl_grid_threads(self.pipe.as_ptr()) }
++    }
++
++    /// Has the next launch_grid timed on the GPU.
++    pub fn grid_time_begin(&self) {
++        // SAFETY: The context is valid and used by one thread at a time.
++        unsafe { rusticl_grid_time_begin(self.pipe.as_ptr()) }
++    }
++
++    /// How many ns that launch_grid ran, once it was waited for. None if unknown.
++    pub fn grid_time_end(&self) -> Option<u64> {
++        // SAFETY: The context is valid and used by one thread at a time.
++        let ns = unsafe { rusticl_grid_time_end(self.pipe.as_ptr()) };
++        (ns != 0).then_some(ns)
++    }
++
+     pub fn set_global_binding(&self, res: &mut [&PipeResource], out: &mut [*mut u32]) {
+         let len = res.len();
+         let res = PipeResource::slice_as_mut_ptr_slice(res);
 diff --git a/src/gallium/frontends/rusticl/meson.build b/src/gallium/frontends/rusticl/meson.build
 index 24e0633..f47a374 100644
 --- a/src/gallium/frontends/rusticl/meson.build
@@ -220,10 +303,10 @@ index 24e0633..f47a374 100644
    'core/version.rs',
    'core/gl.rs',
 diff --git a/src/gallium/frontends/rusticl/rusticl_system_bindings.c b/src/gallium/frontends/rusticl/rusticl_system_bindings.c
-index fbb76f8..ee97533 100644
+index fbb76f8..e54d58f 100644
 --- a/src/gallium/frontends/rusticl/rusticl_system_bindings.c
 +++ b/src/gallium/frontends/rusticl/rusticl_system_bindings.c
-@@ -38,3 +38,35 @@ dlsym(void *handle, const char *symbol)
+@@ -38,3 +38,75 @@ dlsym(void *handle, const char *symbol)
     return NULL;
  }
  #endif
@@ -252,18 +335,66 @@ index fbb76f8..ee97533 100644
 +   }
 +   return v > 1000 ? 1000 : v;
 +}
++
++/* In the same DLL: the Windows ICD is always built with Panfrost. */
++unsigned panfrost_grid_threads(struct pipe_context *pctx);
++void panfrost_grid_time_begin(struct pipe_context *pctx);
++uint64_t panfrost_grid_time_end(struct pipe_context *pctx);
++
++unsigned
++rusticl_grid_threads(struct pipe_context *pipe)
++{
++   return panfrost_grid_threads(pipe);
++}
++
++void
++rusticl_grid_time_begin(struct pipe_context *pipe)
++{
++   panfrost_grid_time_begin(pipe);
++}
++
++uint64_t
++rusticl_grid_time_end(struct pipe_context *pipe)
++{
++   return panfrost_grid_time_end(pipe);
++}
 +#else
 +unsigned
 +rusticl_slice_ms(void)
 +{
 +   return 0;
 +}
++
++unsigned
++rusticl_grid_threads(struct pipe_context *pipe)
++{
++   return 0;
++}
++
++void
++rusticl_grid_time_begin(struct pipe_context *pipe)
++{
++}
++
++uint64_t
++rusticl_grid_time_end(struct pipe_context *pipe)
++{
++   return 0;
++}
 +#endif
 diff --git a/src/gallium/frontends/rusticl/rusticl_system_bindings.h b/src/gallium/frontends/rusticl/rusticl_system_bindings.h
-index 76ec801..b598864 100644
+index 76ec801..6272ccf 100644
 --- a/src/gallium/frontends/rusticl/rusticl_system_bindings.h
 +++ b/src/gallium/frontends/rusticl/rusticl_system_bindings.h
-@@ -11,3 +11,7 @@ FILE *stdout_ptr(void);
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <stdint.h>
+ #include <stdio.h>
+ #include <sys/mman.h>
+ 
+@@ -11,3 +12,13 @@ FILE *stdout_ptr(void);
  FILE *stderr_ptr(void);
  
  const char* mesa_version_string(void);
@@ -271,3 +402,9 @@ index 76ec801..b598864 100644
 +/* wddm-mali-g52: the length in ms of the pieces a long NDRange is cut into,
 + * 0 for none (core/timeslice.rs). */
 +unsigned rusticl_slice_ms(void);
++
++/* Panfrost's panfrost_grid_*() (pan_public.h), 0 where it is not built. */
++struct pipe_context;
++unsigned rusticl_grid_threads(struct pipe_context *pipe);
++void rusticl_grid_time_begin(struct pipe_context *pipe);
++uint64_t rusticl_grid_time_end(struct pipe_context *pipe);

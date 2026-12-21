@@ -410,13 +410,19 @@ cmd_sgemm(size_t n, int iters)
       B[i] = (float)(rand() % 2001 - 1000) / 1000.0f;
    }
    if (opt_verify) {
+      /* Row by row of B, not down its columns: a cache miss per step made
+       * n = 1024 take 100 s on the RK3588. */
+      double c0 = now_ms();
+      memset(ref, 0, nn * sizeof(double));
       for (size_t i = 0; i < n; i++)
-         for (size_t j = 0; j < n; j++) {
-            double acc = 0.0;
-            for (size_t k = 0; k < n; k++)
-               acc += (double)A[i * n + k] * (double)B[k * n + j];
-            ref[i * n + j] = acc;
+         for (size_t k = 0; k < n; k++) {
+            const double x = A[i * n + k];
+            const float *b = &B[k * n];
+            double *o = &ref[i * n];
+            for (size_t j = 0; j < n; j++)
+               o[j] += x * (double)b[j];
          }
+      printf("reference on the CPU: %.0f ms\n", now_ms() - c0);
    }
    cl_mem bA = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, nn * sizeof(float), A, &e);
    CHECK(e);

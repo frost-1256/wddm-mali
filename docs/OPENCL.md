@@ -229,8 +229,20 @@ so cltest falls back to a queue without profiling and the host clock.
 
 ## On the Mali-G610 (RK3588)
 
-Work in progress, not run on a board yet. The same ICD drives it: nothing
-in it is chosen at build time.
+Work in progress. Board run on the JLCLab (LCKFB) TaishanPi 4M, Windows 11
+26H2, 2026-12-22: `cltest check` passes, and so do these, every result
+compared with the CPU, with no GPU reset:
+
+| Test | Result |
+|---|---|
+| vecadd, 16M floats | 14.4 GB/s |
+| SGEMM 256 / 512 / 1024, tiled | 14.3 / 14.8 / 15.2 GFLOP/s |
+| SGEMM, naive | 9.2 to 9.8 GFLOP/s |
+
+`cltest long`, one kernel of 5 s, took minutes in that build: its pieces
+were cut far too small. The sizing below is newer and not on a board yet.
+
+The same ICD drives both GPUs: nothing in it is chosen at build time.
 
 - **Finding the device.** `maliwddm.inf` binds `ACPI\RKCP7410` with the
   same install section as the RK3576, so the `OpenCLDriverName` value and
@@ -241,14 +253,20 @@ in it is chosen at build time.
   Mesa's conformance submission was made with.
 - **Long kernels.** On the G610 only, rusticl cuts a long NDRange into
   pieces of about 50 ms (`mesa-patches-cl/0106-*`, `timeslice.rs`), so it
-  stays under Windows' 2 s GPU timeout and the desktop gets the GPU in
+  stays under Windows' 2 s GPU timeout and other programs get the GPU in
   between. The first piece is small and timed; later ones are sized from
   the one before. A kernel known to be short goes out whole. Set the
   length with `OpenCLSliceMs` ([SETTINGS.md](SETTINGS.md#opencl)).
-- **What is not cut.** One work-group is the smallest piece: a work-group
-  that alone runs over 2 s is still a TDR. So can be a kernel that ran in
-  under 10 ms and then, at the same size, gets arguments that make it
-  hundreds of times slower.
+- **The smallest piece** is what fills the GPU's threads (4 cores of 1024
+  or 2048 threads): less than that takes about as long and only makes more
+  pieces. It is cut further only after a piece took over 1 s. So a kernel
+  whose work-items are slow runs in pieces longer than 50 ms, and other
+  programs, the desktop included, wait that long for their turn.
+- **Two programs at once** take turns, a piece each. Pieces are timed on the
+  GPU, so waiting for the other program does not make them smaller.
+- **What can still hit the timeout.** A work-group that alone runs over 2 s,
+  or a kernel that ran in under 10 ms and then, with the same size and
+  arguments, meets data that makes it hundreds of times slower.
 - **Memory.** The device reports 1 GB, and 512 MB for one buffer: the
   driver's memory segment, which the desktop shares (`mesa-patches-cl/0107-*`).
 - **After a GPU reset** the program's events fail with
@@ -270,13 +288,17 @@ reboot, and in the `opencl` folder, as administrator:
    clinfo lists the same device with queue profiling.
 2. `cltest check`. Pass: every line PASS (results compared with the CPU).
 3. `cltest.cmd`. Pass: every step exits 0; note the GFLOP/s.
-4. `cltest long 10000` while a window is dragged. Pass: PASS, no Display
-   event 4101, the desktop keeps moving, `CsfResetGen` unchanged.
-5. The timeout itself, last: `set MALIKM_OPENCL_SLICE_MS=0`, then
+4. `cltest long 5000` and `long 15000`. Pass: PASS within 1.5 times the time
+   asked for, no Display event 4101, `CsfResetGen` unchanged. Drag a window
+   meanwhile: it moves, in steps of a piece's length.
+5. `cltest long 30000` in one window, `cltest sgemm 1024 5` in another. Pass:
+   both PASS; the naive kernel's mean is a few seconds at most (0.22 s
+   alone).
+6. The timeout itself, last: `set MALIKM_OPENCL_SLICE_MS=0`, then
    `cltest long 5000`. Expected: one TDR (event 4101), `cltest` ends with
    FAIL and exit code 2, not a hang and not PASS, and the desktop comes
    back. Then unset it, and step 2 passes in a new process.
-6. Steps 2 and 3 three times, over cold boots.
+7. Steps 2 and 3 three times, over cold boots.
 
 ## Board test plan
 
