@@ -47,6 +47,18 @@ struct csf_wddm_cmd {
 struct csf_wddm_sub {
     u32 fence;
     u64 seqno;                  /* the queue's seqno of its last job; 0: needs nothing */
+    u64 first;                  /* the seqno of its first job; 0: it has none */
+    const void *owner;          /* the WDDM device it came from; NULL: none (paging) */
+    u32 ncmds;                  /* its commands, kept for csf_wddm_recover's isolation */
+    struct csf_wddm_cmd cmds[CSF_WDDM_MAX_CMDS];
+};
+
+/* A device that had work running when the group ended (isolation): its
+ * reset generation is reset_gen + lost. */
+#define CSF_WDDM_OWNERS         64
+struct csf_wddm_lost {
+    const void *owner;
+    u32 lost;
 };
 
 struct csf_wddm_map {
@@ -80,7 +92,8 @@ struct csf_wddm {
     u32 nmaps, cap;
     struct csf_wddm_heap heaps[CSF_HEAP_MAX];
     struct csf_mem hang;        /* csf_wddm_hang's stream, until the reset */
-    u64 hang_va;
+    u64 hang_va, hang_seqno;
+    const void *hang_owner;     /* set by the caller after csf_wddm_hang: the device that asked */
     struct csf_mem probe;       /* csf_wddm_probe's stream and control word */
     u64 probe_va, probe_seqno;
     u32 probe_value;
@@ -93,6 +106,16 @@ struct csf_wddm {
     u32 recoveries;             /* groups replaced by csf_wddm_recover, without a TDR */
     /* CSF_WDDM_FLUSH_*: set by the caller after csf_wddm_init. */
     u32 flush_mode;
+    /* Fault isolation (the setting CsfIsolate, docs/SETTINGS.md): set by
+     * the caller after csf_wddm_init. 0: a reset moves reset_gen, and every
+     * device's contexts start again. 1: a group reset moves only the
+     * generation of the device whose job was running (lost[]), the others'
+     * contexts and queued work go on. A full reset always moves reset_gen. */
+    u32 isolate;
+    struct csf_wddm_lost lost[CSF_WDDM_OWNERS];
+    u32 resets_engine;          /* csf_wddm_reset_engine that kept the firmware */
+    u32 isolated;               /* resets that moved one device's generation only */
+    u32 replayed;               /* DMA buffers csf_wddm_recover put on the new group again */
 };
 
 /* Every job's start flush is made: LATEST_FLUSH_ID is not passed, so the
@@ -128,6 +151,14 @@ void csf_wddm_unmap(struct csf_wddm *w, u64 va);
  * gen is from before the last reset runs nothing (stale): its UMD context
  * is being made again, and its tiler heap may be gone. */
 int csf_wddm_submit(struct csf_wddm *w, u32 fence, const struct csf_wddm_cmd *cmds, u32 n);
+/* The same, from a WDDM device (owner): its gen is checked against that
+ * device's generation (csf_wddm_gen). */
+int csf_wddm_submit_owned(struct csf_wddm *w, u32 fence, const void *owner, const struct csf_wddm_cmd *cmds,
+                          u32 n);
+
+/* The reset generation the escape reports to owner (MW_ESCAPE_CSF_DATA
+ * ResetGen): reset_gen, plus the device's own losses with isolate. */
+u32 csf_wddm_gen(const struct csf_wddm *w, const void *owner);
 
 /* Interrupts and timeouts: csf_service, then the submissions that are done.
  * 1 and *fence (the newest done) if any completed since the last call. */
@@ -140,6 +171,17 @@ u32 csf_wddm_busy(const struct csf_wddm *w);
  * the MCU rebooted). 0, or a negative errno if the GPU could not be brought
  * back (CSF_WDDM_DEAD). */
 int csf_wddm_reset(struct csf_wddm *w);
+
+/* DxgkDdiResetEngine with isolate (Microsoft Learn: DxgkDdiResetEngine,
+ * "TDR changes in Windows 8"): the group is ended and made again, the
+ * firmware kept. Every submission is dropped (dxgkrnl resubmits what came
+ * after the aborted one). *aborted is the fence of the oldest submission
+ * not done (the one the stream was running: jobs run one after the other),
+ * 0 if none; its device's generation moves on, nobody else's. 0, or
+ * -MK_EIO when the TERMINATE was not acknowledged or the new group did not
+ * start: then nothing more is done here, and the caller fails the DDI so
+ * that dxgkrnl resets the adapter (csf_wddm_reset, the MCU again). */
+int csf_wddm_reset_engine(struct csf_wddm *w, u32 *aborted);
 
 /* MW_CSF_OP_DRM: DEV_QUERY, TILER_HEAP_CREATE, TILER_HEAP_DESTROY,
  * VM_GET_STATE. owner is the WDDM device the request came from. */
@@ -165,7 +207,12 @@ int csf_wddm_probe_done(struct csf_wddm *w, struct csf_wddm_probe *out);
  * comes. Every submission still queued is done: the GPU no longer runs any
  * of it. 1 and *fence (the newest submitted) if any was queued, else 0;
  * nothing happens unless the group has ended (CSF_WDDM_HUNG). reset_gen
- * moves on, so the UMD starts its contexts again, as after a TDR. */
+ * moves on, so the UMD starts its contexts again, as after a TDR.
+ * With isolate, after a group reset that kept the firmware: the
+ * submissions up to the one that was running are done (*fence is its
+ * fence), only its device's generation moves on, and the ones after it
+ * run again on the new group (the guilty device's are stale and run
+ * nothing). */
 int csf_wddm_recover(struct csf_wddm *w, u32 *fence);
 
 /* The device is gone: its heaps go too. */
