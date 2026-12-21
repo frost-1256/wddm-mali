@@ -57,8 +57,8 @@ void MwCommandSettings(MW_ADAPTER *A)
         return;
     v = MwSetting(A, L"TimeSlice", 0);
     A->Slice = v > MW_SLICE_MAX_MS ? MW_SLICE_MAX_MS : v;
-    /* A CSF Mali has no soft-stop of ours yet (suspending a CSG is M5):
-     * a DMA buffer always runs to its end. */
+    /* A CSF Mali has no soft-stop: TimeSlice does not apply. G610Csg 2
+     * preempts by suspending CSGs instead (below). */
     if (MwSocHas(A, MK_SOC_CAP_CSF))
         A->Slice = 0;
     /* PollMs: how often the timer looks at the job status while work is in
@@ -77,6 +77,11 @@ void MwCommandSettings(MW_ADAPTER *A)
     /* PresentGpuFlush (default 0): on a CSF Mali, clean the GPU's caches
      * before every flip copy (ShowPrimary; docs/G610-M4.md). */
     A->PresentGpuFlush = MwSetting(A, L"PresentGpuFlush", 0) != 0;
+    /* G610Csg (default 0): on a CSF Mali, 1 gives dwm's contexts a CSG of
+     * their own at a higher priority, 2 also preempts by suspending CSGs
+     * (docs/G610-M4.md). Changing it takes a restart of the adapter. */
+    v = MwSocHas(A, MK_SOC_CAP_CSF) ? MwSetting(A, L"G610Csg", 0) : 0;
+    A->CsfCsg = v > 2 ? 2 : v;
     A->SliceRead = TRUE;
 }
 
@@ -136,6 +141,29 @@ static void JobEnded(MW_ADAPTER *A, ULONG Flags, BOOLEAN ByPoll)
 
 /* ---- devices and contexts ---- */
 
+/* Exported by ntoskrnl, not declared in the WDK headers (probe.c). */
+NTKERNELAPI PCHAR PsGetProcessImageFileName(PEPROCESS Process);
+
+/* The calling process is dwm.exe (the image name, up to 15 characters). */
+static BOOLEAN IsDwm(void)
+{
+    static const CHAR want[] = "dwm.exe";
+    PCHAR img = PsGetProcessImageFileName(PsGetCurrentProcess());
+    ULONG i;
+
+    if (img == NULL)
+        return FALSE;
+    for (i = 0; i < sizeof(want); i++) {
+        CHAR c = img[i];
+
+        if (c >= 'A' && c <= 'Z')
+            c = (CHAR)(c - 'A' + 'a');
+        if (c != want[i])
+            return FALSE;
+    }
+    return TRUE;
+}
+
 NTSTATUS APIENTRY MwCreateDevice(IN_CONST_HANDLE hAdapter, DXGKARG_CREATEDEVICE *Arg)
 {
     MwBc("CreateDevice: flags 0x%08x (system device %u)", Arg->Flags.Value, (ULONG)Arg->Flags.SystemDevice);
@@ -144,6 +172,11 @@ NTSTATUS APIENTRY MwCreateDevice(IN_CONST_HANDLE hAdapter, DXGKARG_CREATEDEVICE 
     if (dev == NULL)
         return STATUS_NO_MEMORY;
     dev->Adapter = (MW_ADAPTER *)hAdapter;
+    /* dwm.exe composes the desktop: with G610Csg its work gets a CSG of
+     * higher priority, so that a heavy program does not hold it up.
+     * dxgkrnl (WDDM 2.0) tells the KMD no context priority; the process
+     * that makes the device is the caller (CreateDevice runs in it). */
+    dev->HighPriority = IsDwm();
     Arg->hDevice = dev;
     return STATUS_SUCCESS;
 }
@@ -179,6 +212,10 @@ NTSTATUS APIENTRY MwCreateContext(IN_CONST_HANDLE hDevice, DXGKARG_CREATECONTEXT
 
 NTSTATUS APIENTRY MwDestroyContext(IN_CONST_HANDLE hContext)
 {
+    MW_CONTEXT *ctx = (MW_CONTEXT *)hContext;
+
+    /* G610Csg 2: what a preemption handed back of it will not come again. */
+    MwCsfContextGone(ctx->Device->Adapter->Csf, ctx);
     ExFreePoolWithTag(hContext, MW_TAG);
     return STATUS_SUCCESS;
 }
@@ -1857,8 +1894,10 @@ static BOOLEAN SyncCsfSubmitted(PVOID Context)
 static NTSTATUS CsfSubmit(MW_ADAPTER *A, const MW_SUBMISSION *Sub)
 {
     MW_SYNC sync;
+    /* dwm's contexts on the high lane (G610Csg); paging buffers have none. */
+    ULONG prio = Sub->Ctx != NULL && Sub->Ctx->Device->HighPriority ? 1 : 0;
     NTSTATUS st = MwCsfSubmit(A->Csf, Sub->FenceId, Sub->Ctx != NULL ? (const void *)Sub->Ctx->Device : NULL,
-                              Sub->Commands, Sub->Count / 2);
+                              prio, Sub->Ctx, Sub->Commands, Sub->Count / 2);
 
     if (NT_SUCCESS(st)) {
         sync.A = A;
@@ -1915,6 +1954,39 @@ static BOOLEAN SyncCsfIdle(PVOID Context)
     return TRUE;
 }
 
+/* G610Csg 2: the worker finished the request with this serial: suspended
+ * the busy groups, handed back what was not done, completed the rest. */
+typedef struct {
+    MW_ADAPTER *A;
+    ULONG Serial;
+} MW_CSF_PREEMPTED;
+
+static BOOLEAN SyncCsfPreempted(PVOID Context)
+{
+    MW_CSF_PREEMPTED *p = (MW_CSF_PREEMPTED *)Context;
+    MW_ADAPTER *a = p->A;
+
+    a->CsfPreemptServed = p->Serial;
+    /* A newer request (Asked) is answered when the worker has done that
+     * one too: it may cut later. */
+    if (a->PreemptPending && a->CsfPreemptAsked == p->Serial)
+        FinishPreempt(a);
+    if (a->NeedDpc) {
+        a->NeedDpc = FALSE;
+        a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+    }
+    return TRUE;
+}
+
+static void CsfPreempted(void *Owner, ULONG Serial)
+{
+    MW_CSF_PREEMPTED p;
+
+    p.A = (MW_ADAPTER *)Owner;
+    p.Serial = Serial;
+    (void)Synchronize(p.A, SyncCsfPreempted, &p);
+}
+
 static void CsfIdle(void *Owner)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)Owner;
@@ -1930,12 +2002,16 @@ void MwCsfHooks(MW_ADAPTER *A, MW_CSF_HOOKS *H)
     H->Log = MwLogHook;
     H->Completed = CsfCompleted;
     H->Idle = CsfIdle;
+    H->Preempted = CsfPreempted;
     H->Publish = MwPtPublishHook;
     /* CsfRecover (default 1): csfgpu.h. StartDevice, PASSIVE_LEVEL. */
     H->Recover = MwSetting(A, L"CsfRecover", 1) != 0;
     H->FlushMode = MwSetting(A, L"CsfFlushMode", 1);
     /* CsfIsolate (default 0): csfgpu.h, docs/SETTINGS.md. */
     H->Isolate = MwSetting(A, L"CsfIsolate", 0) != 0;
+    /* G610Csg (default 0): docs/G610-M4.md, csfgpu.h. */
+    MwCommandSettings(A);
+    H->Csg = A->CsfCsg;
 }
 
 NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMITCOMMAND *Arg)
@@ -2000,6 +2076,7 @@ NTSTATUS APIENTRY MwSubmitCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_SUBMIT
 typedef struct {
     MW_ADAPTER *A;
     ULONG Fence;
+    ULONG Serial;               /* G610Csg 2: MwCsfPreempt's */
 } MW_PREEMPT;
 
 static BOOLEAN SyncPreempt(PVOID Context)
@@ -2038,8 +2115,12 @@ static BOOLEAN SyncCsfPreempt(PVOID Context)
         a->PreemptTick = MwTick();
     a->PreemptPending = TRUE;
     a->PreemptFence = p->Fence;
+    a->CsfPreemptAsked = p->Serial;
     if (MwCsfBusy(a->Csf) == 0) {
         a->PreemptIdle++;
+        FinishPreempt(a);
+    } else if (p->Serial != 0 && a->CsfPreemptServed == p->Serial) {
+        /* G610Csg 2: the worker was quicker than this (SyncCsfPreempted). */
         FinishPreempt(a);
     }
     if (a->NeedDpc) {
@@ -2079,8 +2160,15 @@ NTSTATUS APIENTRY MwPreemptCommand(IN_CONST_HANDLE hAdapter, const DXGKARG_PREEM
         return STATUS_SUCCESS;
     p.A = a;
     p.Fence = Arg->PreemptionFenceId;
+    p.Serial = 0;
     if (a->Csf != NULL) {
-        /* Answered when the worker finds nothing left (CsfIdle), or now. */
+        /* Answered when the worker finds nothing left (CsfIdle), or now.
+         * G610Csg 2: the worker suspends the busy groups and hands back
+         * what is not done (MwCsfPreempt), then CsfPreempted answers. The
+         * request goes to the worker first: everything SubmitCommand gave
+         * it so far is before the cut. */
+        if (a->CsfCsg >= 2)
+            p.Serial = MwCsfPreempt(a->Csf);
         (void)Synchronize(a, SyncCsfPreempt, &p);
         return STATUS_SUCCESS;
     }

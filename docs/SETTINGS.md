@@ -124,6 +124,7 @@ Read at adapter start. Details in [G610-M4.md](G610-M4.md).
 | `CsfHangTest` | 0 | 1: allows `m5test csf hang`, the TDR test. Read at each request. |
 | `CsfIsolate` | 0 | 1: a GPU fault or hang restarts only the contexts of the process whose job was running; other apps and DWM keep their work. The engine reset keeps the firmware and fails over to a full adapter reset if the group does not stop. Not board-tested. |
 | `IgnorePmu` | 0 | 1: start the GPU even when the PMU says PD_GPU is off. |
+| `G610Csg` | 0 | 1: dwm's work runs in a CS group of its own at a higher priority, everything else in the shared one. 2: that, and preemption by suspending CS groups (set `EnablePreemption` 1 too). Not board-tested. |
 
 ## Parameters (service key)
 

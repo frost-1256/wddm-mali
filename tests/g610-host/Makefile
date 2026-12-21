@@ -6,7 +6,7 @@ DRV = ../../drivers/g610probe
 CSF = ../../drivers/malicsf
 FW ?= mali_csffw.bin
 
-all: g610-host malicsf-host csf-wddm-host
+all: g610-host malicsf-host csf-wddm-host csf-sched-host
 
 g610-host: test.c sim.c sim.h $(DRV)/g610_core.c $(DRV)/g610_m2.c $(DRV)/g610_core.h
 	$(CC) $(CFLAGS) -I$(DRV) -o $@ test.c sim.c $(DRV)/g610_core.c $(DRV)/g610_m2.c
@@ -23,10 +23,17 @@ csf-wddm-host: wddm_test.c kmd_os.c kmd_os.h sim.c sim.h mock/ntddk.h $(CSF)/*.c
 	$(CC) $(CFLAGS) -D_KERNEL_MODE -Imock -I$(DRV) -I../../include -o $@ wddm_test.c kmd_os.c sim.c \
 	    $(CSF)/csf_core.c $(CSF)/csf_sched.c $(CSF)/csf_uapi.c $(CSF)/csf_wddm.c $(DRV)/g610_core.c $(DRV)/g610_m2.c
 
+# The same backend with more than one group (G610Csg): lanes, preemption.
+csf-sched-host: sched_test.c kmd_os.c kmd_os.h sim.c sim.h mock/ntddk.h $(CSF)/*.c $(CSF)/*.h \
+                $(DRV)/g610_core.c $(DRV)/g610_m2.c $(DRV)/g610_core.h ../../include/malikm_ioctl.h
+	$(CC) $(CFLAGS) -D_KERNEL_MODE -Imock -I$(DRV) -I../../include -o $@ sched_test.c kmd_os.c sim.c \
+	    $(CSF)/csf_core.c $(CSF)/csf_sched.c $(CSF)/csf_uapi.c $(CSF)/csf_wddm.c $(DRV)/g610_core.c $(DRV)/g610_m2.c
+
 run: all
 	./g610-host $(FW)
 	./malicsf-host $(FW)
 	./csf-wddm-host $(FW)
+	./csf-sched-host $(FW)
 
 clean:
-	rm -f g610-host malicsf-host csf-wddm-host
+	rm -f g610-host malicsf-host csf-wddm-host csf-sched-host

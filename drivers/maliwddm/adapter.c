@@ -1580,7 +1580,9 @@ static NTSTATUS DriverCaps(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *Info)
      * continued (command.c): a fragment job between tiles, a vertex or
      * tiler chain only at its end. Without it the cap stays as it was. */
     MwCommandSettings(A);
-    if (A->Slice != 0 && FITS(size, DXGK_DRIVERCAPS, PreemptionCaps)) {
+    /* G610Csg 2 on the Mali-G610: a CSG SUSPEND stops a DMA buffer part
+     * way, and its resubmission goes on from there (csfgpu.h). */
+    if ((A->Slice != 0 || A->CsfCsg >= 2) && FITS(size, DXGK_DRIVERCAPS, PreemptionCaps)) {
         caps->PreemptionCaps.GraphicsPreemptionGranularity = D3DKMDT_GRAPHICS_PREEMPTION_PRIMITIVE_BOUNDARY;
         caps->PreemptionCaps.ComputePreemptionGranularity = D3DKMDT_COMPUTE_PREEMPTION_DISPATCH_BOUNDARY;
     }

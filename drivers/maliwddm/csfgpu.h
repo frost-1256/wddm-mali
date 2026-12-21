@@ -30,6 +30,10 @@ typedef struct _MW_CSF_HOOKS {
     void (*Idle)(void *Owner);
     /* Every 5 s from the worker: the owner's own live trace (may be NULL). */
     void (*Publish)(void *Owner);
+    /* G610Csg 2: the preemption request MwCsfPreempt returned Serial for
+     * is done. What was not complete has been handed back (Completed came
+     * first for the rest); DMA_PREEMPTED may go out. */
+    void (*Preempted)(void *Owner, ULONG Serial);
     /* 1 (the setting CsfRecover): a group the GPU ended by itself (a CS
      * fatal error, an MMU fault) is replaced by the worker at once and every
      * fence queued completes, instead of waiting for dxgkrnl's TDR. 0: the
@@ -45,6 +49,10 @@ typedef struct _MW_CSF_HOOKS {
      * contexts again (its own ResetGen); ResetEngine keeps the firmware
      * (MwCsfResetEngine). 0: every reset is everyone's, as before. */
     ULONG Isolate;
+    /* The setting G610Csg: 0 one CSG for every context (M4); 1 a second
+     * one at a higher CSG priority for the high-priority contexts (dwm);
+     * 2 that, and preemption by CSG SUSPEND. */
+    ULONG Csg;
 } MW_CSF_HOOKS;
 
 /* The object, touching no hardware. Regs is the GPU's register block,
@@ -70,8 +78,21 @@ void MwCsfDpc(MW_CSF *C);
 
 /* One DMA buffer: Cmds are MW_CSF_COMMANDs (maliwddm_abi.h), Count of them,
  * 0 for a buffer with no GPU work. Queued for the worker, in order. Owner is
- * the WDDM device it came from (NULL for paging): the escape's Owner. */
-NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Owner, const void *Cmds, ULONG Count);
+ * the WDDM device it came from (NULL for paging): the escape's Owner. Prio
+ * 1: from a high-priority context (dwm), for the high CSG with G610Csg; Ctx
+ * the WDDM context (NULL for paging), for a resubmission after a
+ * preemption. */
+NTSTATUS MwCsfSubmit(MW_CSF *C, ULONG Fence, const void *Owner, ULONG Prio, const void *Ctx, const void *Cmds,
+                     ULONG Count);
+/* G610Csg 2: dxgkrnl's preemption request (DxgkDdiPreemptCommand, at most
+ * DISPATCH_LEVEL), at the end of what was submitted so far. The worker
+ * suspends the busy groups, hands back every submission not done, and
+ * calls Hooks.Preempted with the serial returned here. A buffer handed
+ * back that comes again from the same context (Ctx) with the same commands
+ * goes on where it stopped. */
+ULONG MwCsfPreempt(MW_CSF *C);
+/* The WDDM context is gone (DestroyContext, PASSIVE_LEVEL). */
+void MwCsfContextGone(MW_CSF *C, const void *Ctx);
 ULONG MwCsfBusy(MW_CSF *C);
 
 /* The write probe (MW_CSF_OP_PROBE): Pte, RecPa and the job that stores
