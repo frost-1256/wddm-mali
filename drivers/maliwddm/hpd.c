@@ -918,6 +918,7 @@ void MwHpdStart(MW_ADAPTER *A)
     H->S3.Target = MW_DUAL_NONE;
     H->LastDualSup = 0xFFFFFFFFu;
     H->LastDualSup3 = 0xFFFFFFFFu;
+    H->LastSupRing = 0xFFFFFFFFu;
 
     /* The state at start: two readings 10 ms apart. An HDMI boot's output
      * is connected whatever they say (the firmware lit it). */
@@ -2020,6 +2021,45 @@ static ULONG DualPathReason(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, D3DKMD
     return 0;
 }
 
+/* The last topologies Windows asked about (dual_calc.h MwDualSupWord), a
+ * ring of registry values: Dual_SupRing0..7 for IsSupportedVidPn (a word
+ * equal to the one before it is not written again), Dual_ComRing0..3 for
+ * CommitVidPn; Dual_SupRingN / Dual_ComRingN count the words written, so
+ * the newest is (N - 1) % 8 or % 4. */
+static void SupRing(MW_ADAPTER *A, BOOLEAN Commit, ULONG V)
+{
+    static const PCWSTR sup[8] = { L"Dual_SupRing0", L"Dual_SupRing1", L"Dual_SupRing2", L"Dual_SupRing3",
+                                   L"Dual_SupRing4", L"Dual_SupRing5", L"Dual_SupRing6", L"Dual_SupRing7" };
+    static const PCWSTR com[4] = { L"Dual_ComRing0", L"Dual_ComRing1", L"Dual_ComRing2", L"Dual_ComRing3" };
+    MW_HDMI *H = &A->Hdmi;
+
+    if (Commit) {
+        MwLog(A, com[H->ComRingN % 4], V);
+        MwLog(A, L"Dual_ComRingN", ++H->ComRingN);
+        return;
+    }
+    if (V == H->LastSupRing)
+        return;
+    H->LastSupRing = V;
+    MwLog(A, sup[H->SupRingN % 8], V);
+    MwLog(A, L"Dual_SupRingN", ++H->SupRingN);
+}
+
+/* A path as the trace has it (MW_DUAL_SUPPATH). */
+static void SupPath(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, D3DKMDT_HVIDPN Vp,
+                    const D3DKMDT_VIDPN_PRESENT_PATH *Path, MW_DUAL_SUPPATH *P)
+{
+    UINT w, h;
+    BOOLEAN any;
+
+    P->Src = (mwh_u8)min(Path->VidPnSourceId, 0xFFu);
+    P->Tgt = (mwh_u8)min(Path->VidPnTargetId, 0xFFu);
+    P->Rotated = RotIdentity(Path->ContentTransformation.Rotation) ? 0 : 1;
+    P->SrcPinned = PinnedSource(V, Vp, Path->VidPnSourceId, &w, &h) ? 1 : 0;
+    (void)PinnedTarget(A, V, Vp, Path->VidPnTargetId, NULL, 0, &any);
+    P->TgtPinned = any ? 1 : 0;
+}
+
 /* Dual_IsSup (logged when it changes): paths | MwDualCheck's reason << 4 |
  * the first path reason that failed << 8 | supported << 12 | source 0's
  * target << 16 | source 1's << 24 (0xFF: none). */
@@ -2030,8 +2070,9 @@ static NTSTATUS DualIsSupported(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, DX
     const DXGK_VIDPNTOPOLOGY_INTERFACE *ti;
     const D3DKMDT_VIDPN_PRESENT_PATH *path = NULL, *next;
     MW_DUAL_PATH p[3];
+    MW_DUAL_SUPPATH tp[2] = { 0 };
     mwh_u8 map[MW_DUAL_SOURCES_MAX];
-    ULONG paths = 0, reason = 0, dual, nsrc = H->Sources3 ? 3u : MW_DUAL_SOURCES, cs;
+    ULONG paths = 0, reason = 0, dual, nsrc = H->Sources3 ? 3u : MW_DUAL_SOURCES, cs, failPath = 3;
     NTSTATUS st;
 
     st = V->pfnGetTopology(Arg->hDesiredVidPn, &topo, &ti);
@@ -2051,11 +2092,16 @@ static NTSTATUS DualIsSupported(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, DX
                                     (cs != MW_CLONE_NONE && path->VidPnSourceId == cs &&
                                      path->VidPnTargetId != MW_DUAL_PANEL)) ? 1 : 0;
         }
-        paths++;
-        if (reason == 0 && path->VidPnSourceId < nsrc && path->VidPnTargetId < H->Children)
+        if (paths < ARRAYSIZE(tp))
+            SupPath(A, V, Arg->hDesiredVidPn, path, &tp[paths]);
+        if (reason == 0 && path->VidPnSourceId < nsrc && path->VidPnTargetId < H->Children) {
             reason = DualPathReason(A, V, Arg->hDesiredVidPn, path,
                                     cs != MW_CLONE_NONE && path->VidPnSourceId == cs &&
                                         path->VidPnTargetId != MW_DUAL_PANEL);
+            if (reason != 0)
+                failPath = paths;
+        }
+        paths++;
         st = ti->pfnAcquireNextPathInfo(topo, path, &next);
         ti->pfnReleasePathInfo(topo, path);
         path = next;
@@ -2077,6 +2123,7 @@ static NTSTATUS DualIsSupported(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, DX
     LogOnChange(A, L"Dual_IsSup", &H->LastDualSup,
                 (paths & 0xF) | (dual & 0xF) << 4 | (reason & 0xF) << 8 | (Arg->IsVidPnSupported ? 1u : 0) << 12 |
                     (ULONG)map[0] << 16 | (ULONG)map[1] << 24);
+    SupRing(A, FALSE, MwDualSupWord(paths, Arg->IsVidPnSupported, dual, reason, failPath, tp));
     /* Source 2's target (RK3588 UsbcDp next to HdmiExtend). */
     if (H->Sources3)
         LogOnChange(A, L"Dual_IsSup3", &H->LastDualSup3, (ULONG)map[2] | (Arg->IsVidPnSupported ? 1u : 0) << 8);
@@ -2578,9 +2625,10 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     ULONG cs, cloneTgt = MW_DUAL_NONE, prevClone = H->CloneWinOn ? H->CloneTgt : MW_DUAL_NONE;
     BOOLEAN panelOn = FALSE, hdmiOn = FALSE, bad = FALSE, clone = FALSE;
     const MW_TIMING *hdmiT = NULL, *dpT = NULL, *cloneT = NULL, *clonePanelT = NULL;
-    ULONG cloneImp = 0;
+    ULONG cloneImp = 0, all = 0;
     UINT panelW = 0, panelH = 0, panelDeg = 0;
     MW_R88_SCL scl = { 0 };
+    MW_DUAL_SUPPATH tp[2] = { 0 };
     NTSTATUS st;
 
     /* UsbcDp on an HDMI boot; next to a panel (RK3588) DP is the third
@@ -2598,6 +2646,9 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
     st = ti->pfnAcquireFirstPathInfo(topo, &path);
     while (st == STATUS_SUCCESS && path != NULL) {
         UINT w = 0, h = 0;
+        if (all < ARRAYSIZE(tp))
+            SupPath(A, V, Arg->hFunctionalVidPn, path, &tp[all]);
+        all++;
         /* A path with no source mode pinned is being switched off. */
         if (PinnedSource(V, Arg->hFunctionalVidPn, path->VidPnSourceId, &w, &h)) {
             if (n >= nsrc) {
@@ -2661,6 +2712,9 @@ static NTSTATUS DualCommit(MW_ADAPTER *A, const DXGK_VIDPN_INTERFACE *V, const D
      * cannot scale the panel's desktop to that timing. */
     if (clone && (cloneT == NULL || !CloneFits(A, cloneTgt, panelW, panelH, panelDeg, cloneT, &scl)))
         bad = TRUE;
+    /* Every path of the functional VidPN, in Windows' source ids, those
+     * being switched off too (source mode not pinned). */
+    SupRing(A, TRUE, MwDualSupWord(all, !bad && dual == MW_DUAL_OK, dual, H->SrcSwapNext, 3, tp));
     if (bad || dual != MW_DUAL_OK) {
         A->CommitsNotOurs++;
         H->DualFails++;

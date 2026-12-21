@@ -141,6 +141,34 @@ MW_HC_INLINE int MwDualRotAccepted(unsigned Tgt, int RotIdentity, int PanelRotat
     return RotIdentity || (PanelRotates && Tgt == MW_DUAL_PANEL);
 }
 
+/* ---- the topologies Windows asks about, for the trace ----
+ *
+ * One word per IsSupportedVidPn or CommitVidPn (hpd.c Dual_SupRing*,
+ * Dual_ComRing*), in VidPN source ids as Windows gave them (before
+ * MwDualSwapSrc): bits 0-1 the number of paths (3: three or more), bit 2
+ * supported (a commit: accepted), bits 3-5 MwDualCheckN's answer, bits 6-8
+ * the path reason (IsSupported) or the panel's VidPN source (a commit),
+ * bits 9-10 the path that failed (3: none), then the first two paths a
+ * byte each from bit 16: source & 3 | target & 3 << 2 | rotated << 4 |
+ * source mode pinned << 5 | target mode pinned << 6 | 1 << 7. */
+typedef struct _MW_DUAL_SUPPATH {
+    mwh_u8 Src, Tgt;
+    mwh_u8 Rotated;             /* a rotation other than identity is pinned */
+    mwh_u8 SrcPinned, TgtPinned;
+} MW_DUAL_SUPPATH;
+
+MW_HC_INLINE mwh_u32 MwDualSupWord(unsigned Paths, int Supported, unsigned Dual, unsigned Reason, unsigned FailPath,
+                                   const MW_DUAL_SUPPATH *P)
+{
+    mwh_u32 v = (Paths > 3 ? 3u : Paths) | (Supported ? 1u : 0) << 2 | (Dual & 7) << 3 | (Reason & 7) << 6 |
+                (FailPath > 3 ? 3u : FailPath) << 9;
+
+    for (unsigned i = 0; i < 2 && i < Paths; i++)
+        v |= (mwh_u32)((P[i].Src & 3) | (P[i].Tgt & 3) << 2 | (P[i].Rotated ? 1 : 0) << 4 |
+                       (P[i].SrcPinned ? 1 : 0) << 5 | (P[i].TgtPinned ? 1 : 0) << 6 | 0x80) << (16 + 8 * i);
+    return v;
+}
+
 /* ---- the steps from one arrangement to the next ----
  *
  * hpd.c carries them out in this order, each under HwLock:

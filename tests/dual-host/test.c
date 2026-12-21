@@ -152,7 +152,7 @@ static void test_clock(void)
 
 static void test_topology(void)
 {
-    MW_DUAL_PATH p[3];
+    MW_DUAL_PATH p[3] = { { 0 } };
     mwh_u8 t[2];
 
     CHECK(MwDualCheck(p, 0, 2) == MW_DUAL_OK, "no path: everything off");
@@ -367,6 +367,93 @@ static void test_rk3588_topologies(void)
     CHECK(tried == 4, "tried %u", tried);
 }
 
+static int has_step(const mwh_u8 *S, unsigned N, unsigned Step)
+{
+    for (unsigned i = 0; i < N; i++)
+        if (S[i] == Step)
+            return 1;
+    return 0;
+}
+
+/* Win+P on the RK3588 with the panel, any source Windows picks, with two
+ * targets or three (UsbcDp's DP child next to HdmiExtend): "PC screen only"
+ * is the panel alone, accepted rotated or not and committed to the panel
+ * (the driver's source 0, target 0, VP0, backlight on, HDMI not touched);
+ * "Second screen only" is HDMI alone, committed to HDMI with the panel off
+ * and nothing of the panel's steps. From each arrangement the board can be
+ * in (panel on VP0, both on, HDMI alone). */
+static void test_panel_alone_any_source(void)
+{
+    static const unsigned cur[3] = { MW_PANEL_VP0, MW_PANEL_VP2, MW_PANEL_OFF };
+
+    for (unsigned targets = 2; targets <= 3; targets++) {
+        unsigned nsrc = targets;
+        for (unsigned ps = 0; ps < nsrc; ps++)
+            for (unsigned rot = 0; rot < 2; rot++) {
+                int ident = rot == 0;
+                MW_DUAL_PATH v = { (mwh_u8)ps, MW_DUAL_PANEL, (mwh_u8)MwDualRotAccepted(MW_DUAL_PANEL, ident, 1) };
+                MW_DUAL_PATH in;
+                mwh_u8 map[MW_DUAL_SOURCES_MAX], steps[MW_DSTEP_MAX];
+                unsigned k = ps, n;
+
+                CHECK(MwDualCheckN(&v, 1, targets, nsrc) == MW_DUAL_OK,
+                      "panel alone, %u targets, source %u, rot %u: IsSupported", targets, ps, rot);
+                in = v;
+                in.Src = (mwh_u8)MwDualSwapSrc(k, v.Src);
+                in.RotIdentity = (mwh_u8)ident;
+                CHECK(in.Src == 0 && MwDualCheckN(&in, 1, targets, nsrc) == MW_DUAL_OK,
+                      "panel alone, %u targets, source %u, rot %u: committed on the driver's 0", targets, ps, rot);
+                MwDualMapN(&in, 1, map, nsrc);
+                CHECK(map[0] == MW_DUAL_PANEL, "panel alone on %u: the driver's 0 shows the panel", ps);
+                for (unsigned s = 1; s < nsrc; s++)
+                    CHECK(map[s] == MW_DUAL_NONE, "panel alone on %u: source %u off", ps, s);
+                for (unsigned c = 0; c < 3; c++) {
+                    CHECK(MwDualPanelVpFor(1, 0, cur[c]) == MW_PANEL_VP0, "panel alone from %u: VP0", cur[c]);
+                    n = MwDualSteps(cur[c], MW_PANEL_VP0, 0, steps);
+                    CHECK(!has_step(steps, n, MW_DSTEP_HDMI) && !has_step(steps, n, MW_DSTEP_BL_OFF),
+                          "panel alone from %u: no HDMI step, backlight not turned off", cur[c]);
+                    CHECK(cur[c] != MW_PANEL_OFF || (has_step(steps, n, MW_DSTEP_PANEL_VP0) &&
+                                                     has_step(steps, n, MW_DSTEP_BL_ON)),
+                          "panel alone after HDMI alone: panel back on VP0, backlight on");
+                }
+            }
+        for (unsigned hs = 0; hs < nsrc; hs++) {
+            /* No panel path: PanelSource is 0, no swap. */
+            MW_DUAL_PATH o = { (mwh_u8)hs, MW_DUAL_HDMI, 1 };
+            mwh_u8 map[MW_DUAL_SOURCES_MAX], steps[MW_DSTEP_MAX];
+            unsigned n;
+
+            CHECK(MwDualCheckN(&o, 1, targets, nsrc) == MW_DUAL_OK, "HDMI alone on %u: IsSupported", hs);
+            o.Src = (mwh_u8)MwDualSwapSrc(0, o.Src);
+            MwDualMapN(&o, 1, map, nsrc);
+            CHECK(map[hs] == MW_DUAL_HDMI, "HDMI alone on %u: committed to HDMI", hs);
+            for (unsigned s = 0; s < nsrc; s++)
+                CHECK(s == hs || map[s] == MW_DUAL_NONE, "HDMI alone on %u: nothing on the panel", hs);
+            for (unsigned c = 0; c < 3; c++) {
+                CHECK(MwDualPanelVpFor(0, 1, cur[c]) == MW_PANEL_OFF, "HDMI alone from %u: panel off", cur[c]);
+                n = MwDualSteps(cur[c], MW_PANEL_OFF, 1, steps);
+                CHECK(!has_step(steps, n, MW_DSTEP_PANEL_VP0) && !has_step(steps, n, MW_DSTEP_PANEL_VP2) &&
+                          !has_step(steps, n, MW_DSTEP_BL_ON) && has_step(steps, n, MW_DSTEP_HDMI),
+                      "HDMI alone from %u: HDMI set, the panel not lit", cur[c]);
+            }
+        }
+    }
+}
+
+static void test_sup_word(void)
+{
+    MW_DUAL_SUPPATH p[2] = { { 1, MW_DUAL_PANEL, 1, 1, 0 }, { 0, MW_DUAL_HDMI, 0, 1, 1 } };
+
+    /* The panel alone on source 1, rotated, source mode pinned. */
+    CHECK(MwDualSupWord(1, 1, MW_DUAL_OK, 0, 3, p) == (0xB1u << 16 | 3u << 9 | 1u << 2 | 1u),
+          "panel alone: 0x%08x", MwDualSupWord(1, 1, MW_DUAL_OK, 0, 3, p));
+    /* Extend refused for path 1's size (reason 3). */
+    CHECK(MwDualSupWord(2, 0, MW_DUAL_OK, 3, 1, p) == (0xE4u << 24 | 0xB1u << 16 | 1u << 9 | 3u << 6 | 2u),
+          "extend refused: 0x%08x", MwDualSupWord(2, 0, MW_DUAL_OK, 3, 1, p));
+    CHECK((MwDualSupWord(5, 0, MW_DUAL_TOO_MANY, 0, 3, p) & 0x3Fu) == (3u | MW_DUAL_TOO_MANY << 3), "many paths");
+    CHECK(MwDualSupWord(0, 1, MW_DUAL_OK, 0, 3, p) == (3u << 9 | 1u << 2), "no path: everything off");
+}
+
 static void test_clone(void)
 {
     MW_DUAL_PATH c[2] = { { 0, MW_DUAL_PANEL, 0 }, { 0, MW_DUAL_HDMI, 1 } };
@@ -521,6 +608,8 @@ int main(void)
     test_swap_src();
     test_rk3588_topologies();
     test_clone();
+    test_panel_alone_any_source();
+    test_sup_word();
     test_source_of();
     test_vsync_target();
     test_clone_vsync();

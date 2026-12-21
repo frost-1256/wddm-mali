@@ -30,6 +30,38 @@ static const char *Tech(DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY T)
     }
 }
 
+/* The topology CCD's database says is current (internal, clone, extend,
+ * external): which of Win+P's four CCD thinks the active paths are. */
+static void Topology(void)
+{
+    UINT32 np = 0, nm = 0;
+    DISPLAYCONFIG_PATH_INFO *p;
+    DISPLAYCONFIG_MODE_INFO *m;
+    DISPLAYCONFIG_TOPOLOGY_ID id = 0;
+    LONG r = GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &np, &nm);
+
+    if (r != ERROR_SUCCESS) {
+        printf("GetDisplayConfigBufferSizes(database): %ld\n", r);
+        return;
+    }
+    p = (DISPLAYCONFIG_PATH_INFO *)calloc(np ? np : 1, sizeof(*p));
+    m = (DISPLAYCONFIG_MODE_INFO *)calloc(nm ? nm : 1, sizeof(*m));
+    if (p != NULL && m != NULL) {
+        r = QueryDisplayConfig(QDC_DATABASE_CURRENT, &np, p, &nm, m, &id);
+        if (r != ERROR_SUCCESS)
+            printf("QueryDisplayConfig(database): %ld\n", r);
+        else
+            printf("database topology: %s (0x%x), %u paths\n",
+                   id == DISPLAYCONFIG_TOPOLOGY_INTERNAL ? "internal" :
+                   id == DISPLAYCONFIG_TOPOLOGY_CLONE ? "clone" :
+                   id == DISPLAYCONFIG_TOPOLOGY_EXTEND ? "extend" :
+                   id == DISPLAYCONFIG_TOPOLOGY_EXTERNAL ? "external" : "?",
+                   (unsigned)id, np);
+    }
+    free(p);
+    free(m);
+}
+
 static int List(void)
 {
     UINT32 np = 0, nm = 0;
@@ -51,6 +83,13 @@ static int List(void)
         return (int)r;
     }
     printf("%u paths, %u modes\n", np, nm);
+    /* Each source mode: its size and where it sits on the desktop; the
+     * primary is the one at 0,0. */
+    for (UINT32 i = 0; i < nm; i++)
+        if (m[i].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            printf("mode %u: source %u %ux%u at %ld,%ld%s\n", i, m[i].id, m[i].sourceMode.width,
+                   m[i].sourceMode.height, m[i].sourceMode.position.x, m[i].sourceMode.position.y,
+                   (m[i].sourceMode.position.x == 0 && m[i].sourceMode.position.y == 0) ? " (primary)" : "");
     for (UINT32 i = 0; i < np; i++) {
         DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
         memset(&tn, 0, sizeof(tn));
@@ -68,6 +107,7 @@ static int List(void)
     }
     free(p);
     free(m);
+    Topology();
     return 0;
 }
 

@@ -131,6 +131,8 @@ Under `Device Parameters\maliwddm`, with those in [HDMI-HPD.md](HDMI-HPD.md):
 |---|---|
 | `Hpd_ExtendSetting`, `Dual_On` | The setting as read; two sources reported. |
 | `Dual_IsSup` | Last changed IsSupportedVidPn: paths \| topology reason << 4 \| path reason << 8 \| supported << 12 \| source 0's target << 16 \| source 1's << 24 (0xFF none). Topology reasons: 1 clone, 2 a target twice, 3 no such source/target, 4 too many paths, 5 source 1 rotated. |
+| `Dual_SupRing0`..`7`, `Dual_SupRingN` | The last IsSupportedVidPn topologies (a repeat is not written again), newest at (N - 1) % 8, in Windows' source ids: paths (bits 0-1) \| supported << 2 \| topology reason << 3 \| path reason << 6 \| failing path << 9 (3 none) \| first two paths a byte each from bit 16: source \| target << 2 \| rotated << 4 \| source mode pinned << 5 \| target mode pinned << 6 \| 0x80 (`MwDualSupWord`). |
+| `Dual_ComRing0`..`3`, `Dual_ComRingN` | The same for each CommitVidPn, every path of the functional VidPN (those being switched off have no source mode pinned); bits 6-8 the panel's VidPN source. |
 | `Dual_Commits`, `Dual_Commit` | Commits; source 0's target << 24 \| source 1's << 16 \| panel port before << 8 \| after (0 VP0, 2 VP2, 15 off). |
 | `Dual_Steps` | Steps run, a nibble each, first lowest: 1 park, 2 panel on VP0, 3 panel to VP2, 4 HDMI, 5 backlight on, 6 off. |
 | `Dual_Step` | Each step as it ends: step << 28 \| status. |

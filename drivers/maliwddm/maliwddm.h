@@ -354,6 +354,8 @@ typedef struct _MW_HDMI {
     BOOLEAN ExtendSetting, Extend;
     ULONG PanelVp;
     ULONG DualCommits, DualFails, LastDualSup, LastDualSup3;
+    /* Dual_SupRing* / Dual_ComRing* (hpd.c SupRing): words written, the last one. */
+    ULONG SupRingN, LastSupRing, ComRingN;
     MW_SRC2 S2;
     /* RK3588 UsbcDp next to HdmiExtend (a DSI boot): source 2, DP's. With
      * Sources3 FALSE it is never used. */
