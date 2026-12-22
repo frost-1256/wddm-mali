@@ -500,7 +500,8 @@ typedef struct _MW_ESCAPE_GPUCLK_DATA {
 } MW_ESCAPE_GPUCLK_DATA;
 #define MW_ESCAPE_GPUCLK_V1_SIZE  24
 #define MW_ESCAPE_GPUCLK_V2_SIZE  48
-#define MW_ESCAPE_GPUCLK_V3_SIZE  80
+#define MW_ESCAPE_GPUCLK_V3_SIZE  72    /* through Wanted; after it all of the struct */
+typedef char mw_escape_gpuclk_v3[sizeof(MW_ESCAPE_GPUCLK_DATA) == MW_ESCAPE_GPUCLK_V3_SIZE + 6 * sizeof(mw_u32) ? 1 : -1];
 #define MW_MEM_PROCS            64
 
 typedef struct _MW_MEM_PROC {

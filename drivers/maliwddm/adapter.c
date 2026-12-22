@@ -932,7 +932,10 @@ static NTSTATUS GpuClk(MW_ADAPTER *A, MW_ESCAPE_GPUCLK_DATA *D, ULONG Size)
         D->NeedUv702 = A->GpuClkHigh != 0 ? GpuRequiredUv(A, 702000000u) : 0;
         D->Fallbacks = A->GpuClkFallbacks;
     }
-    if (Size >= sizeof(MW_ESCAPE_GPUCLK_DATA)) {
+    C_ASSERT(RTL_SIZEOF_THROUGH_FIELD(MW_ESCAPE_GPUCLK_DATA, Stored) == MW_ESCAPE_GPUCLK_V1_SIZE);
+    C_ASSERT(RTL_SIZEOF_THROUGH_FIELD(MW_ESCAPE_GPUCLK_DATA, Fallbacks) == MW_ESCAPE_GPUCLK_V2_SIZE);
+    C_ASSERT(RTL_SIZEOF_THROUGH_FIELD(MW_ESCAPE_GPUCLK_DATA, Wanted) == MW_ESCAPE_GPUCLK_V3_SIZE);
+    if (Size >= MW_ESCAPE_GPUCLK_V3_SIZE) {
         D->ThermalGuard = A->ThermOn ? 1 : 0;
         D->ThermalHeld = A->Therm.Held ? 1 : 0;
         D->ThermalMilliC = (mw_s32)A->Therm.LastMilliC;
@@ -940,7 +943,7 @@ static NTSTATUS GpuClk(MW_ADAPTER *A, MW_ESCAPE_GPUCLK_DATA *D, ULONG Size)
         D->ThermalRestores = A->GpuClkThermalRestores;
         D->Wanted = A->GpuClkWanted;
     }
-    if (Size >= MW_ESCAPE_GPUCLK_V3_SIZE) {
+    if (Size >= sizeof(MW_ESCAPE_GPUCLK_DATA)) {
         ULONG64 now = KeQueryInterruptTime() / 10000;
         D->ThrottleReason = MwThrottleReason(&A->Therm);
         D->HighFaults = A->Therm.HighFaults;
