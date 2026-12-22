@@ -209,8 +209,13 @@ static mk_s32 Submit(PDEVICE_CONTEXT Dev, PFILE_CONTEXT F, MK_SUBMIT *A, SIZE_T 
     mk_u32 *bos, *ins;
     MK_JOB *job;
     mk_s32 r = 0;
+    BOOLEAN older;
 
-    if (A->jc == 0 || A->jm_ctx_handle != 0)
+    /* The older struct ends before jm_ctx_handle: what is there is the
+     * first array, or nothing. */
+    older = ArgSize < sizeof(*A) || (A->in_sync_count && A->in_syncs < sizeof(*A)) ||
+            (A->bo_handle_count && A->bo_handles < sizeof(*A));
+    if (A->jc == 0 || (!older && A->jm_ctx_handle != 0))
         return -MK_EINVAL;
     /* The shim put the arrays after the struct and their offsets in the
      * pointer fields; check they lie inside what was sent. */
