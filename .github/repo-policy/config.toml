@@ -1,0 +1,26 @@
+# Settings of check.py for this repository.
+# In paths "*" also matches "/".
+
+# What LICENSE holds and the README has to name.
+licence = "GPL-2.0"
+no_dashes = true
+
+# The public author: any other address on a line with one of these names is
+# reported.
+owner_names = ["ga ?hing ?woo", "\\bwoo\\b"]
+emails = ["gahing@gahingwoo.com"]
+
+[[allow]]
+rule = "binary"
+path = "tests/data/testsrc-*"
+reason = "short clips of ffmpeg's test picture for the decoder tests"
+
+[[allow]]
+rule = "large"
+path = "docs/imgs/tspi4m-2026-12-22-edge-webgl.png"
+reason = "screenshot in the docs"
+
+[[allow]]
+rule = "large"
+path = "docs/imgs/tspi4m-2026-12-22-furmark.png"
+reason = "screenshot in the docs"
