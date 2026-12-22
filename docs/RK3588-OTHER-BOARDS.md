@@ -14,7 +14,7 @@ added to the firmware by a contributor, who reports it working on Windows 11
 |---|---|---|
 | GPU (required) | ACPI device `GPU0`, `_HID` `RKCP7410`, and `PcdGpuPowerOnAtBoot`, which powers and clocks the GPU at boot | Windows has no device for the driver, or the GPU does not start |
 | Display (required) | A picture from the firmware when Windows starts, on one HDMI port | On USB-C DisplayPort there is no HDMI hot-plug or mode change |
-| GPU temperature | The firmware starts the TSADC | The driver cannot lower its 750 MHz clock when the GPU gets hot |
+| GPU temperature | The firmware starts the TSADC | The GPU stays at the firmware's 300 MHz |
 | Video decoder (optional) | `\_SB.VDEC` (`RKCP0381`) and `\_SB.AV1D` (`RKCP0981`), setup option "Video decoder (experimental)" | Video decodes on the CPU |
 | NPU (optional) | `\_SB.NPU0` (`RKCP3588`), setup option "NPU (experimental)" | No NPU. This driver does not use it; [woa-rockchip-npu](https://github.com/gahingwoo/woa-rockchip-npu) does |
 
@@ -24,7 +24,8 @@ too. Upstream pull requests
 [#306](https://github.com/edk2-porting/edk2-rk3588/pull/306) (GPU) and
 [#305](https://github.com/edk2-porting/edk2-rk3588/pull/305) (NPU) were still
 open on 2026-12-22. They have neither the video decoder nor the TSADC code.
-On firmware without the TSADC code, set `GpuClkR88` to 0 (step 3).
+On firmware without the TSADC code the driver keeps the firmware's GPU clock,
+300 MHz. The driver of release 0.8.0 does not: set `GpuClkR88` to 0 there.
 
 ## 2. Turn it on for your board
 

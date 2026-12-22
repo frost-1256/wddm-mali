@@ -10,11 +10,11 @@
 |---|---|---|
 | GPU（必需） | ACPI 设备 `GPU0`，`_HID` 为 `RKCP7410`；以及 `PcdGpuPowerOnAtBoot`，开机时给 GPU 上电并打开时钟 | Windows 里没有可装驱动的设备，或者 GPU 起不来 |
 | 显示（必需） | 进 Windows 时固件已经在一个 HDMI 口上出图 | 如果画面在 USB-C DisplayPort 上，就没有 HDMI 热插拔和分辨率切换 |
-| GPU 温度 | 固件启动 TSADC | GPU 过热时，驱动无法从 750 MHz 降频 |
+| GPU 温度 | 固件启动 TSADC | GPU 停在固件设的 300 MHz |
 | 视频解码（可选） | `\_SB.VDEC`（`RKCP0381`）和 `\_SB.AV1D`（`RKCP0981`），设置项 "Video decoder (experimental)" | 视频由 CPU 解码 |
 | NPU（可选） | `\_SB.NPU0`（`RKCP3588`），设置项 "NPU (experimental)" | 没有 NPU。本驱动不用它，用它的是 [woa-rockchip-npu](https://github.com/gahingwoo/woa-rockchip-npu) |
 
-这些 [gahingwoo/edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588) 里都有，TaishanPi 4M 上全部打开，Orange Pi 5 Pro 上只打开了 GPU。上游的 PR [#306](https://github.com/edk2-porting/edk2-rk3588/pull/306)（GPU）和 [#305](https://github.com/edk2-porting/edk2-rk3588/pull/305)（NPU）到 2026-12-22 还没有合并，里面也没有视频解码和 TSADC 的代码。固件没有 TSADC 代码时，请把 `GpuClkR88` 设为 0（第 3 步）。
+这些 [gahingwoo/edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588) 里都有，TaishanPi 4M 上全部打开，Orange Pi 5 Pro 上只打开了 GPU。上游的 PR [#306](https://github.com/edk2-porting/edk2-rk3588/pull/306)（GPU）和 [#305](https://github.com/edk2-porting/edk2-rk3588/pull/305)（NPU）到 2026-12-22 还没有合并，里面也没有视频解码和 TSADC 的代码。固件没有 TSADC 代码时，驱动会保持固件设的 GPU 频率（300 MHz）；0.8.0 的驱动不会，要把 `GpuClkR88` 设为 0。
 
 ## 2. 为你的板子打开
 
