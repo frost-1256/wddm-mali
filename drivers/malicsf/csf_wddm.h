@@ -279,7 +279,8 @@ int csf_wddm_reset(struct csf_wddm *w);
  * that dxgkrnl resets the adapter (csf_wddm_reset, the MCU again). */
 /* With two lanes both groups are made again; *aborted is the oldest
  * submission not done on either, and the running job of its lane is the
- * one blamed. */
+ * one blamed. A job the other lane was running is cut short by this: its
+ * device's generation moves on too. */
 int csf_wddm_reset_engine(struct csf_wddm *w, u32 *aborted);
 
 /* MW_CSF_OP_DRM: DEV_QUERY, TILER_HEAP_CREATE, TILER_HEAP_DESTROY,

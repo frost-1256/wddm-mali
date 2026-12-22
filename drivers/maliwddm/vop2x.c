@@ -32,8 +32,10 @@
  * the port's config done, which a mode set must not have land in the
  * middle of its own writes: with the driver's mode sets (HdmiHpd 3) they
  * take Hdmi.HwLock without waiting, and when a mode set holds it the new
- * state waits for the next call or the end of that mode set (MwVxVpOn,
- * MwVxCommitted). Everything takes effect at the port's next frame start,
+ * state waits for the next call, the end of that mode set (MwVxVpOn,
+ * MwVxCommitted) or the HPD thread's next round (MwVxRetry): that thread
+ * holds HwLock too, for an EDID or a link check, with no commit after it.
+ * Everything takes effect at the port's next frame start,
  * as a flip does.
  */
 
@@ -108,7 +110,11 @@ void MwVxStart(MW_ADAPTER *A)
         return;
     lo.QuadPart = Is88(A) ? 0 : 0x40000000ll;   /* RK3576 DRAM starts at 1 GB (scanout.c) */
     hi.QuadPart = 0xFFFFFFFFll;
-    X->BufBytes = MW_VX_SOURCES * 2 * MW_CUR_BYTES;
+    /* One more than is used: a flip's config done can latch a move half
+     * written, the new start line with the old height, and the window then
+     * reads up to one buffer past its own. After the last one that would be
+     * an IOMMU fault, which turns scan-out off (MwScanCheck). */
+    X->BufBytes = (MW_VX_SOURCES * 2 + 1) * MW_CUR_BYTES;
     X->BufVa = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(X->BufBytes, lo, hi, none, MmNonCached);
     if (X->BufVa == NULL) {
         MwLog(A, L"Vx_BufPa", 0);
@@ -147,14 +153,21 @@ void MwVxStop(MW_ADAPTER *A)
 {
     MW_VX *X = &A->Vx;
 
-    if (!X->Soc)
+    /* With both off nothing is ever on. HwLock: when the adapter leaves D0
+     * the HPD thread still runs, and GamOff writes VP_DSP_CTRL, which a
+     * mode set also writes (STANDBY in it). */
+    if (!X->Soc || (!(X->CurSetting & 1) && !(X->GamSetting & 1)))
         return;
+    if (A->Hdmi.Switch)
+        KeWaitForSingleObject(&A->Hdmi.HwLock, Executive, KernelMode, FALSE, NULL);
     KeWaitForSingleObject(&X->Lock, Executive, KernelMode, FALSE, NULL);
     for (ULONG i = 0; i < MW_VX_SOURCES; i++) {
         CurUnbind(A, &X->C[i]);
         GamOff(A, &X->G[i]);
     }
     KeReleaseMutex(&X->Lock, FALSE);
+    if (A->Hdmi.Switch)
+        KeReleaseMutex(&A->Hdmi.HwLock, FALSE);
 }
 
 void MwVxFree(MW_ADAPTER *A)
@@ -382,7 +395,7 @@ static void LogWhy(MW_ADAPTER *A, ULONG Src, ULONG Why)
 NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg)
 {
     MW_VX *X = &A->Vx;
-    ULONG src, why, kind, opt;
+    ULONG src, why, kind, opt, next;
     MW_VX_CUR *C;
     unsigned e, vp;
     UINT sw, sh;
@@ -397,12 +410,13 @@ NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg)
     opt = ((X->CurSetting & 2) ? MW_CUR_OPT_PREMUL : 0) | ((X->CurSetting & 8) ? MW_CUR_OPT_BOTTOM_UP : 0);
     KeWaitForSingleObject(&X->Lock, Executive, KernelMode, FALSE, NULL);
     X->Shapes++;
+    next = MwCurNextBuf(C->On, C->Shown, C->Buf);
     /* The source must be one the cursor can be on at all; the shape goes
      * into the buffer the window does not read. */
     why = SrcPort(A, src, TRUE, &e, &vp, &sw, &sh);
     if (why == VX_WHY_OK &&
         MwCurConvert(kind, Arg->Width, Arg->Height, Arg->Pitch, (const mwh_u8 *)Arg->pPixels, opt,
-                     (mwh_u32 *)BufVa(A, src, C->Buf ^ 1)) != MW_CUR_OK)
+                     (mwh_u32 *)BufVa(A, src, next)) != MW_CUR_OK)
         why = VX_WHY_SHAPE;
     if (why != VX_WHY_OK) {
         /* The software cursor from now on: ours off. */
@@ -419,7 +433,7 @@ NTSTATUS MwVxSetPointerShape(MW_ADAPTER *A, const DXGKARG_SETPOINTERSHAPE *Arg)
         return STATUS_NOT_SUPPORTED;
     }
     KeMemoryBarrier();
-    C->Buf ^= 1;
+    C->Buf = next;
     C->Shape = TRUE;
     C->XHot = (LONG)Arg->XHot;
     C->YHot = (LONG)Arg->YHot;
@@ -640,6 +654,38 @@ void MwVxVpOn(MW_ADAPTER *A, ULONG Vp, ULONG DspCtrl)
             (void)CurApply(A, s, TRUE);
     }
     KeReleaseMutex(&X->Lock, FALSE);
+}
+
+/* What the DDIs left Pending because HwLock was taken, from the HPD thread
+ * (hpd.c) every HdmiHpdPollMs: the last pointer call may be the one that
+ * hides it, and no other comes to repeat it. PASSIVE_LEVEL, nothing held. */
+void MwVxRetry(MW_ADAPTER *A)
+{
+    MW_VX *X = &A->Vx;
+    BOOLEAN any = FALSE;
+
+    if (!X->Soc || (!(X->CurSetting & 1) && !(X->GamSetting & 1)))
+        return;
+    for (ULONG s = 0; s < MW_VX_SOURCES; s++)
+        any = any || X->C[s].Pending || X->G[s].Pending;
+    if (!any)
+        return;
+    if (A->Hdmi.Switch)
+        KeWaitForSingleObject(&A->Hdmi.HwLock, Executive, KernelMode, FALSE, NULL);
+    KeWaitForSingleObject(&X->Lock, Executive, KernelMode, FALSE, NULL);
+    if (!A->Hdmi.Busy && !A->Hdmi.Hold) {
+        for (ULONG s = 0; s < MW_VX_SOURCES; s++) {
+            /* Once: a source with no port now is applied by its commit. */
+            if (X->G[s].Pending)
+                (void)GamApply(A, s);
+            if (X->C[s].Pending)
+                (void)CurApply(A, s, FALSE);
+            X->G[s].Pending = FALSE;
+            X->C[s].Pending = FALSE;
+        }
+    }
+    KeReleaseMutex(&X->Lock, FALSE);
+    HwDone(A);
 }
 
 /* After every CommitVidPn (display.c), and the adapter back in D0: the

@@ -133,6 +133,7 @@ typedef struct _MW_R88DVFS {
     BOOLEAN Guarded;            /* the TSADC runs */
     ULONG Switches, Ups, Downs, Foreign, ReadbackErrors, LastReadback;
     BOOLEAN TraceDirty;
+    ULONG TracedSwitches;       /* Switches at the last trace asked for */
     /* Any thread, any time after AddDevice. */
     volatile LONG CoolPctPlus1; /* Windows' passive cooling, + 1; 0 never asked */
     volatile LONG CoolCalls, ActiveCalls;
@@ -1350,6 +1351,7 @@ NTSTATUS MwVxSetPointerPosition(MW_ADAPTER *A, const DXGKARG_SETPOINTERPOSITION 
 void MwVxGammaPath(MW_ADAPTER *A, const D3DKMDT_VIDPN_PRESENT_PATH *P);
 void MwVxVpOn(MW_ADAPTER *A, ULONG Vp, ULONG DspCtrl);
 void MwVxCommitted(MW_ADAPTER *A);
+void MwVxRetry(MW_ADAPTER *A);
 /* RK3588 (hdmi.c): MwR88Settings decides A->Hdmi.R88 from MwHpdSettings
  * (HdmiHpd 1 or more only); MwR88PortWanted and MwR88UsePort let the
  * poll thread move to the other HDMI port while nothing is connected;

@@ -756,12 +756,16 @@ static void Work(MW_CSF *c)
      * count again once they are submitted again. */
     if (c->Hooks.Tick != NULL)
         c->Hooks.Tick(c->Hooks.Owner, MwCsfBusyTime(c));
-    OsUnlock(c);
+    /* Said under the lock too: a reset takes it before it reads the last
+     * completed fence for dxgkrnl. A fence popped here and said only after
+     * that reset would be one dxgkrnl has already submitted again under
+     * another number. The hook only goes to interrupt level and back. */
     if (done) {
         c->Completions++;
         c->LastCompleted = fence;
         c->Hooks.Completed(c->Hooks.Owner, fence);
     }
+    OsUnlock(c);
     /* After the completions: DMA_PREEMPTED names the last one. */
     if (preempt && c->Hooks.Preempted != NULL)
         c->Hooks.Preempted(c->Hooks.Owner, serial);

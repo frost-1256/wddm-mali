@@ -1226,6 +1226,13 @@ int csf_wddm_reset_engine(struct csf_wddm *w, u32 *aborted)
     w->npre = 0;
     /* Nothing queued: the normal lane's (the TDR test's job, or nobody). */
     blame(w, p[guilty].owner, p[guilty].hang);
+    /* The other lane's running job was cut short too. dxgkrnl submits it
+     * again, and on the same tiler heap a second pass finds the chunks of
+     * the first still taken (G610Csg 2 on the board: heap growth, then a CS
+     * fatal). Its device starts again as well, as in recover_isolated. */
+    for (l = 0; l < w->lanes; l++)
+        if (l != guilty && p[l].owner && p[l].owner != p[guilty].owner)
+            blame(w, p[l].owner, p[l].hang);
     w->state = CSF_WDDM_UP;
     w->resets_group++;
     w->resets_engine++;

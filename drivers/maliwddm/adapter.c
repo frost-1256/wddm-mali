@@ -504,10 +504,12 @@ static void R88DropLowest(MW_ADAPTER *A)
     if (A->R88Cru == NULL || A->Dvfs.On || !MwDvPllSane(A->R88GpllHz))
         return;
     cur = READ_REGISTER_ULONG((volatile ULONG *)(A->R88Cru + R88_HOT_CLKSEL158));
-    if (cur & (1u << 14))
-        return;                         /* the PVTPLL: not this driver's */
     pll[0] = A->R88GpllHz;
     pll[1] = A->R88CpllHz;
+    /* Not on the PVTPLL (not this driver's), nor from a GpuClkR88 that is
+     * lower already. */
+    if (!MwDvLowers(cur, pll, A->R88GpllHz / 6))
+        return;
     n = MwClkSteps(cur & 0xFFu, MwClkVal(0, 6), pll, w);
     for (unsigned i = 0; i < n; i++)
         WRITE_REGISTER_ULONG((volatile ULONG *)(A->R88Cru + R88_HOT_CLKSEL158), w[i]);
@@ -1127,6 +1129,12 @@ static void R88GpuClock(MW_ADAPTER *A)
     unsigned long pll[8] = {0};
     ULONG cur, mode, want, div, after;
 
+    /* A drop belongs to the start it was made in: with the last start's
+     * count the clock would be misreported (MwGpuClkHzNow) and GpuDvfs
+     * would not hand the 85 C drop back. */
+    A->R88HotDrops = 0;
+    A->R88SensorLost = 0;
+    A->R88HotHz = 0;
     pa.QuadPart = R88_CRU_PA;
     cru = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (cru == NULL)
@@ -1369,8 +1377,12 @@ static void StopGpu(MW_ADAPTER *A)
         KeFlushQueuedDpcs();
     }
     /* The trace's work item, if one is queued, ends before the adapter's
-     * state goes (bounded: it only writes the registry). */
-    for (ULONG i = 0; i < 200 && A->ClkLogQueued != 0; i++) {
+     * state goes: RemoveDevice frees the adapter it writes from. It only
+     * writes the registry, but each value is a flush to disk, some twenty
+     * of them, and eighty more for each TDR: far more than the 200 rounds
+     * this used to wait. Still bounded, by the clock. */
+    for (ULONG64 end = KeQueryInterruptTime() + 30ull * 10000000;
+         A->ClkLogQueued != 0 && KeQueryInterruptTime() < end;) {
         LARGE_INTEGER d;
         d.QuadPart = -10LL * 10000;
         KeDelayExecutionThread(KernelMode, FALSE, &d);

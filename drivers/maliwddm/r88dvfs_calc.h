@@ -248,6 +248,29 @@ MW_DV_INLINE unsigned MwDvOsCap(const MW_DV_STEP *S, unsigned N, unsigned long P
     return MwDvFloor(S, N, (unsigned long long)S[N - 1u].Hz * Percent / 100u);
 }
 
+/* Does a change to ToHz lower the clock CLKSEL158 (Sel) gives? No when the
+ * clock is not known: on the PVTPLL (bit 14), or a mux with no rate in Pll.
+ * For the drops made for heat, which must never raise the clock. */
+MW_DV_INLINE int MwDvLowers(unsigned long Sel, const unsigned long Pll[8], unsigned long ToHz)
+{
+    if (Sel & (1ul << 14))
+        return 0;
+    return Pll[(Sel >> 5) & 7u] / ((Sel & 0x1Fu) + 1u) > ToHz;
+}
+
+/* Is the trace due, SinceMs after the last one? What rarely changes (a cap,
+ * a stop: Dirty) after 5 s; clock switches, which come many times a second
+ * under a changing load, after 30 s, and not at all when there were none.
+ * Each value written is a flush of the SYSTEM hive. */
+#define MW_DV_TRACE_MS          5000u
+#define MW_DV_TRACE_SWITCH_MS   30000u
+MW_DV_INLINE int MwDvTraceDue(int Dirty, unsigned long Switches, unsigned long Traced, unsigned long long SinceMs)
+{
+    if (Dirty && SinceMs >= MW_DV_TRACE_MS)
+        return 1;
+    return Switches != Traced && SinceMs >= MW_DV_TRACE_SWITCH_MS;
+}
+
 /* What the clock should be: the governor's step (or, pinned, the stable
  * one, or with no governor the top), under every cap. */
 MW_DV_INLINE unsigned MwDvChoose(const MW_DV_STEP *S, unsigned N, unsigned Mode, unsigned Governor,
