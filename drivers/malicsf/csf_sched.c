@@ -426,24 +426,27 @@ s32 csf_syncobj_ioctl(struct csf_dev *d, struct csf_file *f, u32 nr, u8 *b, usiz
         struct csf_syncobj_timeline_array *a = (struct csf_syncobj_timeline_array *)b;
         const u32 *hs;
         u64 *pts;
-        u32 i;
+        u32 i, n, flags;
 
         if (len < sizeof(*a) || !csf_in_buf(len, a->handles, a->count_handles, 4) ||
             !csf_in_buf(len, a->points, a->count_handles, 8))
             return -MK_EINVAL;
+        /* Read once: the points may be told to go over the header. */
+        n = a->count_handles;
+        flags = a->flags;
         hs = (const u32 *)(b + a->handles);
         pts = (u64 *)(b + a->points);
-        for (i = 0; i < a->count_handles; i++)
+        for (i = 0; i < n; i++)
             if (!csf_so_get(f, hs[i]))
                 return -MK_EINVAL;
         if (nr == MALIKM_NR_SYNCOBJ_QUERY)
             csf_service(d);
-        for (i = 0; i < a->count_handles; i++) {
+        for (i = 0; i < n; i++) {
             struct csf_syncobj *so = csf_so_get(f, hs[i]);
 
             if (nr == MALIKM_NR_SYNCOBJ_QUERY) {
                 so_gc(d, so);
-                if ((a->flags & CSF_QUERY_LAST_SUBMITTED) && so->npoints)
+                if ((flags & CSF_QUERY_LAST_SUBMITTED) && so->npoints)
                     pts[i] = so->points[so->npoints - 1].value;
                 else
                     pts[i] = so->last_signalled;

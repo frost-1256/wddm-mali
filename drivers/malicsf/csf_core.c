@@ -1299,10 +1299,14 @@ s32 csf_dev_query(struct csf_dev *d, u8 *b, usize len)
         u32 w[32];
         u64 q[16];
     } u;
-    u32 n;
+    u64 at;
+    u32 n, size;
 
     if (len < sizeof(*a))
         return -MK_EINVAL;
+    /* Read once: the answer may be told to go over these very fields. */
+    at = a->pointer;
+    size = a->size;
     memset(&u, 0, sizeof(u));
     switch (a->type) {
     case CSF_QUERY_GPU_INFO: {
@@ -1348,16 +1352,16 @@ s32 csf_dev_query(struct csf_dev *d, u8 *b, usize len)
     default:
         return -MK_EINVAL;
     }
-    if (!a->pointer) {
+    if (!at) {
         a->size = n;
         return 0;
     }
-    if (!csf_in_buf(len, a->pointer, a->size, 1))
+    if (!csf_in_buf(len, at, size, 1))
         return -MK_EINVAL;
     /* An older caller's struct may be shorter, a newer one's longer. */
-    memcpy(b + a->pointer, &u, CSF_MIN(a->size, n));
-    if (a->size > n)
-        memset(b + a->pointer + n, 0, a->size - n);
+    memcpy(b + at, &u, CSF_MIN(size, n));
+    if (size > n)
+        memset(b + at + n, 0, size - n);
     return 0;
 }
 
