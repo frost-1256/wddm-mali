@@ -116,7 +116,7 @@ Pi 5 Pro included: follow
 [RK3588-OTHER-BOARDS.md](docs/RK3588-OTHER-BOARDS.md) instead.
 
 On the RK3588, 0.8.0 has no HDMI hot-plug, second display or video decode;
-they come with the next release.
+they come with a later one.
 
 CI's `wddm-mali-g52-driver-arm64` artifact is the newest untested build, for
 all three SoCs too; the steps are in

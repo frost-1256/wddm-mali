@@ -20,7 +20,7 @@
 | [CURSOR-GAMMA.md](CURSOR-GAMMA.md) | The VOP2 hardware cursor and gamma LUT (`HwCursor`, `VopGamma`, default off) |
 | [EDGE-CREATEDEVICE.md](EDGE-CREATEDEVICE.md) | Edge and Chrome creating a D3D11 device on the Mali |
 | [EDGE-PRESENT.md](EDGE-PRESENT.md) | Edge and Chrome presenting; the UMD log |
-| [VIDEO-DECODE.md](VIDEO-DECODE.md) | D3D11 video decode on the VDPU383 |
+| [VIDEO-DECODE.md](VIDEO-DECODE.md) | D3D11 video decode on the RK3576 and the RK3588 |
 | [CHROMIUM-VIDEO.md](CHROMIUM-VIDEO.md) | What Chrome and Edge need for hardware decode |
 | [VULKAN.md](VULKAN.md) | Vulkan through panvk: ICD registration, setting it up, board results |
 | [OPENCL.md](OPENCL.md) | OpenCL through rusticl on Panfrost: the ICD, board results |
