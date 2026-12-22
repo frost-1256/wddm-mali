@@ -167,8 +167,15 @@ static mk_s32 WaitSeq(PDEVICE_CONTEXT Dev, ULONG64 Seq, mk_s64 TimeoutNs, mk_s32
     ULONG64 start = KeQueryInterruptTime();
 
     for (;;) {
+        /* The event stays set from the last completion until the next job
+         * starts: cleared here, or a wait with nothing on the GPU would
+         * never sleep. A completion in between sets it again, and another
+         * waiter's clearing costs 10 ms at most. */
+        KeClearEvent(&Dev->ProgressEvent);
         if ((ULONG64)Dev->CompletedSeq >= Seq)
             return 0;
+        if (TimeoutNs <= 0)
+            return TimeoutErr;
         LONG64 slice = 10 * 1000 * 1000;   /* 10 ms in ns */
         if (TimeoutNs != MALIKM_TIMEOUT_INFINITE) {
             LONG64 left = TimeoutNs - (LONG64)(KeQueryInterruptTime() - start) * 100;
@@ -377,6 +384,8 @@ static mk_s32 SyncWait(PDEVICE_CONTEXT Dev, PFILE_CONTEXT F, MK_SYNCOBJ_WAIT *A,
             return r;
         if (all ? (!missing && target <= done) : any)
             return 0;
+        if (A->timeout_nsec <= 0)
+            return -MK_ETIME;
 
         LONG64 left = MALIKM_TIMEOUT_INFINITE;
         if (A->timeout_nsec != MALIKM_TIMEOUT_INFINITE) {
@@ -401,7 +410,8 @@ static mk_s32 SyncSeq(PDEVICE_CONTEXT Dev, PFILE_CONTEXT F, MALIKM_SYNCOBJ_SEQ *
         r = -MK_ENOENT;
     } else if (Import) {
         s->HasFence = TRUE;
-        s->Seq = A->Seq == MALIKM_SEQ_LATEST ? (ULONG64)Dev->SubmittedSeq : A->Seq;
+        /* LATEST, or a number not given out yet: everything so far. */
+        s->Seq = A->Seq > (ULONG64)Dev->SubmittedSeq ? (ULONG64)Dev->SubmittedSeq : A->Seq;
     } else if (!s->HasFence) {
         r = -MK_EINVAL;
     } else {
