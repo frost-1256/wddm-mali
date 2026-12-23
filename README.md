@@ -107,16 +107,17 @@ Test signing on, Secure Boot off, and for your SoC:
 | RK3576 | Windows 11 23H2 at most | [edk2-rk3576 0.5.0](https://github.com/gahingwoo/edk2-rk3576/releases/tag/0.5.0) or later | 0.5.0 or later |
 | RK3566 (TaishanPi 1M) | Windows 11 23H2 or later | [quartz64_uefi v2.3-tspi1m.2](https://github.com/gahingwoo/quartz64_uefi/releases) or later | 0.7.0 or later |
 
-The package is `rk3576-drivers-arm64-<version>.zip` from
-[woa-rockchip](https://github.com/gahingwoo/woa-rockchip/releases). The name
-says rk3576, but it is the one package for all three SoCs. Run
+The package is `rockchip-drivers-arm64-<version>.zip` from the
+[latest woa-rockchip release](https://github.com/gahingwoo/woa-rockchip/releases/latest),
+one package for all three SoCs. Take 0.8.1 or later: it fixes security
+problems in the GPU driver of 0.7.0 and 0.8.0. Run
 `install.cmd /online <board>`; the board ids are `tspi4m`, `tspi3m`, `cm5io`,
 `rock4d` and `tspi1m`. Another RK3588 board, the Orange
 Pi 5 Pro included: follow
 [RK3588-OTHER-BOARDS.md](docs/RK3588-OTHER-BOARDS.md) instead.
 
-On the RK3588, 0.8.0 has no HDMI hot-plug, second display or video decode;
-they come with a later one.
+On the RK3588, 0.8.0 and 0.8.1 have no HDMI hot-plug, second display or video
+decode; they come with a later one.
 
 CI's `wddm-mali-g52-driver-arm64` artifact is the newest untested build, for
 all three SoCs too; the steps are in

@@ -25,7 +25,7 @@ too. Upstream pull requests
 [#305](https://github.com/edk2-porting/edk2-rk3588/pull/305) (NPU) were still
 open on 2026-12-22. They have neither the video decoder nor the TSADC code.
 On firmware without the TSADC code the driver keeps the firmware's GPU clock,
-300 MHz. The driver of release 0.8.0 does not: set `GpuClkR88` to 0 there.
+300 MHz. The driver of releases 0.8.0 and 0.8.1 does not: set `GpuClkR88` to 0 there.
 
 ## 2. Turn it on for your board
 
