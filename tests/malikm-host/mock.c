@@ -200,11 +200,12 @@ void MmUnmapLockedPages(PVOID va, PMDL m) { (void)va; (void)m; }
 
 /* The PMUs: all zero reads as "PD_GPU on, bus not idle". Anything else
  * mapped gets a page of its own, and the tests see that it happened. */
-ULONG mock_pmu_rk3576[1024], mock_pmu_rk3568[1024];
+ULONG mock_pmu_rk3576[1024], mock_pmu_rk3568[1024], mock_pmu_mt8168[1024];
 static ULONG other[1024];
 static const struct { ULONG64 Pa; ULONG *Page; } pages[] = {
     { 0x27380000ULL, mock_pmu_rk3576 },
     { 0xFDD90000ULL, mock_pmu_rk3568 },
+    { 0x10006000ULL, mock_pmu_mt8168 },
     { 0, other },
 };
 ULONG64 mock_map_pa[MOCK_LOG], mock_read_pa[MOCK_LOG];
@@ -217,6 +218,9 @@ void mock_log_reset(void)
     mock_maps = mock_reads = 0;
     memset(mock_pmu_rk3576, 0, sizeof(mock_pmu_rk3576));
     memset(mock_pmu_rk3568, 0, sizeof(mock_pmu_rk3568));
+    memset(mock_pmu_mt8168, 0, sizeof(mock_pmu_mt8168));
+    mock_pmu_mt8168[0x180 / 4] = 1u << 4;
+    mock_pmu_mt8168[0x184 / 4] = 1u << 4;
 }
 
 PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS pa, SIZE_T n, ULONG prot)

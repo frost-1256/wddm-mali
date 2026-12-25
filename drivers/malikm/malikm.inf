@@ -34,6 +34,7 @@ malikm.sys = 1
 [Standard.NTARM64.10.0...16299]
 %MK.DeviceDesc% = MK_Inst,ACPI\RKCP7402
 %MK.DeviceDesc% = MK_Inst,ACPI\RKCP6402
+%MK.DeviceDesc% = MK_Inst,ACPI\MTK8168
 
 [MK_Inst.NT]
 CopyFiles = MK_CopyFiles

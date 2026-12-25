@@ -29,6 +29,12 @@ static const MK_SOC_OPP Rk3588Opp[] = {
     { 700, 700000 }, { 800, 750000 }, { 900, 800000 }, { 1000, 850000 },
 };
 
+/* mt8168 / mt8365 Mali-G52 MC1: firmware/EL2 powers SCPSYS mfg and sets
+ * MFGPLL (450 MHz default at VCORE 800 mV); driver never changes clock. */
+static const MK_SOC_OPP Mt8168Opp[] = {
+    { 450, 800000 }, { 560, 800000 }, { 800, 800000 },
+};
+
 const MK_SOC MkSocTable[] = {
     {
         MK_SOC_RK3576, L"RKCP7402", L"RK3576",
@@ -76,6 +82,19 @@ const MK_SOC MkSocTable[] = {
         MK_SOC_CAP_CSF | MK_SOC_CAP_VDPU381,
         0xFEB50000ULL,                  /* UART2, the debug console */
         Rk3588Opp, (ULONG)ARRAYSIZE(Rk3588Opp),
+    },
+    {
+        MK_SOC_MT8168, L"MTK8168", L"MT8168",
+        L"MediaTek MT8168 Mali-G52", L"UEFI (Onyx64Pkg)",
+        /* mt8168/mt8365 gpu@13040000 (16 KiB), GIC_SPI 203 job, 202 mmu, 201 gpu */
+        0x13040000ULL, 0x4000, { 235, 234, 233 },
+        /* SCPSYS 0x10006000: PWR_STATUS 0x180 bit 4 and PWR_STATUS_2ND 0x184 bit 4 are 1 when MFG is on */
+        0x10006000ULL, 0x180, 1u << 4, { 0x184, 0 }, { 1u << 4, 0 },
+        /* Mali-G52 MC1 r1p0 (GPU_ID 0x74021000) */
+        0xF00F, 0x7002,
+        MK_SOC_CAP_PMU_ACTIVE_HIGH,
+        0x11002000ULL,                  /* UART0 */
+        Mt8168Opp, (ULONG)ARRAYSIZE(Mt8168Opp),
     },
 };
 
@@ -171,11 +190,19 @@ BOOLEAN MkSocGpuPowered(const MK_SOC *Soc)
     pmu = (volatile UCHAR *)MmMapIoSpaceEx(pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
     if (pmu == NULL)
         return FALSE;
-    on = (READ_REGISTER_ULONG((PULONG)(pmu + Soc->PmuStatus)) & Soc->PmuStatusMask) == 0;
-    for (ULONG i = 0; i < 2; i++)
-        if (Soc->PmuBusMask[i] != 0 &&
-            (READ_REGISTER_ULONG((PULONG)(pmu + Soc->PmuBus[i])) & Soc->PmuBusMask[i]) != 0)
-            on = FALSE;
+    if (MkSocHas(Soc, MK_SOC_CAP_PMU_ACTIVE_HIGH)) {
+        on = (READ_REGISTER_ULONG((PULONG)(pmu + Soc->PmuStatus)) & Soc->PmuStatusMask) == Soc->PmuStatusMask;
+        for (ULONG i = 0; i < 2; i++)
+            if (Soc->PmuBusMask[i] != 0 &&
+                (READ_REGISTER_ULONG((PULONG)(pmu + Soc->PmuBus[i])) & Soc->PmuBusMask[i]) != Soc->PmuBusMask[i])
+                on = FALSE;
+    } else {
+        on = (READ_REGISTER_ULONG((PULONG)(pmu + Soc->PmuStatus)) & Soc->PmuStatusMask) == 0;
+        for (ULONG i = 0; i < 2; i++)
+            if (Soc->PmuBusMask[i] != 0 &&
+                (READ_REGISTER_ULONG((PULONG)(pmu + Soc->PmuBus[i])) & Soc->PmuBusMask[i]) != 0)
+                on = FALSE;
+    }
     MmUnmapIoSpace((PVOID)pmu, 0x1000);
     return on;
 }

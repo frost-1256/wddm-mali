@@ -258,7 +258,7 @@ NTSTATUS MkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     MkLog(dev, L"Soc", dev->Gpu.Soc != NULL ? dev->Gpu.Soc->Id : 0);
     if (dev->Gpu.Soc == NULL) {
         MkSocLogRefusal(WdfDeviceWdmGetDeviceObject(device), STATUS_NOT_SUPPORTED,
-                        L"malikm: GPU0's hardware ID is not RKCP7402 (RK3576) or RKCP6402 (RK3566); refused");
+                        L"malikm: GPU0's hardware ID is not RKCP7402 (RK3576), RKCP6402 (RK3566) or MTK8168 (MT8168); refused");
         return STATUS_NOT_SUPPORTED;
     }
     ExInitializeFastMutex(&dev->Lock);

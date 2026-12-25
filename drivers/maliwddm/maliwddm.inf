@@ -101,10 +101,12 @@ OpenCL.dll         = 1 ; [opencl]
 %MW.DeviceDesc% = MW_Inst,ACPI\RKCP7402
 %MW.DeviceDesc66% = MW_Inst,ACPI\RKCP6402
 %MW.DeviceDesc88% = MW_Inst,ACPI\RKCP7410
+%MW.DeviceDescMT8168% = MW_Inst,ACPI\MTK8168
 
 [Standard.NTARM64.10.0...16299]
 %MW.DeviceDesc% = MW_Inst_Win10,ACPI\RKCP7402
 %MW.DeviceDesc66% = MW_Inst_Win10,ACPI\RKCP6402
+%MW.DeviceDescMT8168% = MW_Inst_Win10,ACPI\MTK8168
 
 [MW_Inst]
 FeatureScore = F9
@@ -252,6 +254,7 @@ DiskName      = "RK3576 Mali-G52 WDDM driver"
 MW.DeviceDesc = "Rockchip RK3576 Mali-G52 (WDDM)"
 MW.DeviceDesc66 = "Rockchip RK3566 Mali-G52 2EE (WDDM)"
 MW.DeviceDesc88 = "Rockchip RK3588 Mali-G610 (WDDM)"
+MW.DeviceDescMT8168 = "MediaTek MT8168 Mali-G52 (WDDM)"
 MW.SvcDesc    = "RK3576 Mali-G52 WDDM driver"
 REG_DWORD     = 0x00010001
 REG_SZ        = 0x00000000

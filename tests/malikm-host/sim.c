@@ -61,7 +61,7 @@ void sim_reset(void)
 void sim_reset_soc(ULONG soc)
 {
     sim_reset();
-    if (soc == MK_SOC_RK3566)
+    if (soc == MK_SOC_RK3566 || soc == MK_SOC_MT8168)
         R(GPU_SHADER_PRESENT_LO) = 0x1;
 }
 

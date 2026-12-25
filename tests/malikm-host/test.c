@@ -119,7 +119,7 @@ static mk_u64 param(ULONG p, int *r)
 static void suite(const MK_SOC *soc)
 {
     int r;
-    ULONG shaders = soc->Id == MK_SOC_RK3566 ? 0x1 : 0x7;
+    ULONG shaders = (soc->Id == MK_SOC_RK3566 || soc->Id == MK_SOC_MT8168) ? 0x1 : 0x7;
     int maps0, reads0;
 
     printf("== %ls (%ls)\n", soc->Name, soc->Hid);
@@ -150,6 +150,9 @@ static void suite(const MK_SOC *soc)
     if (soc->Id == MK_SOC_RK3576)
         CHECK(mock_reads == reads0 + 2 && mock_read_pa[reads0] == 0x27380230ull &&
               mock_read_pa[reads0 + 1] == 0x27380120ull, "RK3576 PMU reads %d", mock_reads - reads0);
+    else if (soc->Id == MK_SOC_MT8168)
+        CHECK(mock_reads == reads0 + 2 && mock_read_pa[reads0] == 0x10006180ull &&
+              mock_read_pa[reads0 + 1] == 0x10006184ull, "MT8168 PMU reads %d", mock_reads - reads0);
     else
         CHECK(mock_reads == reads0 + 3 && mock_read_pa[reads0] == 0xFDD90098ull &&
               mock_read_pa[reads0 + 1] == 0xFDD90060ull && mock_read_pa[reads0 + 2] == 0xFDD90068ull,
@@ -403,6 +406,7 @@ static const wchar_t ids3576[] = L"ACPI\\RKCP7402\0*RKCP7402\0";
 static const wchar_t idsOther[] = L"ACPI\\RKCP7403\0*RKCP7403\0";
 static const wchar_t idsLong[] = L"ACPI\\RKCP64020\0ACPI\\XRKCP6402\0";
 static const wchar_t ids3588[] = L"ACPI\\RKCP7410\0*RKCP7410\0";
+static const wchar_t ids8168[] = L"ACPI\\MTK8168\0*MTK8168\0";
 
 /* The table, and refusing what it does not know before touching anything. */
 static void socs(void)
@@ -465,6 +469,38 @@ static void socs(void)
               !dev.Gpu.Ready, "the G52 bring-up refuses a CSF GPU without touching it");
     }
 
+    /* MediaTek MT8168 (Mali-G52 MC1, active-high SCPSYS PMU). */
+    {
+        const MK_SOC *m = MkSocById(MK_SOC_MT8168);
+
+        CHECK(m && m != a && m != b, "MT8168 row");
+        CHECK(MkSocByHardwareIds(ids8168, sizeof(ids8168)) == m, "MTK8168 is the MT8168");
+        CHECK(m->GpuPa == 0x13040000ull && m->GpuSize == 0x4000 && m->Gsiv[0] == 235 &&
+              m->Gsiv[1] == 234 && m->Gsiv[2] == 233, "MT8168 GPU block and GSIVs");
+        CHECK(MkSocGpuRegsOk(m, 0x13040000ull, 0x4000) && !MkSocGpuRegsOk(m, 0xFDE60000ull, 0x4000),
+              "MT8168 GPU block");
+        CHECK(MkSocGpuIdOk(m, 0x74021000) && !MkSocGpuIdOk(m, 0x90010000), "MT8168 G52 GPU_ID");
+        CHECK(MkSocHas(m, MK_SOC_CAP_PMU_ACTIVE_HIGH) && !MkSocHas(m, MK_SOC_CAP_RK3576_DISPLAY) &&
+              !MkSocHas(m, MK_SOC_CAP_RK3568_DISPLAY) && !MkSocHas(m, MK_SOC_CAP_CSF), "MT8168 caps");
+        CHECK(MkSocMaxHz(m) == 800000000u, "MT8168 OPP maximum");
+        mock_log_reset();
+        mock_pmu_mt8168[0x180 / 4] = 0;
+        sim_reset_soc(MK_SOC_MT8168);
+        memset(&dev, 0, sizeof(dev));
+        dev.Gpu.Regs = sim_regs;
+        dev.Gpu.Soc = m;
+        CHECK(MkGpuInit(&dev.Gpu) == STATUS_DEVICE_NOT_READY && sim.resets == 0 && sim.writes == 0,
+              "MT8168: GPU touched with SCPSYS PWR_STATUS=0");
+        mock_log_reset();
+        mock_pmu_mt8168[0x184 / 4] = 0;
+        sim_reset_soc(MK_SOC_MT8168);
+        memset(&dev, 0, sizeof(dev));
+        dev.Gpu.Regs = sim_regs;
+        dev.Gpu.Soc = m;
+        CHECK(MkGpuInit(&dev.Gpu) == STATUS_DEVICE_NOT_READY && sim.resets == 0 && sim.writes == 0,
+              "MT8168: GPU touched with SCPSYS PWR_STATUS_2ND=0");
+    }
+
     /* No SoC: refused, nothing mapped, no GPU register touched. */
     memset(&dev, 0, sizeof(dev));
     sim_reset_soc(MK_SOC_RK3576);
@@ -509,6 +545,7 @@ int main(void)
     socs();
     suite(MkSocById(MK_SOC_RK3576));
     suite(MkSocById(MK_SOC_RK3566));
+    suite(MkSocById(MK_SOC_MT8168));
     printf("%d checks, %d failed -> %s\n", checks, fails, fails ? "FAIL" : "PASS");
     return fails != 0;
 }

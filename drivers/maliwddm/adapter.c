@@ -199,7 +199,7 @@ static NTSTATUS APIENTRY MwAddDevice(IN_CONST_PDEVICE_OBJECT Pdo, OUT_PPVOID Con
     MwLog(a, L"Soc", a->Gpu.Soc != NULL ? a->Gpu.Soc->Id : 0);
     if (a->Gpu.Soc == NULL) {
         MkSocLogRefusal(a->Pdo, STATUS_NOT_SUPPORTED,
-                        L"maliwddm: GPU0's hardware ID is not RKCP7402 (RK3576), RKCP6402 (RK3566) or RKCP7410 (RK3588); refused");
+                        L"maliwddm: GPU0's hardware ID is not RKCP7402 (RK3576), RKCP6402 (RK3566), RKCP7410 (RK3588) or MTK8168 (MT8168); refused");
         ExFreePoolWithTag(a, MW_TAG);
         return STATUS_NOT_SUPPORTED;
     }
@@ -1961,7 +1961,10 @@ static NTSTATUS MwQueryPerfData(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *I
         RtlZeroMemory(&d, sizeof(d));
         (void)RtlStringCbCopyW(d.BiosVersion, sizeof(d.BiosVersion), L"none (SoC GPU)");
         (void)RtlStringCbCopyW(d.GpuArchitecture, sizeof(d.GpuArchitecture),
-                               MwSocHas(A, MK_SOC_CAP_CSF) ? L"Mali-G610 MP4 (Valhall)" : L"Mali-G52 MC3 (Bifrost)");
+                               MwSocHas(A, MK_SOC_CAP_CSF) ? L"Mali-G610 MP4 (Valhall)"
+                               : (A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_MT8168)
+                                     ? L"Mali-G52 MC1 (Bifrost)"
+                                     : L"Mali-G52 MC3 (Bifrost)");
         return PerfOut(Info, &d, sizeof(d), MW_PD_GPUVERSION_SIZE);
     }
     }

@@ -170,7 +170,7 @@ NTSTATUS IoGetDeviceProperty(PDEVICE_OBJECT pdo, DEVICE_REGISTRY_PROPERTY p, ULO
 #define MOCK_LOG 256
 extern ULONG64 mock_map_pa[MOCK_LOG], mock_read_pa[MOCK_LOG];
 extern int mock_maps, mock_reads;
-extern ULONG mock_pmu_rk3576[1024], mock_pmu_rk3568[1024];
+extern ULONG mock_pmu_rk3576[1024], mock_pmu_rk3568[1024], mock_pmu_mt8168[1024];
 extern const wchar_t *mock_hwids;      /* REG_MULTI_SZ */
 extern ULONG mock_hwids_bytes;
 void mock_log_reset(void);
