@@ -108,6 +108,11 @@ static BOOLEAN BlIsRk3588(MW_ADAPTER *A)
     return A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_RK3588;
 }
 
+static BOOLEAN BlIsMt8168(MW_ADAPTER *A)
+{
+    return A->Gpu.Soc != NULL && A->Gpu.Soc->Id == MK_SOC_MT8168;
+}
+
 /* DUTY, committed. The period in progress runs out on the old duty or is
  * cut short on the new one, depending on when the block latches the shadow;
  * either way it is one period of 25 us, not a visible step. */
@@ -356,8 +361,8 @@ BOOLEAN MwBacklightPresent(MW_ADAPTER *A)
     PHYSICAL_ADDRESS pa;
     ULONG len = 0;
 
-    /* The RK3576's PWM v4 channel, or the RK3588's PWM v2 one (malisoc.h). */
-    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !BlIsRk3588(A))
+    /* The RK3576's PWM v4 channel, the RK3588's PWM v2 one, or MT8168's EL2 virtual PWM v4. */
+    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !BlIsRk3588(A) && !BlIsMt8168(A))
         return FALSE;
     return BlFindResource(A, &pa, &len);
 }
